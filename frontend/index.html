@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:" />
+    <link rel="icon" type="image/x-icon" href="/brand/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon-16x16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/brand/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#603FC2" />
+    <meta name="description" content="Viele Fäden. Ein Ergebnis." />
+    <meta property="og:title" content="KIKokon" />
+    <meta property="og:description" content="Viele Fäden. Ein Ergebnis." />
+    <meta property="og:image" content="/brand/KIKokon-OpenGraph-1200x630.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>KIKokon • Viele Fäden. Ein Ergebnis.</title>
+    <!-- PrimeReact-Theme, Icons und PrimeFlex kommen aus dem eigenen Bündel (src/index.css), nicht von einem fremden Dienst -->
+  </head>
+  <body class="bg-gray-50 m-0 p-0 text-color">
+    <script>
+      // Dark Mode (TW-169): den gewählten Modus setzen, bevor die Seite gezeichnet wird (kein heller Blitz)
+      try {
+        if (localStorage.getItem('tw_theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+      } catch (e) {}
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

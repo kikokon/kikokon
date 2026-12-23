@@ -1,0 +1,95 @@
+# Prüfung von Pull-Requests auf GitHub, auch aus Forks (TW-488).
+#
+# Sicherheitsregeln (nicht aufweichen):
+# - Trigger nur `pull_request`, nie `pull_request_target`: Fremdcode läuft ohne Secrets und
+#   mit lesendem GITHUB_TOKEN.
+# - Nur von GitHub gehostete Runner (`ubuntu-latest`), nie `self-hosted` oder Worker-Labels:
+#   kein Zugriff auf Heimnetz, Worker oder Registry.
+# - `permissions: contents: read`, keine `secrets.*`, keine Webhooks.
+# - Actions nur aus `actions/*`, per voller Commit-SHA gepinnt (Vorgabe der Organisation).
+# Die Forgejo-CI (.forgejo/workflows/) läuft auf GitHub nicht, sie prüft nach der Übernahme.
+name: PR-Prüfung (GitHub)
+
+on:
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: DCO-Sign-off
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Signed-off-by aller Commits prüfen
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci_dco_check.py "$BASE_SHA" "$HEAD_SHA"
+
+  backend-tests:
+    name: Backend Check & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Unveränderliche Build-Referenzen prüfen (TW-467)
+        run: python3 scripts/ci_build_pins.py
+
+      - name: Python 3.12 einrichten (gepinnt, mit Prüfsumme)
+        run: |
+          set -euo pipefail
+          TW_PYTHON_PINNED=1 TW_TOOLS_DIR="$HOME/.cache/tw-python" bash scripts/install-worker-python.sh
+          "$HOME/.cache/tw-python/python/bin/python3" -m venv /tmp/venv
+          /tmp/venv/bin/python --version | grep -E '^Python 3\.12\.'
+
+      - name: Abhängigkeiten installieren & Django-Tests
+        working-directory: backend
+        env:
+          TW_REQUIRE_TEST_SOCKETS: "1"
+          PIP_DEFAULT_TIMEOUT: "120"
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          /tmp/venv/bin/pip install --only-binary=:all: --require-hashes -r requirements.lock
+          /tmp/venv/bin/python manage.py check
+          /tmp/venv/bin/python manage.py test --parallel auto
+
+  frontend-tests:
+    name: Frontend Lint, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Installieren, Lint, Tests & Build (npm run verify)
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          npm run lint
+          node --test ../scripts/tw-container-smoke.test.mjs
+          npm run verify

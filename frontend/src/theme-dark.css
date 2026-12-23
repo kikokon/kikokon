@@ -1,0 +1,191 @@
+/**
+ * KIKokon Dark Mode (TW-169)
+ *
+ * Gilt nur unter html[data-theme="dark"]. Die Grundlage für die PrimeReact-Komponenten ist deren dunkles
+ * Theme (lara-dark-purple), das beim Umschalten nachgeladen und auf die dunkle Markenfläche #23263A
+ * umgefärbt wird (siehe utils/theme.ts). Hier stehen die KIKokon-eigenen Farben für dunkle Flächen.
+ */
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Tinte wird hell, Flächen werden dunkel – alles, was var(--tw-ink-*) / var(--tw-surface-*) nutzt, folgt */
+  --tw-ink-50: #303449;
+  --tw-ink-100: #3B4055;
+  --tw-ink-200: #5E5C6C;
+  --tw-ink-300: #8D8B9C;
+  --tw-ink-400: #B9B7C6;
+  --tw-ink-500: #ECEBF2;
+
+  --tw-surface-0: #2C3045;
+  --tw-surface-50: #282B40;
+  --tw-surface-100: #23263A;
+  --tw-surface-200: #303449;
+
+  --surface-ground: var(--tw-surface-100);
+  --surface-section: var(--tw-surface-100);
+  --surface-card: var(--tw-surface-0);
+  --surface-hover: var(--tw-ink-50);
+  --surface-overlay: #262435;
+  --surface-border: var(--tw-ink-100);
+
+  --text-color: var(--tw-ink-500);
+  --text-color-secondary: var(--tw-ink-400);
+  --text-disabled-color: var(--tw-ink-200);
+  --text-muted: var(--tw-ink-400);
+
+  --mask-bg: rgba(0, 0, 0, 0.6);
+  --shadow-8pt: 0px 4px 8px rgba(0, 0, 0, 0.35);
+  --shadow-12pt: 0px 8px 16px rgba(0, 0, 0, 0.4);
+  --shadow-24pt: 0px 16px 32px rgba(0, 0, 0, 0.5);
+
+  /* Farbpaletten der Hilfsklassen (bg-purple-50, text-orange-700 …): helle Töne werden zu dunklen
+     Tönungen, dunkle Schrifttöne zu hellen. Abgeleitet aus dem jeweiligen 500er-Ton. */
+  --blue-50: #1D2641; --blue-100: #202F51; --blue-200: #253E6F; --blue-300: #2C559D; --blue-400: #356FD0; --blue-500: #3B82F6; --blue-600: #669EF8; --blue-700: #89B4FA; --blue-800: #ADCAFB; --blue-900: #CCDEFD;
+  --bluegray-50: #232432; --bluegray-100: #292B3A; --bluegray-200: #333848; --bluegray-300: #444D5F; --bluegray-400: #566378; --bluegray-500: #64748B; --bluegray-600: #8693A5; --bluegray-700: #A2ACB9; --bluegray-800: #BEC5CE; --bluegray-900: #D7DBE1;
+  --cyan-50: #152D3C; --cyan-100: #143A4A; --cyan-200: #125063; --cyan-300: #0E738A; --cyan-400: #0999B4; --cyan-500: #06B6D4; --cyan-600: #3DC6DD; --cyan-700: #6AD3E5; --cyan-800: #96E0ED; --cyan-900: #BEECF4;
+  --gray-50: #242430; --gray-100: #2A2B37; --gray-200: #363844; --gray-300: #484C59; --gray-400: #5C626F; --gray-500: #6B7280; --gray-600: #8C919C; --gray-700: #A6AAB3; --gray-800: #C1C4CA; --gray-900: #D9DADE;
+  --green-50: #192F2B; --green-100: #1A3D30; --green-200: #1C5638; --green-300: #1E7C45; --green-400: #20A653; --green-500: #22C55E; --green-600: #53D281; --green-700: #7ADC9E; --green-800: #A2E7BB; --green-900: #C6F0D5;
+  --indigo-50: #222240; --indigo-100: #282850; --indigo-200: #33336D; --indigo-300: #44459A; --indigo-400: #5658CC; --indigo-500: #6366F1; --indigo-600: #8588F4; --indigo-700: #A1A3F7; --indigo-800: #BDBFF9; --indigo-900: #D6D7FB;
+  --orange-50: #382421; --orange-100: #4A2B20; --orange-200: #69381E; --orange-300: #9A4C1B; --orange-400: #D06218; --orange-500: #F97316; --orange-600: #FA9249; --orange-700: #FBAB73; --orange-800: #FCC49D; --orange-900: #FDDBC2;
+  --pink-50: #361E34; --pink-100: #47223D; --pink-200: #64294D; --pink-300: #933367; --pink-400: #C63F84; --pink-500: #EC4899; --pink-600: #F070AF; --pink-700: #F491C2; --pink-800: #F7B2D4; --pink-900: #FACFE4;
+  --purple-50: #2C2041; --purple-100: #382552; --purple-200: #4C2D6F; --purple-300: #6C3B9E; --purple-400: #8E4AD1; --purple-500: #A855F7; --purple-600: #BB7AF9; --purple-700: #CB99FA; --purple-800: #DAB8FC; --purple-900: #E8D3FD;
+  --red-50: #381C25; --red-100: #4B1F26; --red-200: #6B2528; --red-300: #9E2D2C; --red-400: #D5362F; --red-500: #FF3D32; --red-600: #FF685F; --red-700: #FF8B84; --red-800: #FFAEA9; --red-900: #FFCDCA;
+  --teal-50: #172E35; --teal-100: #173A40; --teal-200: #175152; --teal-300: #16746F; --teal-400: #159B8E; --teal-500: #14B8A6; --teal-600: #48C8BA; --teal-700: #72D4CA; --teal-800: #9CE1DA; --teal-900: #C2EDE8;
+  --yellow-50: #352D1F; --yellow-100: #46391D; --yellow-200: #644F19; --yellow-300: #927113; --yellow-400: #C4970D; --yellow-500: #EAB308; --yellow-600: #EFC43E; --yellow-700: #F2D16B; --yellow-800: #F6DF97; --yellow-900: #FAEBBF;}
+
+html[data-theme="dark"] body {
+  background-color: var(--surface-ground) !important;
+  color: var(--text-color);
+}
+
+/* Fest verdrahtetes Weiß der Hilfsklassen */
+html[data-theme="dark"] .bg-white {
+  background-color: var(--surface-card) !important;
+}
+
+html[data-theme="dark"] .bg-surface-50 {
+  background-color: var(--tw-surface-50);
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-track {
+  background: var(--tw-surface-50);
+}
+
+html[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: var(--tw-ink-200);
+}
+
+/* Buttons */
+html[data-theme="dark"] .p-button.p-button-secondary {
+  background: #494E63;
+  border-color: #494E63;
+  color: var(--tw-ink-500);
+}
+
+html[data-theme="dark"] .p-button.p-button-secondary:enabled:hover {
+  background: #4B4959;
+  border-color: #4B4959;
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined {
+  background: transparent;
+  color: var(--tw-violet-200);
+  border-color: var(--tw-violet-400);
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined:enabled:hover {
+  background: rgba(160, 139, 229, 0.16);
+  color: var(--tw-violet-100);
+  border-color: var(--tw-violet-300);
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined.p-button-danger {
+  color: #F08A92;
+  border-color: #F08A92;
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined.p-button-danger:enabled:hover {
+  background: rgba(200, 50, 60, 0.18);
+  color: #F5A9AF;
+  border-color: #F08A92;
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined.p-button-secondary {
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-200);
+}
+
+html[data-theme="dark"] .p-button.p-button-outlined.p-button-secondary:enabled:hover {
+  background: var(--tw-ink-50);
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-300);
+}
+
+/* Tags */
+html[data-theme="dark"] .p-tag.p-tag-success {
+  background: rgba(30, 138, 110, 0.22);
+  color: #6FD1B5;
+}
+
+html[data-theme="dark"] .p-tag.p-tag-info {
+  background: rgba(61, 123, 217, 0.22);
+  color: var(--tw-info-200);
+}
+
+html[data-theme="dark"] .p-tag.p-tag-warning {
+  background: rgba(217, 130, 43, 0.22);
+  color: #F0B37A;
+}
+
+html[data-theme="dark"] .p-tag.p-tag-danger {
+  background: rgba(200, 50, 60, 0.22);
+  color: #F5A9AF;
+}
+
+/* Auswahllisten: im hellen Theme fest auf Weiß gestellt */
+html[data-theme="dark"] .p-dropdown-panel,
+html[data-theme="dark"] .p-multiselect-panel {
+  background: var(--surface-overlay) !important;
+  color: var(--text-color) !important;
+  border: 1px solid var(--tw-ink-200) !important;
+}
+
+html[data-theme="dark"] .p-dropdown-panel .p-dropdown-header,
+html[data-theme="dark"] .p-multiselect-panel .p-multiselect-header {
+  background: var(--tw-surface-50) !important;
+  color: var(--text-color) !important;
+  border-bottom: 1px solid var(--tw-ink-100) !important;
+}
+
+html[data-theme="dark"] .p-dropdown-panel .p-dropdown-items .p-dropdown-item,
+html[data-theme="dark"] .p-multiselect-panel .p-multiselect-items .p-multiselect-item,
+html[data-theme="dark"] .p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight {
+  background: var(--surface-overlay) !important;
+  color: var(--text-color) !important;
+}
+
+html[data-theme="dark"] .p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight {
+  background: rgba(160, 139, 229, 0.22) !important;
+  color: var(--tw-violet-100) !important;
+}
+
+html[data-theme="dark"] .p-dropdown-panel .p-dropdown-items .p-dropdown-item:not(.p-disabled):hover,
+html[data-theme="dark"] .p-multiselect-panel .p-multiselect-items .p-multiselect-item:not(.p-disabled):hover,
+html[data-theme="dark"] .p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight:hover {
+  background: var(--tw-ink-50) !important;
+  color: var(--tw-ink-500) !important;
+}
+
+html[data-theme="dark"] .p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight:hover {
+  background: rgba(160, 139, 229, 0.32) !important;
+  color: #FFFFFF !important;
+}
+
+/* Diagramme (Mermaid) sind für hellen Grund gezeichnet: Sie bekommen im Dark Mode eine helle Unterlage */
+html[data-theme="dark"] .tw-diagram-surface {
+  background: #F5F5F5;
+  border-radius: var(--border-radius);
+  padding: 0.5rem;
+  color: #333333;
+}

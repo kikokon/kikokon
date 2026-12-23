@@ -1,0 +1,116 @@
+# KIKokon Sovereign AI Multi-Stack für Portainer (Raspberry Pi ARM64)
+# Beinhaltet:
+# 1. KIKokon Backend (Port 8008 auf Pi, da 8000 belegt ist)
+# 2. KIKokon Web UI Frontend (Port 3080 auf Pi, da 3000 für Grafana reserviert ist)
+# 3. Watchtower: Redeployment bei neuen Container-Images, automatisch alle 5 Minuten und sofort
+#    über den Deploy-Knopf (HTTP-API). Ersatz für Stack-Webhooks, die es nur in Portainer BE gibt.
+#    Erforderliche Stack-Umgebungsvariable in Portainer: WATCHTOWER_API_TOKEN (beliebiges langes Zufallspasswort)
+# 4. Optional: Gemini-Gateway (Google Gemini API Worker)
+#
+# Vorlage ohne Hostnamen, Adressen und Kontonamen (TW-430). Eigene Werte (Image-Registry, Hosts,
+# Tokens) als Stack-Umgebungsvariablen setzen; Vorlage dafür: deploy/compose.env.example.
+#
+# TW-491: Zielstand mit KIKokon-Namen (Images kikokon-*, Container kikokon-*, Variablen KIKOKON_*).
+# Der laufende Stack wird erst nach PO-Freigabe umgestellt (docs/TW-491_TECHNISCHE_BEZEICHNER.md,
+# Schritt P). TW-491-Übergang (entfernen ab 2027-03-31): Stack-Variablen THREADWEAVER_* werden als
+# Rückfall weiter gelesen. Stack-Name und Volume-Namen bleiben unverändert (Daten!).
+# KIKOKON_IMAGE_REGISTRY ist Pflicht. Der Rückfall ist bewusst nicht als ${...:?} verschachtelt: Docker Compose
+# prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
+
+version: '3.8'
+
+services:
+  # ─── 1. KIKokon Core Backend ───────────────────────────────────────────
+  backend:
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    container_name: kikokon-backend
+    restart: unless-stopped
+    # Host-Netzwerk nötig, damit Wake-on-LAN-Broadcasts über die Netzwerkkarte des Hosts ins LAN gehen
+    network_mode: host
+    environment:
+      - PORT=8008
+      - DJANGO_SETTINGS_MODULE=config.settings
+      # Die Namen müssen zu config/settings.py passen (DJANGO_* / KIKOKON_* / OLLAMA_BASE_URL).
+      - DJANGO_DEBUG=False
+      - DJANGO_ALLOWED_HOSTS=*
+      - KIKOKON_INSTANCE_MODE=raspberry-pi
+      # Promotion und Rollback verwenden dieselben Image-Namen wie dieser Stack (TW-491)
+      - KIKOKON_IMAGE_NAME_PREFIX=kikokon
+      # Betriebsprofil und private Konfigurationsdatei außerhalb des Repos (Vorlage: deploy/config.example.yaml)
+      - KIKOKON_PROFILE=${KIKOKON_PROFILE:-${THREADWEAVER_PROFILE:-}}
+      - KIKOKON_CONFIG_FILE=${KIKOKON_CONFIG_FILE:-${THREADWEAVER_CONFIG_FILE:-}}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      # Schlüssel für verschlüsselte Zugangsdaten (APEX-Stages, TW-177), mind. 32 Zeichen. Leer = APEX-Zugangsdaten
+      # lassen sich nicht speichern. Erzeugen z. B. mit: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+      - KIKOKON_SECRETS_KEY=${KIKOKON_SECRETS_KEY:-${THREADWEAVER_SECRETS_KEY:-}}
+      - APEX_PREVIEW_APP_ID_BASE=${APEX_PREVIEW_APP_ID_BASE:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-${OLLAMA_HOST:-}}
+      # Deploy-Knopf: Backend ruft Watchtower über Loopback auf (da Backend im host-Netz läuft)
+      - WATCHTOWER_API_URL=http://127.0.0.1:8085
+      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      # Forgejo Sync & Webhooks (vor dem Ausrollen WEBHOOK_SECRET in Portainer und in Forgejo/CI setzen; ohne Secret HTTP 401)
+      - FORGEJO_BASE_URL=${FORGEJO_BASE_URL:-}
+      - FORGEJO_API_TOKEN=${FORGEJO_API_TOKEN:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      # Worker-Token (TW-392): gleicher Wert wie in der Token-Datei des Worker-Agenten auf dem Worker-Host
+      # (~/.config/kikokon/worker-token, bis zur Umstellung ~/.config/threadweaver/worker-token)
+      - WORKER_TOKEN=${WORKER_TOKEN:-}
+      # Worker-Adresse aus der Betriebskonfiguration (TW-456): nur dorthin geht der Worker-Token
+      - WORKER_HOST=${WORKER_HOST:-}
+      # TW-493-Übergang (entfernen ab 2027-06-30): bestehende Stack-Variablen unter dem alten Namen
+      # gelten weiter, solange WORKER_* leer ist (Umstellung: docs/TW-493_WORKER_NEUTRAL.md).
+      - IMAC_WORKER_TOKEN=${IMAC_WORKER_TOKEN:-}
+      - IMAC_WORKER_HOST=${IMAC_WORKER_HOST:-}
+    volumes:
+      # Volume-Namen bewusst unverändert (bestehende Daten, kein Umbenennen ohne Datenübernahme)
+      - threadweaver-data:/app/data
+      - threadweaver-docs:/app/docs
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  # ─── 2. KIKokon Web UI ─────────────────────────────────────────────────
+  frontend:
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    container_name: kikokon-frontend
+    restart: unless-stopped
+    ports:
+      - "3080:80"
+    environment:
+      # Adresse, unter der der Frontend-Container das Backend (host-Netz, Port 8008) erreicht,
+      # z. B. http://kikokon.example.org:8008 – wird nur zur Laufzeit von nginx gelesen.
+      - BACKEND_UPSTREAM=${BACKEND_UPSTREAM:?Bitte BACKEND_UPSTREAM als Stack-Umgebungsvariable setzen}
+    depends_on:
+      - backend
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  # ─── 3. Watchtower (Auto-Redeploy & Image-Updater für Portainer CE) ─────────
+  # Gepflegter Fork von containrrr/watchtower (das Original wird nicht mehr weiterentwickelt).
+  # Die HTTP-API (Port 8080) ist nur im Stack-Netz erreichbar und bewusst nicht nach außen gemappt.
+  watchtower:
+    image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
+    container_name: watchtower
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8085:8080"
+    # --http-api-update: Update per POST /v1/update (Deploy-Knopf)
+    # --http-api-periodic-polls: das 5-Minuten-Polling läuft zusätzlich weiter
+    command: --http-api-update --http-api-periodic-polls
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_POLL_INTERVAL=300 # Prüft alle 5 Minuten auf neue Images
+      - WATCHTOWER_INCLUDE_STOPPED=false
+      - WATCHTOWER_REVIVE_STOPPED=false
+      # Nur Container mit dem Label com.centurylinklabs.watchtower.enable=true aktualisieren,
+      # damit andere Container auf dem Pi (z. B. Grafana) nicht ungefragt neu gestartet werden.
+      - WATCHTOWER_LABEL_ENABLE=true
+
+volumes:
+  # TW-491: Volume-Schlüssel bleiben (Compose-Projektname + Schlüssel = vorhandenes Daten-Volume).
+  threadweaver-data:
+    driver: local
+  threadweaver-docs:
+    driver: local

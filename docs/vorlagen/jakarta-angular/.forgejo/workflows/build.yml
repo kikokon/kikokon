@@ -1,0 +1,95 @@
+# Vorlage TW-206: Jakarta EE 11 / Angular auf dem Worker prüfen, als Image bauen und veröffentlichen.
+#
+# Der Job läuft direkt auf dem Worker (Host-Label, kein Container), weil er die Toolchain aus TW-204
+# (/home/runner/opt, /home/runner/bin/tw-verify-jakarta-angular) und Rootless Podman braucht.
+#
+# Repository-Einstellungen in Forgejo:
+#   Secrets:   REGISTRY_USER, REGISTRY_TOKEN (Token mit write:package, nur hier hinterlegt)
+#   Variablen: REGISTRY_HOST (Standard registry.example.org),
+#              REGISTRY_TLS_VERIFY (Standard true; false nur für die Forgejo-Registry über HTTP im LAN)
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    # TW-493-Übergang (entfernen ab 2027-06-30): Runner-Label behält den bisherigen Namen, bis der
+    # Runner zusätzlich das Label worker-host trägt (docs/TW-493_WORKER_NEUTRAL.md, Schritt H4).
+    runs-on: imac-host
+    timeout-minutes: 45
+    env:
+      JAVA_HOME: /home/runner/opt/jdk-21
+      GRADLE_USER_HOME: /home/runner/.cache/kikokon/gradle
+      REGISTRY: ${{ vars.REGISTRY_HOST || 'registry.example.org' }}
+      TLS_VERIFY: ${{ vars.REGISTRY_TLS_VERIFY || 'true' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Dieselben Befehle wie im KIKokon-Prüf-Gate: npm ci, npm test, npm run build, ./gradlew check war
+      - name: Prüfen und bauen
+        run: /home/runner/bin/tw-verify-jakarta-angular
+
+      - name: Klick-Dummy prüfen (TW-305)
+        run: /home/runner/bin/tw-dummy-check --mode web
+
+      - name: Image bauen
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon containerContext
+          image="$REGISTRY/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          platform="$(podman info --format '{{.Host.OS}}/{{.Host.Arch}}')"
+          podman build --file Containerfile --build-arg GIT_COMMIT="$GITHUB_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image:$GITHUB_SHA" .
+          { echo "IMAGE=$image"; echo "PLATFORM=$platform"; } >> "$GITHUB_ENV"
+
+      # Startet das Image wie die Stage unter Rootless Podman, ohne Datenbank:
+      # UI-Routen liefern index.html, API-Fehler bleiben JSON bzw. ihr Status unverändert.
+      - name: Image starten und prüfen
+        if: env.IMAGE != ''
+        run: |
+          set -euo pipefail
+          cid="$(podman run --detach --rm --publish 127.0.0.1::8080 "$IMAGE:$GITHUB_SHA")"
+          trap 'podman logs "$cid" | tail -n 50; podman stop --time 5 "$cid" >/dev/null' EXIT
+          base="http://$(podman port "$cid" 8080/tcp | head -n 1)"
+          for _ in $(seq 1 60); do curl -fsS "$base/api/health" >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS "$base/api/health" | grep -q '"UP"'
+          curl -fsS "$base/aufgaben/42" | grep -q '<app-root'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/gibt-es-nicht")" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/health/db")" = 503
+
+      - name: Image veröffentlichen
+        if: env.IMAGE != ''
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_TOKEN" ] || { echo "Secrets REGISTRY_USER/REGISTRY_TOKEN fehlen" >&2; exit 1; }
+          # Anmeldedaten nur für diesen Lauf, nicht im Home des Runners
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/registry-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | podman login --tls-verify="$TLS_VERIFY" --username "$REGISTRY_USER" --password-stdin "$REGISTRY"
+          podman push --tls-verify="$TLS_VERIFY" --digestfile "$RUNNER_TEMP/digest" "$IMAGE:$GITHUB_SHA"
+          digest="$(cat "$RUNNER_TEMP/digest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          podman pull --tls-verify="$TLS_VERIFY" --quiet "$IMAGE@$digest" >/dev/null
+          printf '{"commit": "%s", "platform": "%s", "image": "%s", "digest": "%s"}\n' \
+            "$GITHUB_SHA" "$PLATFORM" "$IMAGE" "$digest" > build-info.json
+          cat build-info.json
+
+      - name: Build-Info ablegen
+        if: env.IMAGE != ''
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+        with:
+          name: build-info
+          path: build-info.json

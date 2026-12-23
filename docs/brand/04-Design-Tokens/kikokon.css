@@ -1,0 +1,22 @@
+/* KIKokon – Brand-Tokens. Statusfarben bleiben fachliche UI-Tokens. */
+@font-face { font-family: 'DM Sans'; src: url('../03-Typografie/DM-Sans-Variable.ttf') format('truetype'); font-weight: 100 1000; font-style: normal; font-display: swap; }
+:root {
+  --kikokon-primary: #603FC2;
+  --kikokon-violet: #8B5CF6;
+  --kikokon-gold: #E4A128;
+  --kikokon-ink: #23263A;
+  --kikokon-white: #FFFFFF;
+  --kikokon-surface: #F6F4FA;
+  --kikokon-border: #E2DDED;
+  --kikokon-muted: #65647A;
+  --kikokon-light-accent: #AF91FF;
+  --kikokon-font: 'DM Sans', system-ui, sans-serif;
+  --kikokon-background: var(--kikokon-white);
+  --kikokon-text: var(--kikokon-ink);
+  --kikokon-link: var(--kikokon-primary);
+}
+[data-theme='dark'] {
+  --kikokon-background: var(--kikokon-ink);
+  --kikokon-text: var(--kikokon-white);
+  --kikokon-link: var(--kikokon-light-accent);
+}

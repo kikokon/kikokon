@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Sicherheitslücke melden
+    url: https://github.com/kikokon/kikokon/security/policy
+    about: Sicherheitslücken bitte vertraulich melden, nie als öffentliches Issue (siehe SECURITY.md).

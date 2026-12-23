@@ -1,0 +1,6 @@
+{
+  "docker": "/usr/bin/docker",
+  "files": {
+    "os-release": "/etc/os-release"
+  }
+}

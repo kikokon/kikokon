@@ -1,0 +1,9 @@
+# Backend-Coverage für die CI (.forgejo/workflows/ci-cd.yml): Die Tests laufen mit --parallel in
+# mehreren Prozessen; jeder schreibt eine eigene Datei, „coverage combine“ führt sie zusammen.
+[run]
+source = apps
+omit =
+    */migrations/*
+    */tests*.py
+concurrency = multiprocessing
+parallel = true

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Oracle JDBC Thin; ojdbc11.jar legt ./gradlew containerContext mit geprüfter Prüfsumme daneben. -->
+<module xmlns="urn:jboss:module:1.9" name="com.oracle.ojdbc">
+    <resources>
+        <resource-root path="ojdbc11.jar"/>
+    </resources>
+    <dependencies>
+        <module name="java.se"/>
+        <module name="jakarta.transaction.api"/>
+    </dependencies>
+</module>

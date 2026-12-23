@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Gemeinsamer Build für Forgejo Actions (aktueller Checkout) und das PR-Gate (Commit-SHA).
+set -euo pipefail
+
+fail() { echo "Jakarta-/Angular-Prüfung: $*" >&2; exit 1; }
+sha="${1:-}"
+tools="${TW_TOOLS_DIR:-/home/runner/opt}"
+export JAVA_HOME="$tools/jdk-21"
+export PATH="$JAVA_HOME/bin:$tools/node/bin:$PATH"
+# TW-491-Übergang (entfernen ab 2027-03-31): vorhandener alter Cache bleibt in Gebrauch.
+default_cache="$HOME/.cache/kikokon"
+if [ ! -e "$default_cache" ] && [ -e "$HOME/.cache/threadweaver" ]; then default_cache="$HOME/.cache/threadweaver"; fi
+cache="${TW_CHECK_ENV_CACHE:-$default_cache}"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$cache/gradle}"
+export npm_config_cache="${npm_config_cache:-$cache/npm}"
+export CI=true
+
+[ -x "$JAVA_HOME/bin/javac" ] || fail "JDK 21 fehlt. Worker-Self-Update prüfen."
+[ -x "$tools/node/bin/node" ] && [ -x "$tools/node/bin/npm" ] \
+  || fail "Node.js LTS oder npm fehlt. Worker-Self-Update prüfen."
+javac_version="$(javac -version)"
+[[ "$javac_version" =~ ^javac\ 21(\.|$) ]] || fail "JDK 21 nötig, gefunden: $javac_version"
+node_version="$(node --version)"
+npm_version="$(npm --version)"
+echo "$javac_version, Node.js $node_version, npm $npm_version"
+
+if [ -n "$sha" ]; then
+  [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || fail "ungültiger Commit"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  git clone --quiet --shared --no-checkout . "$tmp"
+  cd "$tmp"
+  git checkout --quiet --detach "$sha"
+fi
+
+props=gradle/wrapper/gradle-wrapper.properties
+for file in gradlew gradle/wrapper/gradle-wrapper.jar "$props" frontend/package.json frontend/package-lock.json; do
+  [ -f "$file" ] && [ ! -L "$file" ] || fail "$file fehlt oder ist ein Symlink"
+done
+[ -x gradlew ] || fail "gradlew ist nicht ausführbar"
+distribution="$(sed -n 's/^distributionUrl=//p' "$props" | tr -d '\r')"
+checksum="$(sed -n 's/^distributionSha256Sum=//p' "$props" | tr -d '\r')"
+distribution="${distribution/https\\:/https:}"
+[[ "$distribution" =~ ^https://services\.gradle\.org/distributions/gradle-[0-9]+\.[0-9]+(\.[0-9]+)?-(bin|all)\.zip$ ]] \
+  || fail "distributionUrl muss eine feste Gradle-Version von services.gradle.org angeben"
+[[ "$checksum" =~ ^[[:xdigit:]]{64}$ ]] || fail "distributionSha256Sum fehlt oder ist ungültig"
+
+echo "Prüfe $(git rev-parse HEAD) mit tw-verify-jakarta-angular"
+set -x
+(
+  cd frontend
+  npm ci --prefer-offline --no-audit --no-fund
+  npm test
+  npm run build
+)
+./gradlew --no-daemon check war
+set +x
+printf 'TW_JAKARTA_VERIFIED=%s\n' "$(git rev-parse HEAD)"

@@ -1,0 +1,537 @@
+/**
+ * KIKokon Design System Theme ("Violett")
+ * Palette aus docs/brand/04-Design-Tokens.
+ *
+ * - Violet (--tw-violet-*): Primärfarbe, Wortmarke „KI“, Buttons (#603FC2)
+ * - Amber  (--tw-amber-*):  Akzent, zweiter Faden im Logo (#E4A128)
+ * - Ink    (--tw-ink-*):    Text und Linien, neutrales Grau (#23263A)
+ * - Surface (--tw-surface-*): Flächen und Hintergründe (#F5F5F5 / #FFFFFF), dunkle Flächen #23263A
+ * - Info   (--tw-info-*):   Information und Hinweise (#3D7BD9)
+ * - Status: Success (#1E8A6E), Warning (#D9822B), Alert (#E0B000), Error (#C8323C)
+ */
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("/brand/DM-Sans-Variable.ttf") format("truetype");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-family: "DM Sans", system-ui, sans-serif !important;
+  --kikokon-violet: #8B5CF6;
+  /* ==========================================================================
+     Base Colors
+     ========================================================================== */
+  --tw-ink-50: #EEEEEE;
+  --tw-ink-100: #E0E0E0;
+  --tw-ink-200: #BDBDBD;
+  --tw-ink-300: #8F8F8F;
+  --tw-ink-400: #616161;
+  --tw-ink-500: #23263A;
+
+  --tw-surface-0: #FFFFFF;
+  --tw-surface-50: #FAFAFA;
+  --tw-surface-100: #F5F5F5;
+  --tw-surface-200: #EBEBEB;
+  --tw-surface-500: #23263A;
+
+  --tw-violet-50: #F1EEFC;
+  --tw-violet-100: #E2DBF8;
+  --tw-violet-200: #C4B6F0;
+  --tw-violet-300: #A08BE5;
+  --tw-violet-400: var(--kikokon-violet);
+  --tw-violet-500: #603FC2;
+  --tw-violet-600: #4E33A3;
+  --tw-violet-700: #3C267F;
+  --tw-violet-800: #2A1B59;
+  --tw-violet-900: #1A1038;
+
+  --tw-amber-50: #FDF6EA;
+  --tw-amber-100: #FBEBD2;
+  --tw-amber-300: #F3C77F;
+  --tw-amber-500: #E4A128;
+  --tw-amber-700: #A86E17;
+
+  --tw-info-50: #EAF1FC;
+  --tw-info-100: #C9DBF6;
+  --tw-info-200: #A3C1EF;
+  --tw-info-300: #74A2E6;
+  --tw-info-400: #5288DE;
+  --tw-info-500: #3D7BD9;
+  --tw-info-600: #2F62B0;
+  --tw-info-700: #234A85;
+
+  /* Status */
+  --status-success: #1E8A6E;
+  --status-info: #3D7BD9;
+  --status-alert: #E0B000;
+  --status-warning: #D9822B;
+  --status-error: #C8323C;
+
+  /* ==========================================================================
+     Semantic Prime Tokens
+     ========================================================================== */
+  --primary-color: var(--tw-violet-500);
+  --primary-color-text: #FFFFFF;
+  --accent-color: var(--tw-amber-500);
+  --accent-color-text: #23263A;
+
+  --surface-ground: var(--tw-surface-100);
+  --surface-section: var(--tw-surface-100);
+  --surface-card: var(--tw-surface-0);
+  --surface-hover: var(--tw-ink-50);
+  --surface-overlay: var(--tw-surface-0);
+  --surface-border: var(--tw-ink-100);
+
+  --text-color: var(--tw-ink-500);
+  --text-color-secondary: var(--tw-ink-400);
+  --text-disabled-color: var(--tw-ink-200);
+
+  --focus-ring: var(--tw-violet-200);
+  --mask-bg: rgba(39, 35, 58, 0.4);
+
+  /* Elevations & Shadows */
+  --shadow-8pt: 0px 4px 8px rgba(39, 35, 58, 0.08);
+  --shadow-12pt: 0px 8px 16px rgba(39, 35, 58, 0.12);
+  --shadow-24pt: 0px 16px 32px rgba(39, 35, 58, 0.16);
+
+  /* Border radius */
+  --border-radius: 8px;
+}
+
+/* ==========================================================================
+   PrimeReact Overrides (KIKokon-Theme)
+   ========================================================================== */
+
+/* Die Selektoren beginnen mit „html“: So gewinnen sie gegen das helle und das dunkle PrimeReact-Theme,
+   egal in welcher Reihenfolge die Stylesheets geladen werden (das dunkle kommt erst beim Umschalten dazu). */
+
+/* Buttons */
+html .p-button {
+  background: var(--tw-violet-500);
+  border: 1px solid var(--tw-violet-500);
+  color: var(--primary-color-text);
+  border-radius: var(--border-radius);
+  font-weight: 500;
+  transition: all 0.15s ease-in-out;
+}
+
+html .p-button:enabled:hover {
+  background: var(--tw-violet-600);
+  border-color: var(--tw-violet-600);
+  color: var(--primary-color-text);
+}
+
+html .p-button:enabled:active {
+  background: var(--tw-violet-600);
+  border-color: var(--tw-violet-600);
+}
+
+html .p-button:focus {
+  box-shadow: 0 0 0 0.2rem var(--focus-ring) !important;
+}
+
+html .p-button.p-button-secondary {
+  background: var(--tw-ink-500);
+  border-color: var(--tw-ink-500);
+  color: #ffffff;
+}
+
+html .p-button.p-button-secondary:enabled:hover {
+  background: var(--tw-ink-400);
+  border-color: var(--tw-ink-400);
+}
+
+html .p-button.p-button-info {
+  background: var(--tw-info-500);
+  border-color: var(--tw-info-500);
+  color: #ffffff;
+}
+
+html .p-button.p-button-info:enabled:hover {
+  background: var(--tw-info-600);
+  border-color: var(--tw-info-600);
+}
+
+html .p-button.p-button-warning {
+  background: var(--status-warning);
+  border-color: var(--status-warning);
+  color: #ffffff;
+}
+
+html .p-button.p-button-danger {
+  background: var(--status-error);
+  border-color: var(--status-error);
+  color: #ffffff;
+}
+
+/* Outlined & Text must come AFTER solid severities so they stay transparent */
+html .p-button.p-button-outlined {
+  background: transparent;
+  color: var(--tw-violet-600);
+  border: 1px solid var(--tw-violet-500);
+}
+
+html .p-button.p-button-outlined:enabled:hover {
+  background: var(--tw-violet-50);
+  color: var(--tw-violet-700);
+  border-color: var(--tw-violet-600);
+}
+
+html .p-button.p-button-outlined.p-button-danger {
+  color: var(--status-error);
+  border-color: var(--status-error);
+}
+
+html .p-button.p-button-outlined.p-button-danger:enabled:hover {
+  background: #FBEFF0;
+  color: var(--status-error);
+  border-color: var(--status-error);
+}
+
+html .p-button.p-button-outlined.p-button-secondary {
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-200);
+}
+
+html .p-button.p-button-outlined.p-button-secondary:enabled:hover {
+  background: var(--tw-ink-50);
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-300);
+}
+
+html .p-button.p-button-text {
+  background: transparent !important;
+  color: var(--tw-ink-500);
+  border: 1px solid transparent !important;
+}
+
+html .p-button.p-button-text:enabled:hover {
+  background: var(--tw-ink-50) !important;
+  color: var(--tw-ink-500);
+}
+
+html .p-button.p-button-rounded {
+  border-radius: 9999px;
+}
+
+/* Cards & Surfaces */
+html .p-card {
+  background: var(--surface-card);
+  color: var(--text-color);
+  box-shadow: var(--shadow-8pt);
+  border-radius: var(--border-radius);
+  border: 1px solid var(--tw-ink-100);
+}
+
+/* Inputs & Form Controls */
+html .p-inputtext,
+html .p-inputtextarea,
+html .p-dropdown,
+html .p-multiselect {
+  border-color: var(--tw-ink-100);
+  color: var(--text-color);
+  border-radius: var(--border-radius);
+}
+
+html .p-inputtext:enabled:hover,
+html .p-inputtextarea:enabled:hover,
+html .p-dropdown:not(.p-disabled):hover,
+html .p-multiselect:not(.p-disabled):hover {
+  border-color: var(--tw-ink-300);
+}
+
+html .p-inputtext:enabled:focus,
+html .p-inputtextarea:enabled:focus,
+html .p-dropdown:not(.p-disabled).p-focus,
+html .p-multiselect:not(.p-disabled).p-focus {
+  border-color: var(--tw-violet-500);
+  box-shadow: 0 0 0 0.2rem var(--focus-ring);
+}
+
+html .p-multiselect.p-inputtext-sm .p-multiselect-label {
+  padding: 0.4375rem 0.65625rem;
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
+html .p-dropdown.p-inputtext-sm,
+html .p-multiselect.p-inputtext-sm {
+  align-items: center;
+}
+
+/* Tags & Badges */
+html .p-tag {
+  border-radius: 6px;
+  font-weight: 600;
+  padding: 0.25rem 0.5rem;
+}
+
+html .p-tag.p-tag-success {
+  background: #E8F5F1;
+  color: var(--status-success);
+  border: 1px solid rgba(30, 138, 110, 0.2);
+}
+
+html .p-tag.p-tag-info {
+  background: var(--tw-info-50);
+  color: var(--tw-info-600);
+  border: 1px solid rgba(61, 123, 217, 0.2);
+}
+
+html .p-tag.p-tag-warning {
+  background: #FDF3E8;
+  color: #A35A12;
+  border: 1px solid rgba(217, 130, 43, 0.2);
+}
+
+html .p-tag.p-tag-danger {
+  background: #FBEFF0;
+  color: var(--status-error);
+  border: 1px solid rgba(200, 50, 60, 0.2);
+}
+
+/* Modals & Dialogs */
+html .p-dialog {
+  border-radius: 12px;
+  box-shadow: var(--shadow-24pt);
+  border: 1px solid var(--tw-ink-100);
+}
+
+html .p-dialog .p-dialog-header {
+  background: var(--surface-card);
+  color: var(--text-color);
+  border-bottom: 1px solid var(--tw-ink-100);
+  border-top-right-radius: 12px;
+  border-top-left-radius: 12px;
+}
+
+html .p-dialog .p-dialog-content {
+  background: var(--surface-card);
+  color: var(--text-color);
+}
+
+html .p-dialog .p-dialog-footer {
+  background: var(--surface-card);
+  border-top: 1px solid var(--tw-ink-100);
+  border-bottom-right-radius: 12px;
+  border-bottom-left-radius: 12px;
+}
+
+/* Data Table */
+html .p-datatable .p-datatable-thead > tr > th {
+  background: var(--tw-surface-50);
+  color: var(--tw-ink-500);
+  border-bottom: 1px solid var(--tw-ink-100);
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+html .p-datatable .p-datatable-tbody > tr {
+  background: var(--surface-card);
+  color: var(--text-color);
+  transition: background-color 0.15s;
+}
+
+html .p-datatable .p-datatable-tbody > tr:hover {
+  background: var(--surface-hover);
+}
+
+/* Progress Bar */
+html .p-progressbar {
+  background: var(--tw-ink-50);
+  border-radius: 9999px;
+}
+
+html .p-progressbar .p-progressbar-value {
+  background: var(--tw-violet-500);
+  border-radius: 9999px;
+}
+
+/* ==========================================================================
+   Mobile & Responsive Enhancements (< 640px)
+   ========================================================================== */
+html, body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.tw-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.tw-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.min-w-0 {
+  min-width: 0 !important;
+}
+
+.truncate {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+.w-2\.5rem {
+  width: 2.5rem !important;
+}
+
+.h-2\.5rem {
+  height: 2.5rem !important;
+}
+
+.gap-1\.5 {
+  gap: 0.375rem !important;
+}
+
+.gap-2\.5 {
+  gap: 0.625rem !important;
+}
+
+.px-1\.5 {
+  padding-left: 0.375rem !important;
+  padding-right: 0.375rem !important;
+}
+
+.px-2\.5 {
+  padding-left: 0.625rem !important;
+  padding-right: 0.625rem !important;
+}
+
+.py-0\.5 {
+  padding-top: 0.125rem !important;
+  padding-bottom: 0.125rem !important;
+}
+
+.py-1\.5 {
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+}
+
+.p-1\.5 {
+  padding: 0.375rem !important;
+}
+
+.p-2\.5 {
+  padding: 0.625rem !important;
+}
+
+.pl-1\.5 {
+  padding-left: 0.375rem !important;
+}
+
+/* Compact Navbar Controls (overrides PrimeReact .p-button-icon-only / .p-button-sm specificity) */
+.tw-icon-btn.p-button {
+  width: 2rem !important;
+  height: 2rem !important;
+  min-width: 2rem !important;
+  padding: 0 !important;
+}
+
+.tw-worker-btn.p-button {
+  padding: 0.15rem 0.45rem !important;
+  height: 1.5rem !important;
+  min-height: 1.5rem !important;
+  font-size: 0.72rem !important;
+  line-height: 1 !important;
+  gap: 0.25rem !important;
+}
+
+.tw-worker-btn.p-button .p-button-icon-left {
+  margin-right: 0.2rem !important;
+  font-size: 0.72rem !important;
+}
+
+.tw-user-btn.p-button {
+  padding: 0.15rem 0.25rem !important;
+  height: auto !important;
+  min-width: 0 !important;
+}
+
+.p-dialog {
+  max-width: 95vw !important;
+}
+
+/* Dropdown & MultiSelect Overlays: einheitliche, kontraststarke Darstellung */
+.p-dropdown-panel,
+.p-multiselect-panel {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  border: 1px solid #cbd5e1 !important;
+  box-shadow: var(--shadow-8pt) !important;
+}
+
+.p-dropdown-panel .p-dropdown-header,
+.p-multiselect-panel .p-multiselect-header {
+  background: #f8fafc !important;
+  color: #334155 !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item {
+  background: #ffffff !important;
+  color: #1e293b !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight {
+  background: var(--tw-violet-50) !important;
+  color: var(--tw-violet-800) !important;
+  font-weight: 600;
+}
+
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  font-weight: 600;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item:not(.p-disabled):hover,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item:not(.p-disabled):hover,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight:hover {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight:hover {
+  background: var(--tw-violet-100) !important;
+  color: var(--tw-violet-900) !important;
+}
+
+.p-paginator .p-paginator-pages .p-paginator-page.p-highlight {
+  background: var(--tw-violet-500) !important;
+  border-color: var(--tw-violet-500) !important;
+  color: #ffffff !important;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .p-card .p-card-body {
+    padding: 0.85rem;
+  }
+  .p-card .p-card-content {
+    padding: 0.25rem 0;
+  }
+  .p-tabview .p-tabview-nav {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+  .p-tabview .p-tabview-nav li .p-tabview-nav-link {
+    white-space: nowrap;
+    padding: 0.65rem 0.85rem;
+    font-size: 0.8rem;
+  }
+}
+
+/* TW-387: Hülle um Knöpfe mit showOnDisabled – PrimeReacts Tooltip-Wrapper füllt die Hülle aus */
+.tw-tooltip-host > .p-tooltip-target-wrapper {
+  flex: 1 1 auto;
+}
+.tw-tooltip-host > .p-tooltip-target-wrapper > .p-button {
+  width: 100%;
+}

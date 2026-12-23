@@ -1,0 +1,781 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Badge } from 'primereact/badge';
+import { Button } from 'primereact/button';
+import { Dialog } from 'primereact/dialog';
+import { Dropdown } from 'primereact/dropdown';
+import { IconField } from 'primereact/iconfield';
+import { InputIcon } from 'primereact/inputicon';
+import { InputText } from 'primereact/inputtext';
+import { Sidebar } from 'primereact/sidebar';
+import { api } from '../api/client';
+import { useActiveProject } from '../context/ProjectContext';
+import { useSettings } from '../context/SettingsContext';
+import { useUser } from '../context/UserContext';
+import { brandLogoUrl, brandProductName, DEFAULT_BRAND } from '../utils/branding';
+import { useTheme } from '../context/ThemeContext';
+import {
+  applyRoleProfile,
+  hasStartRouteRedirected,
+  markStartRouteRedirected,
+  ROLE_PROFILE_UPDATED_EVENT,
+  startRouteFor,
+} from '../utils/roleProfile';
+import { WorkerStatus, PipelineStatus, RoleProfile, Task } from '../types';
+import { NAV_GROUPS, ROUTE_TITLES } from './navigation';
+import { NotificationBell } from './NotificationBell';
+import { UserSwitcher } from './UserSwitcher';
+
+export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { projects, activeProjectId, activeProject, setActiveProjectId } = useActiveProject();
+  const { settings } = useSettings();
+  const { theme, toggleTheme } = useTheme();
+  const { currentUser } = useUser();
+  const isStandalone = new URLSearchParams(location.search).get('standalone') === '1';
+
+  const [roleProfile, setRoleProfile] = useState<RoleProfile | null>(null);
+  const redirectedInMemoryRef = useRef(false);
+  const [workerStatus, setWorkerStatus] = useState<WorkerStatus | null>(null);
+  const [workerBusy, setWorkerBusy] = useState(false);
+  const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
+  const [stage, setStage] = useState<'test' | 'staging' | 'produktion'>('test');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [inboxCount, setInboxCount] = useState<number>(0);
+  const [versionDialogOpen, setVersionDialogOpen] = useState(false);
+  const [activeDialogTitle, setActiveDialogTitle] = useState<string | null>(null);
+
+  // Global Quick-Search (Ctrl+K / Cmd+K)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchTasks, setSearchTasks] = useState<Task[]>([]);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('tw_recent_searches');
+      return raw ? (JSON.parse(raw) as string[]).slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordSearch = (term: string) => {
+    const clean = term.trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+      try {
+        localStorage.setItem('tw_recent_searches', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    try {
+      localStorage.removeItem('tw_recent_searches');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const refreshWorkerStatus = () => {
+    api.getWorkerStatus().then(setWorkerStatus).catch(() => null);
+  };
+
+  const refreshInboxCount = () => {
+    Promise.all([
+      api.getTasks(activeProjectId ? { project_id: activeProjectId } : undefined).catch(() => [] as Task[]),
+      api.getServiceDeskTickets(activeProjectId ? { project_id: activeProjectId } : undefined).catch(() => []),
+    ]).then(([tasks, tickets]) => {
+      const taskGates = tasks.filter((t) => t.is_paused || t.status === 'REVIEW').length;
+      const ticketGates = tickets.filter((sd) => sd.status === 'OPEN' || sd.status === 'ANALYZING').length;
+      setInboxCount(taskGates + ticketGates);
+    });
+  };
+
+  useEffect(() => {
+    if (isStandalone || !roleProfile) return;
+    const alreadyRedirected = redirectedInMemoryRef.current || hasStartRouteRedirected();
+    const targetRoute = startRouteFor(roleProfile, location.pathname, alreadyRedirected);
+    if (targetRoute) {
+      redirectedInMemoryRef.current = true;
+      markStartRouteRedirected();
+      navigate(targetRoute, { replace: true });
+    }
+  }, [roleProfile, location.pathname, isStandalone, navigate]);
+
+  useEffect(() => {
+    refreshInboxCount();
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadRoleProfile = () => {
+      const roleKey = currentUser?.role?.trim();
+      if (!roleKey) {
+        setRoleProfile(null);
+        return;
+      }
+      api
+        .getRoleProfile(roleKey)
+        .then((profile) => {
+          if (!cancelled) setRoleProfile(profile);
+        })
+        .catch(() => {
+          if (!cancelled) setRoleProfile(null);
+        });
+    };
+
+    loadRoleProfile();
+    const onUpdated = () => loadRoleProfile();
+    window.addEventListener(ROLE_PROFILE_UPDATED_EVENT, onUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ROLE_PROFILE_UPDATED_EVENT, onUpdated);
+    };
+  }, [currentUser?.role]);
+
+  useEffect(() => {
+    api
+      .getHealth()
+      .then((h) => {
+        if (h.stage === 'produktion' || h.stage === 'staging' || h.stage === 'test') {
+          setStage(h.stage);
+        }
+      })
+      .catch(() => null);
+
+    refreshWorkerStatus();
+    refreshInboxCount();
+    api.getPipelineStatus().then(setPipelineStatus).catch(() => null);
+
+    const pollMs = Math.max(5, settings.ui_polling_seconds || 30) * 1000;
+    const interval = setInterval(() => {
+      refreshWorkerStatus();
+      refreshInboxCount();
+    }, pollMs);
+    return () => clearInterval(interval);
+  }, [settings.ui_polling_seconds]);
+
+  useEffect(() => {
+    if (isStandalone) return;
+    const openHelpWindow = () => {
+      const popup = window.open(
+        '/ai?tab=help&standalone=1',
+        'kikokon-help',
+        'width=560,height=800,resizable=yes,scrollbars=yes'
+      );
+      if (!popup) {
+        navigate('/ai?tab=help');
+      } else {
+        popup.focus();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === 'F1') {
+        e.preventDefault();
+        openHelpWindow();
+        return;
+      }
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        const isTyping =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          Boolean(target?.isContentEditable);
+        if (!isTyping) {
+          e.preventDefault();
+          openHelpWindow();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isStandalone, navigate]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    api.getTasks().then(setSearchTasks).catch(() => null);
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (isStandalone) return;
+    const readTopDialogTitle = () => {
+      const titles = Array.from(document.querySelectorAll('.p-dialog .p-dialog-title'))
+        .map((el) => el.textContent?.trim() || '')
+        .filter(Boolean);
+      const top = titles.length > 0 ? titles[titles.length - 1] : null;
+      setActiveDialogTitle((prev) => (prev === top ? prev : top));
+    };
+
+    readTopDialogTitle();
+    const observer = new MutationObserver(() => readTopDialogTitle());
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['class', 'style'],
+    });
+    return () => observer.disconnect();
+  }, [isStandalone]);
+
+  useEffect(() => {
+    if (isStandalone) return;
+    const payload = {
+      route: location.pathname + location.search,
+      pageTitle: ROUTE_TITLES[location.pathname] || 'KIKokon',
+      projectName: activeProject?.name || 'KIKokon',
+      activeDialogTitle,
+      updatedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem('tw_last_active_context', JSON.stringify(payload));
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel('kikokon-help-context');
+        channel.postMessage(payload);
+        channel.close();
+      }
+    } catch {
+      // ignore storage/channel errors
+    }
+  }, [location.pathname, location.search, activeProject?.name, activeDialogTitle, isStandalone]);
+
+  const handleToggleWorkerPower = async () => {
+    if (workerBusy) return;
+    setWorkerBusy(true);
+    try {
+      if (workerStatus?.is_awake) {
+        const res = await api.sleepWorker();
+        setWorkerStatus(res.status);
+      } else {
+        const res = await api.wakeWorker(true);
+        setWorkerStatus(res.status);
+      }
+      setTimeout(refreshWorkerStatus, 2500);
+    } catch {
+      refreshWorkerStatus();
+    } finally {
+      setWorkerBusy(false);
+    }
+  };
+
+  const appBuildLabel =
+    typeof __APP_BUILD_LABEL__ !== 'undefined' ? __APP_BUILD_LABEL__ : 'v1.0.0';
+  const stageLabel =
+    stage === 'produktion' ? 'Produktion' : stage === 'staging' ? 'Staging' : 'Test';
+  const stageColor =
+    stage === 'produktion' ? '#1E8A6E' : stage === 'staging' ? '#3B82F6' : '#D9822B';
+  const versionTooltip = [
+    `Version / Build: ${appBuildLabel}`,
+    `Stage: ${stageLabel}`,
+    pipelineStatus?.latest_build
+      ? `CI-Pipeline: ${pipelineStatus.latest_build.status} (${pipelineStatus.latest_build.commit_sha.slice(0, 7)})`
+      : 'CI-Pipeline: lokal / kein Build-Status',
+  ].join('\n');
+
+  const getBuildBadge = () => {
+    if (!pipelineStatus?.latest_build) {
+      return <Badge value="v1.0.0" severity="info" />;
+    }
+    const b = pipelineStatus.latest_build;
+    const shortSha = b.commit_sha.slice(0, 7);
+    if (b.status === 'SUCCESS') {
+      return <Badge value={`CI: ${shortSha} ✓`} severity="success" />;
+    }
+    if (b.status === 'IN_PROGRESS') {
+      return <Badge value={`Building ${shortSha}...`} severity="warning" />;
+    }
+    return <Badge value={`CI: ${shortSha} ✗`} severity="danger" />;
+  };
+
+  const currentPageTitle = ROUTE_TITLES[location.pathname] || 'Workspace';
+
+  const navGroups = useMemo(() => applyRoleProfile(NAV_GROUPS, roleProfile), [roleProfile]);
+
+  const filteredRoutes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const allItems = navGroups.flatMap((g) => g.items);
+    if (!q) return allItems;
+    return allItems.filter((item) => item.label.toLowerCase().includes(q));
+  }, [searchQuery, navGroups]);
+
+  const filteredTasks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return searchTasks.slice(0, 5);
+    return searchTasks
+      .filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          (t.task_key && t.task_key.toLowerCase().includes(q)) ||
+          (t.thread_title && t.thread_title.toLowerCase().includes(q))
+      )
+      .slice(0, 8);
+  }, [searchQuery, searchTasks]);
+
+  const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+    `flex align-items-center justify-content-between px-3 py-2 border-round text-sm font-medium no-underline transition-colors transition-duration-150 ${
+      isActive
+        ? 'bg-primary text-white shadow-1 font-semibold'
+        : 'text-700 hover:bg-gray-100'
+    }`;
+
+  const renderSidebarContent = (onNavigate?: () => void) => (
+    <div className="flex flex-column h-full justify-content-between bg-white">
+      <div>
+        {/* Brand Header */}
+        <Link
+          to="/"
+          onClick={onNavigate}
+          className="flex align-items-center px-3 py-3 border-bottom-1 surface-border no-underline"
+        >
+          <img
+            src={brandLogoUrl(settings, theme)}
+            alt={`${brandProductName(settings)} – Logo`}
+            style={{ width: '100%', maxWidth: '215px', height: 'auto', objectFit: 'contain', display: 'block' }}
+          />
+        </Link>
+
+        {/* Global Workspace / Project Filter */}
+        <div className="p-3 border-bottom-1 surface-border">
+          <div className="text-xs font-bold text-500 tracking-wider mb-1">WORKSPACE / PROJEKT</div>
+          <Dropdown
+            optionValue="value"
+            value={activeProjectId}
+            options={[
+              { label: 'Alle Projekte', value: null },
+              ...projects.map((p) => ({ label: p.name, value: p.id })),
+            ]}
+            optionLabel="label"
+            onChange={(e) => setActiveProjectId(e.value ?? null)}
+            placeholder="Alle Projekte"
+            className="w-full p-inputtext-sm"
+            showClear={Boolean(activeProjectId)}
+          />
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav className="p-2 flex flex-column gap-3">
+          {navGroups.map((group) => (
+            <div key={group.heading}>
+              <div className="px-3 mb-1 text-xs font-bold text-500 tracking-wider">
+                {group.heading}
+              </div>
+              <div className="flex flex-column gap-1">
+                {group.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === '/'}
+                    className={navLinkClass}
+                    onClick={onNavigate}
+                  >
+                    <span className="flex align-items-center gap-2">
+                      <i className={`${item.icon} text-sm`} />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.to === '/inbox' && inboxCount > 0 && (
+                      <Badge value={String(inboxCount)} severity="danger" />
+                    )}
+                    {item.to === '/ai?tab=help' && (
+                      <span className="text-xs font-mono opacity-70">F1 / ?</span>
+                    )}
+                    {item.badge && <Badge value={item.badge} severity="danger" />}
+                  </NavLink>
+                ))}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </div>
+
+      {/* Bottom User / Role Switcher */}
+      <div className="p-3 border-top-1 surface-border bg-gray-50">
+        <div className="text-xs font-semibold text-500 mb-2">Aktiver Benutzer</div>
+        <UserSwitcher />
+      </div>
+    </div>
+  );
+
+  if (isStandalone) {
+    return <div className="min-h-screen bg-gray-50">{children}</div>;
+  }
+
+  return (
+    <div className="min-h-screen flex bg-gray-50">
+      {/* Desktop Left Sidebar */}
+      <aside
+        className="hidden lg:block flex-shrink-0 border-right-1 surface-border bg-white sticky top-0 h-screen overflow-y-auto"
+        style={{ width: '250px' }}
+      >
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Drawer Sidebar */}
+      <Sidebar
+        visible={mobileNavOpen}
+        onHide={() => setMobileNavOpen(false)}
+        className="p-0"
+        style={{ width: '270px' }}
+        showCloseIcon={false}
+      >
+        {renderSidebarContent(() => setMobileNavOpen(false))}
+      </Sidebar>
+
+      {/* Main Column: Slim Topbar + Page Content */}
+      <div className="flex-1 flex flex-column min-w-0">
+        <header className="bg-white border-bottom-1 surface-border sticky top-0 z-4 px-3 sm:px-4 py-2 flex align-items-center justify-content-between gap-2">
+          {/* Left: Mobile Menu + Breadcrumb */}
+          <div className="flex align-items-center gap-2 min-w-0">
+            <Button
+              type="button"
+              icon="pi pi-bars"
+              text
+              rounded
+              severity="secondary"
+              className="lg:hidden"
+              aria-label="Navigation öffnen"
+              onClick={() => setMobileNavOpen(true)}
+            />
+            <Link to="/" className="lg:hidden flex-shrink-0" aria-label={brandProductName(settings)}>
+              <img src={settings.brand_mark_data_url || DEFAULT_BRAND.markUrl} alt="" style={{ width: "24px", height: "24px", objectFit: "contain" }} />
+            </Link>
+            <div className="flex align-items-center gap-2 text-sm min-w-0">
+              {location.pathname !== '/' && (
+                <>
+                  <Link
+                    to="/"
+                    className="hidden lg:flex text-500 hover:text-purple-700 font-medium no-underline align-items-center gap-1 flex-shrink-0"
+                    title="Zurück zur Übersicht"
+                  >
+                    <i className="pi pi-home text-xs" />
+                    <span className="hidden md:inline">Übersicht</span>
+                  </Link>
+                  <i className="hidden lg:inline pi pi-angle-right text-xs text-400" />
+                </>
+              )}
+              <span className="hidden sm:inline text-500 font-medium white-space-nowrap overflow-hidden text-overflow-ellipsis" style={{ maxWidth: '220px' }}>
+                {activeProject ? activeProject.name : 'Alle Projekte'}
+              </span>
+              <i className="hidden sm:inline pi pi-angle-right text-xs text-400" />
+              <span className="font-semibold text-900 white-space-nowrap overflow-hidden text-overflow-ellipsis">
+                {currentPageTitle}
+              </span>
+            </div>
+          </div>
+
+          {/* Right: Quick Search + Ask AI + Worker + Pipeline + Notifications */}
+          <div className="flex align-items-center gap-2 flex-shrink-0">
+            <Button
+              type="button"
+              size="small"
+              outlined
+              severity="secondary"
+              icon="pi pi-search"
+              label="Suche  ⌘K"
+              className="hidden md:inline-flex text-xs"
+              onClick={() => setSearchOpen(true)}
+            />
+            <Button
+              type="button"
+              size="small"
+              outlined
+              severity="secondary"
+              icon="pi pi-search"
+              className="md:hidden"
+              aria-label="Suche"
+              onClick={() => setSearchOpen(true)}
+            />
+
+            <Button
+              type="button"
+              size="small"
+              icon="pi pi-sparkles"
+              label="KI fragen"
+              className="hidden sm:inline-flex text-xs"
+              onClick={() => navigate('/ai')}
+            />
+
+            {/* Worker Toggle */}
+            <div
+              className="flex align-items-center gap-1 text-xs border-1 surface-border border-round px-2 py-1 bg-surface-50 white-space-nowrap"
+              title={
+                workerStatus?.status_detail ||
+                (workerStatus?.is_awake
+                  ? 'Worker-Agent aktiv'
+                  : workerStatus?.host_reachable
+                    ? 'Worker-Host wach, Worker-Agent auf Port 8099 antwortet nicht'
+                    : 'Worker im Ruhezustand (S3 Sleep)')
+              }
+            >
+              <span className="hidden sm:inline text-500 font-medium">Worker:</span>
+              <i className="pi pi-desktop text-500 text-xs sm:hidden" />
+              {workerStatus?.is_awake ? (
+                <Badge
+                  value={workerStatus.cpu_temp_c ? `${workerStatus.cpu_temp_c}°C` : 'Wach'}
+                  severity="success"
+                />
+              ) : workerStatus?.host_reachable ? (
+                <Badge value="Host wach" severity="warning" />
+              ) : (
+                <Badge value="S3" severity="secondary" />
+              )}
+              {workerStatus?.jdk_version && <span className="hidden xl:inline">JDK {workerStatus.jdk_version}</span>}
+              {workerStatus?.node_version && <span className="hidden xl:inline">Node.js {workerStatus.node_version}</span>}
+              <Button
+                type="button"
+                size="small"
+                text
+                rounded
+                loading={workerBusy}
+                icon={workerStatus?.is_awake ? 'pi pi-moon' : 'pi pi-power-off'}
+                label={workerStatus?.is_awake ? 'Sleep' : 'Wake'}
+                severity={workerStatus?.is_awake ? 'secondary' : 'help'}
+                className="tw-worker-btn font-semibold"
+                tooltip={
+                  workerStatus?.is_awake
+                    ? `Worker in ACPI S3 Deep Sleep versetzen (Auto-Sleep in ${Math.max(0, (workerStatus.idle_threshold_minutes || 15) - (workerStatus.idle_minutes || 0))} Min.)`
+                    : 'Worker per Wake-on-LAN aufwecken'
+                }
+                tooltipOptions={{ position: 'bottom' }}
+                onClick={handleToggleWorkerPower}
+              />
+            </div>
+
+            <button
+              type="button"
+              className="hidden lg:flex align-items-center gap-2 text-xs border-1 surface-border border-round px-2 py-1 bg-surface-50 hover:bg-gray-100 white-space-nowrap cursor-pointer"
+              title={versionTooltip}
+              onClick={() => setVersionDialogOpen(true)}
+            >
+              <span className="flex align-items-center gap-1 text-600 font-medium">
+                <span
+                  className="inline-block border-circle"
+                  style={{ width: '6px', height: '6px', backgroundColor: stageColor }}
+                />
+                <span>{stageLabel}</span>
+              </span>
+              {getBuildBadge()}
+            </button>
+
+            <Button
+              type="button"
+              text
+              rounded
+              className="tw-icon-btn"
+              icon={theme === 'dark' ? 'pi pi-sun' : 'pi pi-moon'}
+              aria-label={theme === 'dark' ? 'Zum hellen Modus wechseln' : 'Zum Dark Mode wechseln'}
+              aria-pressed={theme === 'dark'}
+              tooltip={theme === 'dark' ? 'Heller Modus' : 'Dark Mode'}
+              tooltipOptions={{ position: 'bottom' }}
+              onClick={toggleTheme}
+            />
+
+            <NotificationBell />
+          </div>
+        </header>
+
+        <main className="flex-1">{children}</main>
+      </div>
+
+      {/* Global Search / Command Palette Dialog */}
+      <Dialog
+        header="Schnellsuche (⌘K / Strg+K)"
+        visible={searchOpen}
+        onHide={() => setSearchOpen(false)}
+        style={{ width: '92vw', maxWidth: '580px', height: '520px', maxHeight: '85vh' }}
+        contentStyle={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}
+        dismissableMask
+      >
+        <div className="flex flex-column gap-3 h-full overflow-hidden">
+          <IconField iconPosition="left" className="w-full flex-shrink-0">
+            <InputIcon className="pi pi-search" />
+            <InputText
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchQuery.trim()) {
+                  recordSearch(searchQuery);
+                }
+              }}
+              placeholder="Bereich oder Task suchen..."
+              className="w-full"
+              autoFocus
+            />
+          </IconField>
+
+          <div className="flex-1 overflow-y-auto flex flex-column gap-3 pr-1">
+            {!searchQuery.trim() && recentSearches.length > 0 && (
+              <div>
+                <div className="flex align-items-center justify-content-between mb-2">
+                  <span className="text-xs font-bold text-500">LETZTE SUCHEN</span>
+                  <button
+                    type="button"
+                    className="p-0 border-none bg-transparent text-xs text-500 hover:text-900 cursor-pointer"
+                    onClick={clearRecentSearches}
+                  >
+                    Löschen
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {recentSearches.map((term) => (
+                    <Button
+                      key={term}
+                      type="button"
+                      size="small"
+                      outlined
+                      severity="secondary"
+                      icon="pi pi-history"
+                      label={term}
+                      onClick={() => setSearchQuery(term)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filteredRoutes.length > 0 && (
+              <div>
+                <div className="text-xs font-bold text-500 mb-2">BEREICHE</div>
+                <div className="flex flex-wrap gap-2">
+                  {filteredRoutes.map((item) => (
+                    <Button
+                      key={item.to}
+                      type="button"
+                      size="small"
+                      outlined
+                      severity="secondary"
+                      icon={item.icon}
+                      label={item.label}
+                      onClick={() => {
+                        recordSearch(searchQuery);
+                        navigate(item.to);
+                        setSearchOpen(false);
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filteredTasks.length > 0 && (
+              <div>
+                <div className="text-xs font-bold text-500 mb-2">TASKS</div>
+                <div className="flex flex-column gap-1">
+                  {filteredTasks.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="p-2 border-round border-1 surface-border bg-white hover:bg-gray-100 text-left cursor-pointer flex align-items-center justify-content-between gap-2"
+                      onClick={() => {
+                        recordSearch(searchQuery);
+                        navigate(`/tasks?task=${t.id}`);
+                        setSearchOpen(false);
+                      }}
+                    >
+                      <span className="text-sm font-medium text-900 white-space-nowrap overflow-hidden text-overflow-ellipsis">
+                        {t.task_key && (
+                          <span className="font-mono text-xs font-bold text-purple-700 mr-2">{t.task_key}</span>
+                        )}
+                        {t.title}
+                      </span>
+                      <Badge value={t.status} severity="info" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {filteredRoutes.length === 0 && filteredTasks.length === 0 && (
+              <div className="text-sm text-500 text-center py-5">
+                Keine passenden Bereiche oder Tasks gefunden.
+              </div>
+            )}
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Version, Stage & Build Info Dialog */}
+      <Dialog
+        header="Version, Stage & Build-Info"
+        visible={versionDialogOpen}
+        onHide={() => setVersionDialogOpen(false)}
+        style={{ width: '92vw', maxWidth: '460px' }}
+        dismissableMask
+      >
+        <div className="flex flex-column gap-3 text-sm">
+          <div className="flex flex-column align-items-center gap-1 py-2 border-bottom-1 surface-border">
+            <img
+              src={brandLogoUrl(settings, theme)}
+              alt={`${brandProductName(settings)} – Logo`}
+              style={{ width: '100%', maxWidth: '280px', height: 'auto', objectFit: 'contain' }}
+            />
+            <span className="text-600">{DEFAULT_BRAND.claim}</span>
+          </div>
+          <div className="flex align-items-center justify-content-between p-2 border-round surface-50 border-1 surface-border">
+            <span className="text-600 font-medium">Stage / Instanz</span>
+            <span className="flex align-items-center gap-2 font-semibold text-900">
+              <span
+                className="inline-block border-circle"
+                style={{ width: '8px', height: '8px', backgroundColor: stageColor }}
+              />
+              {stageLabel}
+            </span>
+          </div>
+          <div className="flex align-items-center justify-content-between p-2 border-round surface-50 border-1 surface-border gap-2">
+            <span className="text-600 font-medium">Frontend-Build</span>
+            <span className="font-mono text-xs text-900 text-right">{appBuildLabel}</span>
+          </div>
+          <div className="flex align-items-center justify-content-between p-2 border-round surface-50 border-1 surface-border gap-2">
+            <span className="text-600 font-medium">Backend-Build</span>
+            <span className="font-mono text-xs text-900 text-right">
+              {pipelineStatus?.backend_build || '—'}
+            </span>
+          </div>
+          <div className="p-2 border-round surface-50 border-1 surface-border flex flex-column gap-2">
+            <div className="flex align-items-center justify-content-between">
+              <span className="text-600 font-medium">CI/CD-Pipeline</span>
+              {getBuildBadge()}
+            </div>
+            {pipelineStatus ? (
+              <div className="flex flex-column gap-1 text-xs text-600 pt-1 border-top-1 surface-border">
+                <div className="flex justify-content-between">
+                  <span>Aktiver Commit</span>
+                  <span className="font-mono text-900">
+                    {pipelineStatus.current_commit_sha
+                      ? pipelineStatus.current_commit_sha.slice(0, 7)
+                      : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-content-between">
+                  <span>Builds gesamt / Erfolgsrate</span>
+                  <span className="text-900">
+                    {pipelineStatus.total_builds} ({pipelineStatus.success_rate_percent}%)
+                  </span>
+                </div>
+                <div className="flex justify-content-between">
+                  <span>Deployed</span>
+                  <span className="text-900">{pipelineStatus.is_deployed ? 'Ja' : 'Nein'}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-500">Keine CI-Build-Daten verfügbar (lokaler Modus).</div>
+            )}
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+};

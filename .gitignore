@@ -1,0 +1,82 @@
+# Python & Django
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Database & Persistent Data
+data/
+*.sqlite3
+db.sqlite3
+media/
+staticfiles/
+
+# Node & Frontend
+node_modules/
+frontend/dist/
+frontend/node_modules/
+.npm
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating System
+.DS_Store
+Thumbs.db
+desktop.ini
+.env.secrets
+*.secrets
+deploy/config.yaml
+deploy/config.*.local.yaml
+deploy/*.private.yaml
+docs/acceptance-protocols/AP-*.md
+docs/runbook-*.md
+backend/run_*.py
+
+# Test-Coverage-Reports
+coverage/
+.coverage
+htmlcov/
+
+# Private Deployment-Werte (TW-430): ausgefüllte Kopien der Vorlagen nie einchecken
+openshift/config-secrets.yaml
+deploy/*.env

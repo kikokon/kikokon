@@ -1,0 +1,81 @@
+# KIKokon – Vorlage für die private Betriebs-Konfiguration (TW-422)
+#
+# Verwendung:
+#   1. Diese Datei außerhalb des Git-Repositories kopieren (z. B. /app/data/config.yaml
+#      oder /etc/kikokon/config.yaml auf dem Zielsystem).
+#   2. Alle Platzhalter (example.org, MAC-Adresse, Namespace) durch eigene Werte ersetzen.
+#   3. Im Deployment die Umgebungsvariable KIKOKON_CONFIG_FILE auf diese Datei setzen.
+#
+# Vorrangregel (höchste zuerst):
+#   Umgebungsvariablen > diese YAML-Datei > Betriebsprofil > neutraler Standard
+#
+# Sicherheitshinweis:
+#   Zugangsdaten und Geheimnisse (DJANGO_SECRET_KEY, FORGEJO_API_TOKEN, WEBHOOK_SECRET,
+#   WATCHTOWER_API_TOKEN, WORKER_TOKEN, PI_DIAGNOSE_TOKEN, RELEASE_DEPLOY_TOKEN,
+#   REGISTRY_TOKEN, LITELLM_API_KEY, KIKOKON_SECRETS_KEY) gehören NICHT ins Git-Repository, sondern
+#   in geschützte Umgebungsvariablen bzw. Portainer-/OpenShift-Secrets.
+#   Im Profil "organisation" wird der Schlüssel für gespeicherte Zugangsdaten ausschließlich
+#   über eine eingebundene Datei (KIKOKON_SECRETS_KEY_FILE) gelesen; die Umgebungsvariable
+#   KIKOKON_SECRETS_KEY wird dort abgelehnt (siehe docs/ORGANISATION_BETRIEB.md).
+
+# Betriebsprofil: entwicklung | heimserver | organisation
+KIKOKON_PROFILE: heimserver
+
+# Betriebsstufe: test | staging | produktion
+KIKOKON_STAGE: produktion
+
+# Erlaubte HTTP-Hosts für Django (Heimserver-Hostname / lokale IP ergänzen)
+DJANGO_ALLOWED_HOSTS:
+  - localhost
+  - 127.0.0.1
+  - kikokon.example.org
+
+# Erlaubte Browser-Origins (CORS) für Frontend, Preview und Staging
+CORS_ALLOWED_ORIGINS:
+  - http://localhost:3000
+  - http://localhost:5173
+  - http://127.0.0.1:3000
+  - https://kikokon.example.org
+  - https://staging.example.org
+
+# Forgejo-Instanz & Container-Registry (SSRF-Schutz über FORGEJO_BASE_URL)
+FORGEJO_BASE_URL: https://git.example.org
+REGISTRY_BASE_URL: https://registry.example.org
+REGISTRY_NAMESPACE: example-org
+REGISTRY_USERNAME: example-org
+# Zusätzliche Registry-Origins für externe Container-Stages (optional):
+# Host ohne Schema = HTTPS, abweichende Ports und HTTP explizit angeben.
+# Beispiel: https://mirror.example.org:8443
+# DB-Prüf- und Migrationsimages müssen aus einer hier oder in REGISTRY_BASE_URL
+# freigegebenen Registry stammen (exakter Host[:Port]) und per SHA-256-Digest referenziert werden.
+REGISTRY_ALLOWED_HOSTS: []
+
+# Lokale KI (Ollama) und optionales LiteLLM-Gateway
+OLLAMA_BASE_URL: http://ollama.example.org:11434
+OLLAMA_DEFAULT_MODEL: llama3:latest
+LITELLM_BASE_URL: https://litellm.example.org/v1
+# Zusätzliche exakte Adressen: Freigabe hier und Bestätigung in den Admin-Einstellungen.
+LITELLM_ALLOWED_URLS: []
+WORKER_ALLOWED_URLS: []
+
+# Erlaubte Hosts für Deploy-Trigger und Worker-Aufrufe (SSRF-Schutz)
+DEPLOY_ALLOWED_HOSTS:
+  - worker.example.org
+  - watchtower
+
+# Watchtower HTTP-API (Token nur über Umgebungsvariable WATCHTOWER_API_TOKEN setzen)
+WATCHTOWER_API_URL: http://127.0.0.1:8085
+WATCHTOWER_IMAGES: []
+
+# Optionaler entfernter Build-/CLI-Worker mit Wake-on-LAN
+# (MAC-Adresse hier ist eine RFC-7042-Dokumentationsadresse – durch echte MAC ersetzen)
+WORKER_HOST: worker.example.org
+WORKER_PORT: 8099
+WORKER_MAC: "00:00:5e:00:53:01"
+WORKER_BROADCAST: "255.255.255.255"
+
+# Optionale Inventar-Repo-URL auf der eigenen Forgejo-Instanz
+CONCEPT_INVENTORY_GIT_URL: ""
+
+# Optionale lesende Host-Diagnose (Token nur über Umgebungsvariable PI_DIAGNOSE_TOKEN)
+PI_DIAGNOSE_URL: ""

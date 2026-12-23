@@ -1,0 +1,3 @@
+# Pflicht-Reviewer für alle Pull-Requests (TW-488).
+# Wirksam, wenn auf GitHub für main „Require review from Code Owners“ aktiv ist.
+* @kikokon/maintainers

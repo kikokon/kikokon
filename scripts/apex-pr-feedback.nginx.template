@@ -1,0 +1,38 @@
+# Nur im Server-Block der APEX-Testinstanz einbinden.
+location = /__tw/feedback.js {
+    alias /etc/nginx/tw-preview/feedback.js;
+    default_type application/javascript;
+    add_header Cache-Control "no-store";
+}
+
+location ~ "^/__tw/apex/(?<tw_apex_feedback_scope>twpr-[a-f0-9]{32}-[a-f0-9]{40})/feedback$" {
+    limit_except POST { deny all; }
+    client_max_body_size 704k;
+    proxy_pass_request_headers off;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Content-Type $http_content_type;
+    proxy_set_header X-TW-Preview-Scope $tw_apex_feedback_scope;
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 10s;
+    proxy_next_upstream off;
+    rewrite ^ /api/v1/preview-shares/feedback? break;
+    proxy_pass ${TW_PREVIEW_FEEDBACK_UPSTREAM};
+}
+
+location ~ "^/__tw/apex/(?<tw_apex_manifest_scope>twpr-[a-f0-9]{32}-[a-f0-9]{40})/tw-stories\.json$" {
+    limit_except GET { deny all; }
+    proxy_pass_request_headers off;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-TW-Preview-Scope $tw_apex_manifest_scope;
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 10s;
+    proxy_next_upstream off;
+    rewrite ^ /api/v1/preview-shares/tw-stories.json? break;
+    proxy_pass ${TW_PREVIEW_FEEDBACK_UPSTREAM};
+}

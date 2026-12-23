@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""TW-305: CI-Prüfung für Klick-Dummies (Web: Angular DI / React MSW / data-tw-story, APEX: Build Option / staticId).
+
+Aufrufe:
+  tw-dummy-check [--root <pfad>] [--phase CHECK|DUMMY|UMSETZUNG] [--story TW-123] [--mode auto|web|apex] [--prod]
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Set, Tuple
+
+IGNORED_DIRS = {
+    ".git",
+    "node_modules",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "coverage",
+    ".next",
+    ".angular",
+    ".gradle",
+    "target",
+}
+
+WEB_EXTENSIONS = {".html", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts"}
+TEST_FILE_RE = re.compile(r"(?:^|/)(?:__tests__/|.*?\.(?:spec|test)\.[^.]+$)", re.I)
+STORY_KEY_RE = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
+
+# Erkennt HTML/JSX/Angular-Bindings auf data-tw-story
+ATTR_DATA_TW_STORY_RE = re.compile(
+    r"""(?:\[attr\.data-tw-story\]|data-tw-story)\s*=\s*(?:"([^"]*)"|'([^']*)')""",
+    re.I,
+)
+MSW_SETUP_RE = re.compile(r"\bsetupWorker\s*\(")
+MSW_START_RE = re.compile(r"\b(?:worker|[a-zA-Z_$][\w$]*Worker)\s*\.\s*start\s*\(")
+GUARD_HINT_RE = re.compile(
+    r"\bif\s*\(|\?\s*[^:]|\&\&|\b(?:isDummy\w*|dummyEnabled|dummyStories|dummyFlags|storyToggle|import\.meta\.env|process\.env)\b",
+    re.I,
+)
+DUMMY_FILENAME_RE = re.compile(r"(?:dummy|mock|msw|testdaten)", re.I)
+APEX_BUILD_OPTION_HDR_RE = re.compile(r"^\s*buildOption\s+([A-Za-z0-9_.-]+)\s*\(", re.M)
+APEX_COMPONENT_HDR_RE = re.compile(
+    r"^\s*(?:page|region|pageItem|button|process|dynamicAction|listEntry)\b[^\n(]*\(", re.M
+)
+
+
+def _iter_files(root: Path, extensions: Set[str]) -> Iterable[Path]:
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+        for name in sorted(filenames):
+            p = Path(dirpath) / name
+            if p.suffix.lower() in extensions:
+                yield p
+
+
+def _is_test_file(rel_path: str) -> bool:
+    return bool(TEST_FILE_RE.search(rel_path.replace("\\", "/")))
+
+
+def _story_tokens(story: str) -> Tuple[str, str]:
+    """Liefert (normalisierter Key z. B. TW-305, Nummern-Anteil z. B. 305)."""
+    clean = story.strip().upper()
+    m = re.match(r"^[A-Z][A-Z0-9]*-(\d+)$", clean)
+    num = m.group(1) if m else re.sub(r"[^0-9]", "", clean)
+    return clean, num
+
+
+def _story_pattern(story: str) -> re.Pattern[str]:
+    key, num = _story_tokens(story)
+    parts = [re.escape(key), re.escape(key.replace("-", "_"))]
+    if num:
+        parts.append(rf"(?<![A-Za-z0-9])tw[-_](?:story[-_]|dummy[-_])?{re.escape(num)}(?![0-9])")
+    return re.compile("|".join(parts), re.I)
+
+
+def _load_removed_stories(root: Path, extra: List[str]) -> List[str]:
+    stories: List[str] = []
+    # TW-491-Übergang (entfernen ab 2027-03-31): neuer Ordner .kikokon, alter als Rückfall.
+    manifest = next(
+        (root / d / "removed-stories" for d in (".kikokon", ".threadweaver") if (root / d / "removed-stories").is_file()),
+        root / ".kikokon" / "removed-stories",
+    )
+    if manifest.is_file():
+        for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if clean and clean not in stories:
+                stories.append(clean)
+    for item in extra:
+        clean = item.strip()
+        if clean and clean not in stories:
+            stories.append(clean)
+    return stories
+
+
+def _extract_attr_value(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]:
+        val = val[1:-1].strip()
+    return val
+
+
+def _detect_modes(root: Path, requested: str) -> Set[str]:
+    if requested != "auto":
+        return {requested}
+    modes: Set[str] = set()
+    if any(_iter_files(root, {".apx"})):
+        modes.add("apex")
+    if (root / ".kikokon" / "simulator").is_dir() or (root / ".threadweaver" / "simulator").is_dir():
+        modes.add("device-sim")
+    if (root / "frontend" / "package.json").is_file() or (root / "package.json").is_file() or any(
+        _iter_files(root, WEB_EXTENSIONS)
+    ):
+        modes.add("web")
+    return modes
+
+
+def _check_web(
+    root: Path,
+    phase: str,
+    story: Optional[str],
+    removed_stories: List[str],
+    prod: bool,
+    errors: List[str],
+) -> Dict[str, int]:
+    files_checked = 0
+    found_stories: Set[str] = set()
+    cleanup_stories = list(removed_stories)
+    if phase == "UMSETZUNG" and story and story not in cleanup_stories:
+        cleanup_stories.append(story)
+
+    cleanup_res = {s: _story_pattern(s) for s in cleanup_stories}
+
+    for path in _iter_files(root, WEB_EXTENSIONS):
+        rel = path.relative_to(root).as_posix()
+        if _is_test_file(rel):
+            continue
+        files_checked += 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+
+        # 1. data-tw-story prüfen
+        for match in ATTR_DATA_TW_STORY_RE.finditer(text):
+            raw_val = match.group(1) if match.group(1) is not None else (match.group(2) or "")
+            val = _extract_attr_value(raw_val)
+            line_no = text.count("\n", 0, match.start()) + 1
+            if not val:
+                errors.append(f"{rel}:{line_no}: Leeres Attribut data-tw-story ist nicht erlaubt.")
+                continue
+            # Dynamische Angular/React-Bindings wie storyKey überspringen, feste Story-Keys prüfen
+            if not re.search(r"[{}()\[\]]", val):
+                norm = val.upper()
+                if not STORY_KEY_RE.fullmatch(norm):
+                    errors.append(
+                        f"{rel}:{line_no}: Ungültige Story-Markierung data-tw-story=\"{val}\" (erwartet z. B. TW-123)."
+                    )
+                    continue
+                found_stories.add(norm)
+                if prod:
+                    errors.append(f"{rel}:{line_no}: Dummy-Markierung data-tw-story=\"{val}\" ist im --prod-Modus aktiv.")
+                for rem_story, rem_re in cleanup_res.items():
+                    if norm == rem_story.upper() or rem_re.search(val):
+                        errors.append(
+                            f"{rel}:{line_no}: Verbliebene Dummy-Markierung data-tw-story=\"{val}\" für umgesetzte Story {rem_story}."
+                        )
+
+        # 2. Ungeschütztes MSW worker.start() verhindern
+        if MSW_SETUP_RE.search(text):
+            for idx, line in enumerate(lines):
+                if MSW_START_RE.search(line):
+                    window = "\n".join(lines[max(0, idx - 10) : idx + 2])
+                    if prod:
+                        errors.append(f"{rel}:{idx + 1}: MSW worker.start() darf im --prod-Modus nicht aktiv sein.")
+                    elif not GUARD_HINT_RE.search(window):
+                        errors.append(
+                            f"{rel}:{idx + 1}: MSW worker.start() ohne Story-Schalter oder Umgebungs-Guard."
+                        )
+
+        # 3. Verbliebene Dummy-/Mock-Dateien oder Schalter für umgesetzte Stories prüfen
+        low_rel = rel.lower()
+        is_mock_file = bool(DUMMY_FILENAME_RE.search(low_rel)) or "/mocks/" in low_rel or "/dummy/" in low_rel
+        for rem_story, rem_re in cleanup_res.items():
+            if is_mock_file and (rem_re.search(rel) or rem_re.search(text)):
+                errors.append(
+                    f"{rel}: Verbliebene Dummy-/Mock-Datei bzw. Handler-Referenz für umgesetzte Story {rem_story}."
+                )
+            elif rem_re.search(text) and re.search(r"\b(?:dummyStories|dummyFlags|isDummy|storyToggle)\b", text, re.I):
+                errors.append(
+                    f"{rel}: Verbliebener Story-Schalter für umgesetzte Story {rem_story}."
+                )
+
+    if phase == "DUMMY" and story:
+        target = story.upper()
+        if target not in found_stories:
+            errors.append(
+                f"Web-Dummy-Prüfung: Keine Markierung data-tw-story=\"{target}\" für Story {target} gefunden."
+            )
+
+    return {"web_files": files_checked, "web_stories": len(found_stories)}
+
+
+def _extract_paren_block(text: str, open_paren_pos: int) -> str:
+    depth = 0
+    for idx in range(open_paren_pos, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren_pos : idx + 1]
+    return text[open_paren_pos:]
+
+
+def _apex_prop(block: str, prop: str) -> str:
+    m = re.search(rf"^\s*{re.escape(prop)}\s*:\s*([^\n\r]+)", block, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def _check_apex(
+    root: Path,
+    phase: str,
+    story: Optional[str],
+    removed_stories: List[str],
+    prod: bool,
+    errors: List[str],
+) -> Dict[str, int]:
+    files_checked = 0
+    build_options: Dict[str, Tuple[str, str]] = {}
+    story_build_options: Set[str] = set()
+    story_component_refs: Set[str] = set()
+    story_static_ids: Set[str] = set()
+
+    cleanup_stories = list(removed_stories)
+    if phase == "UMSETZUNG" and story and story not in cleanup_stories:
+        cleanup_stories.append(story)
+    cleanup_res = {s: _story_pattern(s) for s in cleanup_stories}
+
+    target_re = _story_pattern(story) if story else None
+    apx_entries: List[Tuple[str, str]] = []
+    for path in _iter_files(root, {".apx"}):
+        rel = path.relative_to(root).as_posix()
+        files_checked += 1
+        apx_entries.append((rel, path.read_text(encoding="utf-8", errors="replace")))
+
+    # Pass 1: Build Options einsammeln (unabhängig von Verzeichnisreihenfolge)
+    for rel, text in apx_entries:
+        for m in APEX_BUILD_OPTION_HDR_RE.finditer(text):
+            bo_id = m.group(1)
+            block = _extract_paren_block(text, m.end() - 1)
+            line_no = text.count("\n", 0, m.start()) + 1
+            name = _apex_prop(block, "name")
+            static_id = _apex_prop(block, "staticId")
+            status = _apex_prop(block, "status").lower()
+            default_export = _apex_prop(block, "defaultOnExport").lower()
+            is_dummy_bo = bool(
+                re.search(r"tw[-_](?:story|dummy)|dummy", f"{bo_id} {name} {static_id}", re.I)
+            )
+            build_options[bo_id] = (rel, block)
+            if is_dummy_bo:
+                if status == "include" or default_export == "include":
+                    errors.append(
+                        f"{rel}:{line_no}: Dummy-Build-Option '{bo_id}' darf nicht auf 'include' stehen (muss 'exclude' sein)."
+                    )
+                if prod:
+                    errors.append(f"{rel}:{line_no}: Dummy-Build-Option '{bo_id}' ist im --prod-Modus vorhanden.")
+                if target_re and (
+                    target_re.search(bo_id) or target_re.search(name) or target_re.search(static_id)
+                ):
+                    story_build_options.add(bo_id)
+                for rem_story, rem_re in cleanup_res.items():
+                    if rem_re.search(bo_id) or rem_re.search(name) or rem_re.search(static_id):
+                        errors.append(
+                            f"{rel}:{line_no}: Verbliebene Build Option '{bo_id}' für umgesetzte Story {rem_story}."
+                        )
+
+    # Pass 2: Komponenten mit staticId / buildOption sowie Dummy-Tabellenreferenzen prüfen
+    for rel, text in apx_entries:
+        for m in APEX_COMPONENT_HDR_RE.finditer(text):
+            block = _extract_paren_block(text, m.end() - 1)
+            line_no = text.count("\n", 0, m.start()) + 1
+            static_id = _apex_prop(block, "staticId")
+            bo_ref = _apex_prop(block, "buildOption").lstrip("@").split("/")[-1]
+            is_dummy_static = bool(re.search(r"tw[-_](?:story|dummy)[-_]", static_id, re.I))
+            if is_dummy_static and not bo_ref:
+                errors.append(
+                    f"{rel}:{line_no}: Dummy-Komponente mit staticId '{static_id}' hat keine buildOption."
+                )
+            if prod and (is_dummy_static or (bo_ref in build_options and re.search(r"tw[-_]|dummy", bo_ref, re.I))):
+                errors.append(
+                    f"{rel}:{line_no}: Dummy-Komponente ('{static_id or bo_ref}') ist im --prod-Modus noch vorhanden."
+                )
+            if target_re:
+                if static_id and target_re.search(static_id):
+                    story_static_ids.add(static_id)
+                if bo_ref and (bo_ref in story_build_options or target_re.search(bo_ref)):
+                    story_component_refs.add(bo_ref)
+            for rem_story, rem_re in cleanup_res.items():
+                if static_id and rem_re.search(static_id):
+                    errors.append(
+                        f"{rel}:{line_no}: Verbliebene Dummy-staticId '{static_id}' für umgesetzte Story {rem_story}."
+                    )
+                if bo_ref and rem_re.search(bo_ref):
+                    errors.append(
+                        f"{rel}:{line_no}: Verbliebene buildOption-Referenz '@{bo_ref}' für umgesetzte Story {rem_story}."
+                    )
+
+        for rem_story, _rem_re in cleanup_res.items():
+            _, num = _story_tokens(rem_story)
+            if num and re.search(rf"\bTW_DUMMY_{re.escape(num)}\b", text, re.I):
+                errors.append(
+                    f"{rel}: Verbliebene Dummy-Tabellenreferenz TW_DUMMY_{num} für umgesetzte Story {rem_story}."
+                )
+
+    if phase == "DUMMY" and story:
+        if not story_build_options:
+            errors.append(f"APEX-Dummy-Prüfung: Keine Build Option für Story {story} gefunden.")
+        if not story_static_ids:
+            errors.append(f"APEX-Dummy-Prüfung: Keine statische ID (staticId) für Story {story} gefunden.")
+        if story_build_options and not story_component_refs:
+            errors.append(
+                f"APEX-Dummy-Prüfung: Build Option für Story {story} wird von keiner Komponente verwendet."
+            )
+
+    return {"apex_files": files_checked, "apex_build_options": len(build_options)}
+
+
+def _load_device_simulator():
+    import importlib.util
+
+    for cand in (
+        Path(__file__).resolve().with_name("tw_device_simulator.py"),
+        Path("/usr/local/lib/kikokon/tw_device_simulator.py"),
+        Path("/home/runner/lib/threadweaver/tw_device_simulator.py"),  # TW-491-Übergang (entfernen ab 2027-03-31)
+        Path("/usr/local/lib/threadweaver/tw_device_simulator.py"),  # TW-491-Übergang (entfernen ab 2027-03-31)
+    ):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("tw_device_simulator", cand)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    return None
+
+
+def _check_device_sim(
+    root: Path,
+    phase: str,
+    story: Optional[str],
+    removed_stories: List[str],
+    prod: bool,
+    errors: List[str],
+) -> Dict[str, int]:
+    sim_mod = _load_device_simulator()
+    if sim_mod is None:
+        errors.append("tw_device_simulator.py fehlt für --mode device-sim.")
+        return {"simulator_scenarios": 0}
+    scenarios, sc_errors = sim_mod.load_scenarios(root)
+    errors.extend(sc_errors)
+    if phase == "DUMMY" and not scenarios and not sc_errors:
+        errors.append(
+            "Gerätesimulator-Prüfung: Keine Szenario-Datei unter .kikokon/simulator/*.yml "
+            "(oder .threadweaver/simulator/*.yml) gefunden."
+        )
+    stats = _check_web(root, phase, story, removed_stories, prod, errors)
+    stats["simulator_scenarios"] = len(scenarios)
+    return stats
+
+
+def run_check(
+    root: Path,
+    *,
+    phase: str = "CHECK",
+    story: Optional[str] = None,
+    removed_stories: Optional[List[str]] = None,
+    mode: str = "auto",
+    prod: bool = False,
+) -> Tuple[int, List[str], Dict[str, int]]:
+    errors: List[str] = []
+    stats: Dict[str, int] = {}
+    removed = _load_removed_stories(root, list(removed_stories or []))
+    modes = _detect_modes(root, mode)
+
+    if "device-sim" in modes:
+        stats.update(_check_device_sim(root, phase, story, removed, prod, errors))
+    elif "web" in modes:
+        stats.update(_check_web(root, phase, story, removed, prod, errors))
+    if "apex" in modes:
+        stats.update(_check_apex(root, phase, story, removed, prod, errors))
+
+    return (1 if errors else 0), errors, stats
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="KIKokon Klick-Dummy CI-Prüfung (tw-dummy-check)")
+    parser.add_argument("--root", default=".", help="Repository- oder Worktree-Wurzel")
+    parser.add_argument("--phase", choices=("CHECK", "DUMMY", "UMSETZUNG"), default="CHECK")
+    parser.add_argument("--story", default="", help="Story-Kennung, z. B. TW-305")
+    parser.add_argument("--removed-story", action="append", default=[], help="Bereits umgesetzte Story ohne Dummy-Reste")
+    parser.add_argument("--mode", choices=("auto", "web", "apex", "device-sim"), default="auto")
+    parser.add_argument("--prod", action="store_true", help="Strenge Prod-Prüfung (keinerlei aktive Dummies erlaubt)")
+    args = parser.parse_args(argv)
+
+    root = Path(args.root).resolve()
+    if not root.is_dir():
+        print(f"tw-dummy-check: Verzeichnis nicht gefunden: {root}", file=sys.stderr)
+        return 2
+
+    rc, errors, stats = run_check(
+        root,
+        phase=args.phase,
+        story=args.story.strip() or None,
+        removed_stories=args.removed_story,
+        mode=args.mode,
+        prod=args.prod,
+    )
+    if rc != 0:
+        for err in errors:
+            print(f"FEHLER: {err}", file=sys.stderr)
+        return rc
+
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(stats.items())) or "no-targets"
+    print(f"TW_DUMMY_CHECK_OK ({summary})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

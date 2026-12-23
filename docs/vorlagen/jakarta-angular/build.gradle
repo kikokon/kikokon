@@ -1,0 +1,75 @@
+// Jakarta EE 11 + Angular, gebaut für WildFly 42 (Vorlage TW-206).
+// Prüf-Gate (TW-204): unter frontend/ `npm ci`, `npm test`, `npm run build`, danach `./gradlew check war`.
+plugins {
+    id 'war'
+}
+
+group = 'org.example'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+}
+
+// Oracle JDBC Thin für das WildFly-Modul com.oracle.ojdbc (nicht im WAR).
+def ojdbcVersion = '23.26.4.0.0'
+def ojdbcSha256 = 'df977e9291499cd4ceee7d577462c285987dd2ad0216637c0865eb98956a9e6e'
+
+configurations {
+    oracleJdbc {
+        transitive = false
+    }
+}
+
+dependencies {
+    compileOnly 'jakarta.platform:jakarta.jakartaee-api:11.0.0'
+    oracleJdbc "com.oracle.database.jdbc:ojdbc11:${ojdbcVersion}"
+
+    testImplementation 'jakarta.platform:jakarta.jakartaee-api:11.0.0'
+    testImplementation platform('org.junit:junit-bom:6.1.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+// Der statische Angular-Build (npm run build) liegt im WAR-Stamm, die API unter /api.
+def angularDist = file('frontend/dist/frontend/browser')
+
+tasks.named('war') {
+    archiveFileName = 'ROOT.war'
+    from(angularDist)
+    doFirst {
+        if (!new File(angularDist, 'index.html').isFile()) {
+            throw new GradleException("Angular-Build fehlt: zuerst in frontend/ 'npm ci' und 'npm run build' ausführen")
+        }
+    }
+}
+
+// Build-Kontext für das Containerfile: WAR, WildFly-Konfiguration und geprüfter JDBC-Treiber.
+tasks.register('containerContext', Sync) {
+    group = 'build'
+    description = 'Legt build/container/ für podman build an.'
+    def driver = configurations.oracleJdbc
+    from(tasks.named('war'))
+    from('src/main/wildfly')
+    from(driver) {
+        into 'modules/com/oracle/ojdbc/main'
+        rename { 'ojdbc11.jar' }
+    }
+    into layout.buildDirectory.dir('container')
+    doFirst {
+        def actual = java.security.MessageDigest.getInstance('SHA-256')
+            .digest(driver.singleFile.bytes).encodeHex().toString()
+        if (actual != ojdbcSha256) {
+            throw new GradleException("ojdbc11 ${ojdbcVersion}: Prüfsumme ${actual} statt ${ojdbcSha256}")
+        }
+    }
+}

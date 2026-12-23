@@ -1,0 +1,268 @@
+import re
+from typing import Any, Dict, Optional
+
+from django.db import transaction
+from django.db.models import Case, Q, Value, When
+from django.utils import timezone
+
+from apps.collaboration.models import Comment
+from apps.projects.models import ProjectRelease
+from apps.projects.models_applications import task_repo
+from apps.tasks.models import Task
+from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+
+
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+ISSUE_REF_RE = re.compile(r"(?:fixes|closes|resolves|refs)?\s*#(\d+)", re.IGNORECASE)
+FINAL_TASK_STATUSES = ("DONE", "CLOSED", "WONT_DO")
+
+
+def recalculate_release_readiness(release: Optional[ProjectRelease]) -> None:
+    """Setzt ein geplantes Release auf READY, sobald alle zugeordneten Tasks gemergt oder DONE sind."""
+    if not release or release.status != "PLANNED":
+        return
+    pending = release.tasks.filter(
+        Q(ui_phase=Task.UiPhase.DUMMY) | (Q(forgejo_pr_merged=False) & ~Q(status__in=("DONE", "CLOSED")))
+    )
+    if not release.tasks.exists() or pending.exists():
+        return
+    ProjectRelease.objects.filter(pk=release.pk, status="PLANNED").update(status="READY", updated_at=timezone.now())
+
+
+def _current_unmerged_pr(task: Task):
+    return Task.objects.filter(
+        pk=task.pk, ui_phase=task.ui_phase, dummy_round_started_at=task.dummy_round_started_at,
+        forgejo_pr_number=task.forgejo_pr_number, forgejo_pr_merged=False,
+    )
+
+
+def mark_pr_merged(task: Task, pr_url: str = "", *, merge_release: ProjectRelease | None = None) -> bool:
+    """Übernimmt einen bestätigten Merge einmalig und erhält spätere PO-Status."""
+    updates = {"forgejo_pr_url": pr_url} if pr_url else {}
+    if task.ui_phase == Task.UiPhase.DUMMY:
+        from apps.projects.services_release_merge import task_merge_release
+
+        release = merge_release or task_merge_release(task)
+        state = task.initialized_dummy_state()
+        if release:
+            state["dummy_release_id"] = str(release.pk)
+        updates["dummy_state"] = state
+    changed = _current_unmerged_pr(task).update(
+        forgejo_pr_merged=True,
+        status=Case(When(status__in=FINAL_TASK_STATUSES, then="status"), default=Value("REVIEW")),
+        updated_at=timezone.now(),
+        **updates,
+    )
+    if changed:
+        task.refresh_from_db(fields=["status", "release", "dummy_state", "forgejo_pr_merged"])
+        _queue_preview_cleanup(task)
+        recalculate_release_readiness(task.release)
+        try:
+            # „Bewusst parallel“-Partner bekommen den neuen Stand: Abgleich lokal im Worktree, ohne Push
+            from apps.tasks.partner_sync import sync_partners_after_merge
+
+            sync_partners_after_merge(task)
+        except Exception:  # der Merge ist erfasst; der Abgleich der Partner darf das nicht kippen
+            import logging
+
+            logging.getLogger(__name__).exception("[%s] Abgleich der Partner nicht angestoßen", task.task_key)
+        try:
+            # Ein Automatiklauf, der vor „PR mergen“ hält, ist mit dem Merge fertig; das Konzept geht weiter
+            from apps.ai_assistant.automation import on_task_merged
+
+            on_task_merged(task)
+        except Exception:  # der Merge ist erfasst; der Automatiklauf darf das nicht kippen
+            import logging
+
+            logging.getLogger(__name__).exception("[%s] Automatiklauf nach dem Merge nicht fortgesetzt", task.task_key)
+        try:
+            from apps.ai_assistant.sandbox_service import TaskWorktreeService
+
+            svc = TaskWorktreeService(auto_wake=False)
+            slug = svc._task_slug(task)
+            raw_repo = svc._raw_repo_path(task)
+            if raw_repo:
+                import threading
+
+                transaction.on_commit(
+                    lambda s=slug, r=raw_repo: threading.Thread(
+                        target=_stop_task_preview_after_merge, args=(s, r), daemon=True
+                    ).start()
+                )
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("[%s] Preview-Stopp nach Merge nicht angestoßen", task.task_key)
+        try:
+            from apps.projects.dummy_stage import schedule_preview_stage_refresh
+
+            schedule_preview_stage_refresh(task)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("[%s] Vorschau-Stage-Aktualisierung nach Dummy-Merge nicht angestoßen", task.task_key)
+    return bool(changed)
+
+
+def _queue_preview_cleanup(task: Task) -> None:
+    import logging
+
+    from apps.ai_assistant import pr_previews
+    from apps.projects import services_apex_preview
+
+    for service in (pr_previews, services_apex_preview):
+        try:
+            service.request_cleanup(task.pk, task.forgejo_pr_number)
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "%s für %s konnte nicht zur Bereinigung vorgemerkt werden", service.__name__, task.task_key,
+            )
+
+
+def _stop_task_preview_after_merge(slug: str, raw_repo: str) -> None:
+    from apps.ai_assistant.sandbox_service import TaskWorktreeService
+
+    try:
+        TaskWorktreeService(auto_wake=False).stop_preview_slug_if_awake(slug, raw_repo)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Preview-Stopp nach Merge für %s fehlgeschlagen", slug)
+
+
+def _is_fork_pull_request(payload: Dict[str, Any], pr: Dict[str, Any]) -> bool:
+    """True, wenn der Head-Branch des PRs in einem anderen Repository liegt als das Ziel."""
+    head_repo = (pr.get("head") or {}).get("repo") or {}
+    base_repo = (pr.get("base") or {}).get("repo") or payload.get("repository") or {}
+    head_name = str(head_repo.get("full_name") or "").strip().lower()
+    base_name = str(base_repo.get("full_name") or "").strip().lower()
+    if head_repo.get("fork") and head_name != base_name:
+        return True
+    return bool(head_name and base_name and head_name != base_name)
+
+
+def _find_task_for_forgejo_event(payload: Dict[str, Any], text: str, issue_number: Optional[int] = None) -> Optional[Task]:
+    """Findet den verknüpften Task über UUID im Text oder Forgejo Issue-Nummer."""
+    for match in UUID_RE.findall(text or ""):
+        task = Task.objects.select_related("project", "release").filter(id=match).first()
+        if task:
+            return task
+
+    repo_url = (payload.get("repository") or {}).get("html_url", "").rstrip("/").lower()
+    candidate_numbers = [issue_number] if issue_number else []
+    for num_str in ISSUE_REF_RE.findall(text or ""):
+        num = int(num_str)
+        if num not in candidate_numbers:
+            candidate_numbers.append(num)
+
+    for num in candidate_numbers:
+        qs = Task.objects.select_related("project", "application", "release").filter(forgejo_issue_number=num)
+        if repo_url:
+            # Repo des Tasks: Anwendung vor Projekt (auch Tasks ohne Projekt)
+            matched = [t for t in qs if repo_url in (task_repo(t)[0] or "").lower()]
+            if matched:
+                return matched[0]
+        first = qs.first()
+        if first:
+            return first
+
+    return None
+
+
+def _add_system_comment(task: Task, message: str) -> None:
+    Comment.objects.create(
+        task=task,
+        author_name="Forgejo Sync",
+        is_ai_agent=True,
+        agent_name="forgejo",
+        content=message,
+    )
+
+
+def process_forgejo_webhook(event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Verarbeitet eingehende Forgejo-Webhooks (pull_request, issues) ohne Auto-DONE/Auto-Deploy.
+    """
+    action = (payload.get("action") or "").lower()
+    event = (event_type or "").lower()
+
+    if event == "pull_request":
+        pr = payload.get("pull_request") or {}
+        pr_url = pr.get("html_url", "")
+        pr_number = pr.get("number", "")
+        pr_title = pr.get("title", "")
+        pr_body = pr.get("body", "") or ""
+        merged = bool(pr.get("merged", False))
+
+        if _is_fork_pull_request(payload, pr):
+            # TW-488: Fremd-PRs aus Forks verknüpfen, verschieben oder mergen keinen Task
+            return {"handled": False, "reason": "Pull-Request aus einem Fork wird nicht automatisch verarbeitet."}
+
+        task = _find_task_for_forgejo_event(payload, f"{pr_title}\n{pr_body}")
+        if not task:
+            return {"handled": False, "reason": "Kein verknüpfter Task gefunden."}
+        if task.has_archived_dummy_pr(pr_number) or (
+            task.forgejo_pr_number is not None and task.forgejo_pr_number != pr_number
+        ):
+            return {"handled": False, "reason": "Ereignis gehört nicht zum aktuellen Pull-Request des Tasks."}
+        repo_url = (payload.get("repository") or {}).get("html_url")
+        git_url, _ = task_repo(task)
+        if repo_url and git_url:
+            try:
+                event_repo = parse_forgejo_repo(repo_url.lower())
+                configured_repo = parse_forgejo_repo(git_url.lower())
+            except ForgejoSyncError:
+                return {"handled": False, "reason": "Forgejo-Repository des Ereignisses ist nicht zulässig."}
+            if event_repo != configured_repo:
+                return {"handled": False, "reason": "Ereignis gehört nicht zum Repository des Tasks."}
+
+        if action in ("opened", "reopened", "synchronize", "synchronized"):
+            updates = {"forgejo_pr_url": pr_url} if pr_url else {}
+            if _current_unmerged_pr(task).update(
+                status=Case(When(status__in=(*FINAL_TASK_STATUSES, "APPROVED"), then="status"), default=Value("REVIEW")),
+                updated_at=timezone.now(),
+                **updates,
+            ):
+                _add_system_comment(
+                    task,
+                    f"Forgejo Pull Request #{pr_number} ({action}) verknüpft: {pr_url}".strip(),
+                )
+            task.refresh_from_db(fields=["status", "forgejo_pr_merged"])
+            return {"handled": True, "task_id": str(task.id), "status": task.status, "merged": task.forgejo_pr_merged}
+
+        if action == "closed" and merged:
+            from apps.projects.services_release_merge import task_merge_release
+
+            base_ref = (pr.get("base") or {}).get("ref")
+            release = task_merge_release(task)
+            if release and base_ref and base_ref != (release.target_branch or "main"):
+                return {"handled": False, "reason": "Merge ging nicht in den Zielbranch des Releases."}
+            if mark_pr_merged(task, pr_url, merge_release=release):
+                _add_system_comment(task, f"Forgejo PR #{pr_number} gemergt.")
+            task.refresh_from_db(fields=["status", "forgejo_pr_merged"])
+            return {"handled": True, "task_id": str(task.id), "status": task.status, "merged": task.forgejo_pr_merged}
+
+        if action == "closed" and task.forgejo_pr_number and repo_url and git_url:
+            _queue_preview_cleanup(task)
+
+        return {"handled": False, "reason": f"PR-Aktion '{action}' ignoriert."}
+
+    if event == "issues" and action == "closed":
+        issue = payload.get("issue") or {}
+        issue_number = issue.get("number")
+        issue_title = issue.get("title", "")
+        issue_body = issue.get("body", "") or ""
+        task = _find_task_for_forgejo_event(payload, f"{issue_title}\n{issue_body}", issue_number=issue_number)
+        if not task:
+            return {"handled": False, "reason": "Kein verknüpfter Task gefunden."}
+
+        if task.status in FINAL_TASK_STATUSES:
+            # Der Task ist schon erledigt (KIKokon hat das Issue meist selbst geschlossen): kein Hinweis nötig
+            return {"handled": True, "task_id": str(task.id), "status": task.status}
+        _add_system_comment(
+            task,
+            f"Forgejo Issue #{issue_number} wurde geschlossen (Status in KIKokon bleibt unter PO-Hoheit).",
+        )
+        return {"handled": True, "task_id": str(task.id), "status": task.status}
+
+    return {"handled": False, "reason": f"Event '{event}' nicht relevant."}

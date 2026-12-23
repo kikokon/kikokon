@@ -1,0 +1,54 @@
+name: Fehler melden
+description: Etwas funktioniert nicht wie beschrieben.
+title: "[Fehler] "
+labels: ["fehler"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für die Meldung! Sicherheitslücken bitte **nicht** hier, sondern vertraulich nach SECURITY.md melden.
+        Bitte keine Zugangsdaten, Tokens oder personenbezogenen Daten einfügen.
+  - type: textarea
+    id: beschreibung
+    attributes:
+      label: Beschreibung
+      description: Was ist passiert?
+    validations:
+      required: true
+  - type: textarea
+    id: schritte
+    attributes:
+      label: Schritte zum Nachstellen
+      placeholder: |
+        1. Seite „…“ öffnen
+        2. Auf „…“ klicken
+        3. Fehler erscheint
+    validations:
+      required: true
+  - type: textarea
+    id: erwartet
+    attributes:
+      label: Erwartetes Verhalten
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release oder Commit (steht unten in der App bzw. in der Pipeline-Anzeige).
+      placeholder: z. B. v1.0.0 · abc1234
+  - type: dropdown
+    id: betrieb
+    attributes:
+      label: Betriebsprofil
+      options:
+        - entwicklung
+        - heimserver
+        - organisation
+        - weiß nicht
+  - type: textarea
+    id: protokoll
+    attributes:
+      label: Protokoll oder Screenshot
+      description: Relevante Log-Ausschnitte (ohne Secrets) oder Screenshots.
+      render: text

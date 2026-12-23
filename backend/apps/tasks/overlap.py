@@ -1,0 +1,1006 @@
+"""Überschneidungsprüfung paralleler Tasks.
+
+Früher haben Entwickler den PO gewarnt, wenn zwei Stories gleichzeitig dieselbe Stelle im Code
+ändern sollten. Diese Rolle übernimmt hier eine Prüfung vor dem Start („In Arbeit“):
+
+* Berührungsfläche: Eine KI-Analyse (read-only, im Task-Worktree auf dem Worker) schätzt,
+  welche Dateien und Methoden der Task ändern wird.
+* Tatsächlich geänderte Dateien laufender Tasks kommen aus deren Worktree.
+* Bei Überschneidung entscheidet der PO: nacheinander (Blockiert-Verknüpfung), zusammenlegen
+  oder bewusst parallel (mit Begründung, abschaltbar in den Einstellungen).
+"""
+
+import fnmatch
+import json
+import logging
+import re
+from typing import Any, Dict, Iterable, List, Optional
+
+from django.db.models import Q
+from django.utils import timezone
+
+from config.legacy_names import canonical_profile_id, same_profile_id
+from apps.ai_assistant.run_outcome import is_quota_error, quota_reset_hint
+
+from .models import Task, TaskLink
+
+logger = logging.getLogger(__name__)
+
+ACTIVE_STATUSES = ("IN_PROGRESS", "REVIEW", "APPROVED")  # APPROVED = PR offen, noch nicht in main
+FINISHED_STATUSES = ("CLOSED", "DONE", "WONT_DO")
+MAX_ITEMS = 60
+
+ANALYSIS_PROMPT = """Du analysierst nur – ändere KEINE Dateien, führe keine Befehle aus, die etwas verändern, committe nichts.
+
+Aufgabe: Schätze für den folgenden Task, welche Dateien und welche Funktionen/Methoden/Klassen
+bei der Umsetzung voraussichtlich geändert oder neu angelegt werden. Sieh dir dazu den Code im
+aktuellen Verzeichnis an (z. B. mit grep / Dateien lesen).
+
+Antworte am Ende mit genau einem JSON-Block in diesem Format (Pfade relativ zum Repo-Wurzelverzeichnis):
+
+```json
+{{"files": ["backend/apps/tasks/router.py"], "symbols": ["backend/apps/tasks/router.py::update_task"], "note": "kurze Begründung"}}
+```
+
+Task: {key} {title}
+Beschreibung:
+{description}
+"""
+
+
+def _settings():
+    from apps.system_settings.models import SystemSettings
+
+    return SystemSettings.get_solo()
+
+
+def repo_path_of(task: Task) -> str:
+    from apps.projects.models_applications import task_repo
+
+    _, repo_path = task_repo(task)
+    return repo_path
+
+
+def check_applies(task: Task) -> bool:
+    """Geprüft wird nur, wenn eingeschaltet und das Projekt ein Code-Repo hat."""
+    return bool(_settings().overlap_check_enabled and repo_path_of(task))
+
+
+# ---------------------------------------------------------------------------
+# Berührungsfläche
+# ---------------------------------------------------------------------------
+
+def _clean_list(values: Any) -> List[str]:
+    out: List[str] = []
+    for v in values or []:
+        if not isinstance(v, str):
+            continue
+        v = v.strip().lstrip("./").replace("\\", "/")
+        if v and v not in out:
+            out.append(v[:300])
+        if len(out) >= MAX_ITEMS:
+            break
+    return out
+
+
+def parse_surface(text: str) -> Optional[Dict[str, Any]]:
+    """Liest den letzten JSON-Block mit "files" aus der KI-Antwort."""
+    candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text or "", flags=re.S)
+    if not candidates:
+        candidates = re.findall(r"(\{[^{}]*\"files\"[^{}]*\})", text or "", flags=re.S)
+    for raw in reversed(candidates):
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, dict) and "files" in data:
+            return {
+                "files": _clean_list(data.get("files")),
+                "symbols": _clean_list(data.get("symbols")),
+                "note": str(data.get("note") or "")[:500],
+            }
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Modellwahl (KI-Worker-Profile) & Fehlermeldungen
+# ---------------------------------------------------------------------------
+
+ANALYSIS_PURPOSE = "ANALYSIS"
+DEFAULT_ANALYSIS_PROFILE = "worker-claude"
+CLI_ADAPTERS = ("agy", "claude", "gemini", "codex")
+NO_RESULT_ERROR = "Die KI-Antwort enthielt keine auswertbare Liste von Dateien."
+
+
+class AnalysisProfileError(ValueError):
+    pass
+
+
+def cli_profiles() -> List[Dict[str, Any]]:
+    """Aktivierte CLI-Profile, die der Worker ausführen kann (Reihenfolge wie in den Einstellungen)."""
+    from apps.system_settings.models import default_ai_worker_profiles
+
+    profiles = _settings().ai_worker_profiles or default_ai_worker_profiles()
+    return [
+        p
+        for p in profiles
+        if p.get("kind") == "CLI" and p.get("enabled") and str(p.get("adapter", "")).lower() in CLI_ADAPTERS
+    ]
+
+
+def analysis_route_id() -> str:
+    return (_settings().ai_worker_routes or {}).get(ANALYSIS_PURPOSE) or DEFAULT_ANALYSIS_PROFILE
+
+
+def resolve_analysis_profile(requested: str = "") -> Dict[str, Any]:
+    """Profil-ID oder Adapter (agy/claude/…) → aktiviertes CLI-Profil; leer = Route „Überschneidungsanalyse“."""
+    profiles = cli_profiles()
+    if not profiles:
+        raise AnalysisProfileError("Kein aktiviertes CLI-Worker-Profil in den Einstellungen.")
+    wanted = (requested or "").strip().lower()
+    if not wanted:
+        route = analysis_route_id()
+        return next((p for p in profiles if same_profile_id(p.get("id"), route)), profiles[0])
+    profile = next((p for p in profiles if same_profile_id(p.get("id"), wanted)), None) or next(
+        (p for p in profiles if str(p.get("adapter", "")).lower() == wanted), None
+    )
+    if profile is None:
+        raise AnalysisProfileError(f"Worker-Profil „{requested}“ ist unbekannt, deaktiviert oder kein CLI-Profil.")
+    return profile
+
+
+def _profile_name(profile_id: str) -> str:
+    from apps.system_settings.models import default_ai_worker_profiles
+
+    for p in _settings().ai_worker_profiles or default_ai_worker_profiles():
+        if same_profile_id(p.get("id"), profile_id):
+            return str(p.get("name") or profile_id)
+    return profile_id or "der KI"
+
+
+def describe_failure(res: Dict[str, Any], profile_name: str, fixed_profile: bool = False) -> str:
+    """Echte Fehlerursache eines Laufs in einem Satz (Kontingent verständlich, sonst Fehlertext/Ausgabe-Auszug)."""
+    raw = "\n".join(str(x) for x in (res.get("error"), res.get("output")) if x).strip()
+    if is_quota_error(raw):
+        reset = quota_reset_hint(raw)
+        when = f" ({reset})" if reset else ""
+        advice = (
+            "Kontingentpause: Das Profil ist für diese Prüfung festgelegt, bitte später erneut versuchen."
+            if fixed_profile
+            else "bitte ein anderes Modell wählen."
+        )
+        return f"Kontingent von {profile_name} erschöpft{when} – {advice}"
+    if not raw:
+        return f"{profile_name}: Lauf ohne Fehlertext abgebrochen."
+    return f"{profile_name}: {raw[:400]}"
+
+
+def _fallback_profile(failed_id: str, tried: List[str]) -> Optional[Dict[str, Any]]:
+    tried_ids = {canonical_profile_id(item) for item in [*tried, failed_id]}
+    candidates = [p for p in cli_profiles() if canonical_profile_id(p.get("id")) not in tried_ids]
+    if not candidates:
+        return None
+    route = analysis_route_id()
+    return next((p for p in candidates if same_profile_id(p.get("id"), route)), candidates[0])
+
+
+def store_analysis_result(task: Task, res: Dict[str, Any]) -> None:
+    task.refresh_from_db(fields=["touch_surface"])
+    surface = dict(task.touch_surface or {})
+    profile_id = surface.get("profile_id") or ""
+    profile_name = _profile_name(profile_id)
+    parsed = parse_surface(res.get("output") or "") if res.get("success") else None
+    pending = surface.get("pending_start")
+    if parsed is not None:
+        surface.update(parsed, status="DONE", error="", info="", analyzed_at=timezone.now().isoformat())
+    else:
+        fixed = bool(surface.get("fixed_profile"))
+        error = NO_RESULT_ERROR if res.get("success") else describe_failure(res, profile_name, fixed_profile=fixed)
+        quota = not res.get("success") and is_quota_error(f"{res.get('error') or ''}\n{res.get('output') or ''}")
+        tried = list(surface.get("tried_profiles") or []) + ([profile_id] if profile_id else [])
+        # Festes Profil: Die Ausweichregel gilt für diese Prüfung nicht.
+        if quota and not fixed and not surface.get("retry_of") and _settings().overlap_quota_fallback_enabled:
+            nxt = _fallback_profile(profile_id, tried)
+            if nxt is not None:
+                start_analysis(
+                    task,
+                    actor=surface.get("requested_by") or "",
+                    profile=nxt,
+                    extra={
+                        "retry_of": profile_id,
+                        "tried_profiles": tried,
+                        **({"pending_start": pending} if pending else {}),
+                        "info": f"{error.split(' – ')[0]} – neuer Versuch mit {nxt.get('name') or nxt.get('id')}.",
+                    },
+                )
+                return
+        surface.update(status="FAILED", error=error[:500], info="", tried_profiles=tried, quota_pause=bool(quota and fixed))
+    surface.pop("pending_start", None)
+    task.touch_surface = surface
+    task.save(update_fields=["touch_surface", "updated_at"])
+    if pending:
+        from apps.tasks.auto_start import finish_pending_start
+
+        try:
+            finish_pending_start(task, pending, analysis_ok=parsed is not None)
+        except Exception:  # das Analyse-Ergebnis ist gespeichert; ein Fehler hier darf den Lauf nicht kippen
+            logger.exception("[%s] Gemerkter Start nach der Analyse fehlgeschlagen", task.task_key)
+
+
+def refresh_running_state(task: Task) -> Dict[str, Any]:
+    """Verwaiste Analyse (Lauf beendet, aber kein Ergebnis) als fehlgeschlagen markieren."""
+    from apps.ai_assistant.models import AgentExecutionRun
+
+    surface = dict(task.touch_surface or {})
+    if surface.get("status") != "RUNNING":
+        return surface
+    run = AgentExecutionRun.objects.filter(id=surface.get("run_id")).first() if surface.get("run_id") else None
+    if run is None or run.status != "PENDING":
+        error = (
+            describe_failure({"error": run.summary}, _profile_name(surface.get("profile_id") or ""))
+            if run
+            else "Analyse-Lauf nicht gefunden."
+        )
+        surface.update(status="FAILED", error=error[:500], info="")
+        if surface.pop("pending_start", None):
+            surface["start_note"] = "Die Überschneidungsprüfung endete ohne Ergebnis. Der gemerkte Start wurde verworfen."
+        task.touch_surface = surface
+        task.save(update_fields=["touch_surface", "updated_at"])
+    return surface
+
+
+def start_analysis(
+    task: Task,
+    actor: str = "",
+    profile: Optional[Dict[str, Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    fixed_profile: bool = False,
+):
+    """Startet die Analyse. `fixed_profile`: bei erschöpftem Kontingent nicht auf ein anderes Profil ausweichen."""
+    from apps.ai_assistant.router import start_background_cli_run
+    from apps.ai_assistant.prompt_data import data_block, is_external_task
+
+    profile = profile or resolve_analysis_profile()
+    profile_id = str(profile.get("id") or profile.get("adapter"))
+    repo = repo_path_of(task)
+    title, description = task.title, (task.description or "-")[:6000]
+    if is_external_task(task):
+        title, description = data_block(title), data_block(description)
+    run = start_background_cli_run(
+        task=task,
+        cli=profile_id,
+        prompt=ANALYSIS_PROMPT.format(
+            key=task.task_key, title=title, description=description
+        ),
+        timeout_sec=600,
+        auto_wake=True,
+        use_repo_context=True,
+        # im Task-Worktree, damit auch eine fehlgeleitete KI nichts am Haupt-Repo ändert
+        use_isolated_worktree=True,
+        cwd=repo,
+        repo_override=repo,
+        actor=actor,
+        skill="none",
+        title=f"Berührungsfläche ermitteln ({profile.get('name') or profile_id}): {task.title[:80]}",
+        post_process="touch_surface",
+    )
+    task.touch_surface = {
+        "status": "RUNNING",
+        "run_id": str(run.id),
+        "requested_at": timezone.now().isoformat(),
+        "requested_by": actor,
+        "profile_id": profile_id,
+        "fixed_profile": bool(fixed_profile),
+        "files": [],
+        "symbols": [],
+        **(extra or {}),
+    }
+    task.save(update_fields=["touch_surface", "updated_at"])
+    return run
+
+
+# ---------------------------------------------------------------------------
+# Überschneidungen
+# ---------------------------------------------------------------------------
+
+def _worktree_files(task: Task) -> List[str]:
+    from apps.ai_assistant.sandbox_service import TaskWorktreeService
+
+    try:
+        status = TaskWorktreeService().get_worktree_status(task, repo_path_override=repo_path_of(task))
+    except Exception as exc:  # Worker schläft o. Ä. – dann nur die geschätzte Fläche nutzen
+        logger.info("Worktree-Status für %s nicht abrufbar: %s", task.task_key, exc)
+        return []
+    if not status.get("exists"):
+        return []
+    return _clean_list(status.get("changed_files"))
+
+
+DEFAULT_DOC_FILE_PATTERNS = "*.md"
+
+
+def doc_file_patterns() -> List[str]:
+    """Dateimuster, die bei der Überschneidungsprüfung nur als Hinweis zählen (z. B. gemeinsame README)."""
+    raw = getattr(_settings(), "overlap_doc_file_patterns", DEFAULT_DOC_FILE_PATTERNS) or ""
+    return [p.strip().lower() for p in re.split(r"[,\s]+", raw) if p.strip()]
+
+
+def is_doc_file(path: str, patterns: List[str]) -> bool:
+    """Muster ohne Schrägstrich gelten für den Dateinamen, mit Schrägstrich für den ganzen Pfad."""
+    norm = (path or "").replace("\\", "/").lower()
+    name = norm.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(norm if "/" in pattern else name, pattern) for pattern in patterns)
+
+
+def _norm_symbol(sym: str) -> str:
+    return sym.split("(")[0].strip().lower()
+
+
+def open_blockers(task: Task) -> List[Task]:
+    """Vorgänger („blockiert“), deren Code noch nicht in main ist. Ein gemergter Pull-Request genügt."""
+    from .plan_order import is_settled
+
+    links = TaskLink.objects.filter(target_task=task, link_type="BLOCKS").select_related("source_task")
+    return [l.source_task for l in links if not is_settled(l.source_task)]
+
+
+def _parallel_ids(task: Task) -> set:
+    decision = task.overlap_decision or {}
+    entries = decision.get("history") or []
+    return set(decision.get("parallel_task_ids") or []) | {
+        str(t) for e in entries if e.get("action") == "PARALLEL" for t in e.get("task_ids", [])
+    }
+
+
+def _overlap_candidates(task: Task):
+    """Tasks derselben effektiven Ziel-Anwendung oder desselben Legacy-Projekts."""
+    from apps.projects.models_applications import ProjectApplication, task_application
+
+    candidates = Task.objects.exclude(id=task.id)
+    application = task_application(task)
+    if application is not None:
+        primary_projects = ProjectApplication.objects.filter(
+            application=application, is_primary=True,
+        ).values("project_id")
+        return candidates.filter(
+            Q(application=application) | Q(application__isnull=True, project_id__in=primary_projects)
+        )
+    if task.project_id:
+        return candidates.filter(project_id=task.project_id, application__isnull=True)
+    return candidates.none()
+
+
+def _decided_ids(task: Task) -> set:
+    """„Bewusst parallel“ gilt in beide Richtungen: auch, wenn der andere Task die Entscheidung trägt."""
+    decided = _parallel_ids(task)
+    me = str(task.id)
+    others = _overlap_candidates(task).filter(status__in=ACTIVE_STATUSES).only("id", "overlap_decision")
+    decided |= {str(o.id) for o in others if me in _parallel_ids(o)}
+    return decided
+
+
+def find_overlaps(task: Task, with_worktrees: bool = True) -> List[Dict[str, Any]]:
+    """Ungemergte laufende Tasks mit gemeinsamen Dateien. `hint_only`: nur gemeinsame Doku-Dateien."""
+    patterns = doc_file_patterns()
+    surface = task.touch_surface or {}
+    my_files = set(surface.get("files") or [])
+    my_symbols = {_norm_symbol(s) for s in surface.get("symbols") or []}
+    if not my_files:
+        return []
+    others = (
+        _overlap_candidates(task).filter(status__in=ACTIVE_STATUSES, forgejo_pr_merged=False)
+        .select_related("project", "application", "release")
+    )
+    result: List[Dict[str, Any]] = []
+    for other in others:
+        o_surface = other.touch_surface or {}
+        planned = set(o_surface.get("files") or [])
+        actual = set(_worktree_files(other)) if with_worktrees else set()
+        files = sorted(my_files & (planned | actual))
+        if not files:
+            continue
+        o_symbols = {_norm_symbol(s) for s in o_surface.get("symbols") or []}
+        doc_files = [f for f in files if is_doc_file(f, patterns)]
+        result.append(
+            {
+                "task_id": str(other.id),
+                "task_key": other.task_key,
+                "title": other.title,
+                "status": other.status,
+                "release_version": other.release.version if other.release_id else None,
+                "files": files,
+                "doc_files": doc_files,
+                "hint_only": len(doc_files) == len(files),
+                "symbols": sorted(my_symbols & o_symbols),
+                "source": "Worktree" if set(files) & actual else "Analyse",
+            }
+        )
+    return result
+
+
+def overlap_state(task: Task, with_worktrees: bool = True) -> Dict[str, Any]:
+    cfg = _settings()
+    # Eine Prüfaufgabe ändert nichts im Repository: keine Berührungsfläche, keine Überschneidung.
+    # Die Reihenfolge (Blocker) gilt für sie wie für jede andere Aufgabe.
+    is_check = getattr(task, "task_kind", "UMSETZUNG") == "PRUEFUNG"
+    applies = bool(cfg.overlap_check_enabled and repo_path_of(task)) and not is_check
+    surface = refresh_running_state(task) if applies else dict(task.touch_surface or {})
+    blockers = open_blockers(task) if applies or (is_check and cfg.overlap_check_enabled) else []
+    found = find_overlaps(task, with_worktrees) if applies and surface.get("status") == "DONE" else []
+    overlaps = [o for o in found if not o["hint_only"]]
+    doc_hints = [o for o in found if o["hint_only"]]
+    merged_overlaps = (
+        find_merged_overlaps(task, with_worktrees=with_worktrees)
+        if applies and (surface.get("status") == "DONE" or with_worktrees)
+        else []
+    )
+    # „Nacheinander“ ist eine Entscheidung: diese Tasks sind Blocker, nicht mehr offen zu entscheiden
+    decided = _decided_ids(task) | {str(b.id) for b in blockers}
+    unresolved = [o for o in overlaps if o["task_id"] not in decided]
+    decision = task.overlap_decision or {}
+    skipped = decision.get("action") == "SKIP"
+    needs_analysis = applies and surface.get("status") != "DONE" and not skipped
+    # Nachbesserung auf dem bestehenden Stand: keine neue Prüfung, keine neue Entscheidung (Blocker gelten weiter)
+    from .rework import is_rework, public_state
+
+    rework_start = applies and is_rework(task)
+    return {
+        "enabled": applies,
+        "is_check_task": is_check,
+        "allow_parallel": bool(cfg.overlap_allow_parallel),
+        "surface": {
+            "status": surface.get("status") or "NONE",
+            "files": surface.get("files") or [],
+            "symbols": surface.get("symbols") or [],
+            "note": surface.get("note") or "",
+            "error": surface.get("error") or "",
+            "info": surface.get("info") or "",
+            "profile_id": surface.get("profile_id") or "",
+            "fixed_profile": bool(surface.get("fixed_profile")),
+            "quota_pause": bool(surface.get("quota_pause")),
+            "analyzed_at": surface.get("analyzed_at"),
+            "synced_main_at": surface.get("synced_main_at"),
+            "run_id": surface.get("run_id"),
+            "pending_start": bool(surface.get("pending_start")) and surface.get("status") == "RUNNING",
+            "start_note": surface.get("start_note") or "",
+        },
+        "blockers": [
+            {"task_id": str(b.id), "task_key": b.task_key, "title": b.title, "status": b.status} for b in blockers
+        ],
+        "overlaps": overlaps,
+        "doc_hints": doc_hints,
+        "merged_overlaps": merged_overlaps,
+        "unresolved_task_ids": [o["task_id"] for o in unresolved],
+        "decision": decision,
+        "needs_analysis": needs_analysis,
+        "auto_start": bool(cfg.overlap_auto_start_enabled),
+        "rework": public_state(task, rework_start),
+        "can_start": (
+            not blockers
+            if is_check or rework_start
+            else (applies is False or (not blockers and not unresolved and not needs_analysis))
+        ),
+    }
+
+
+def unresolved_overlap_reason(state: Dict[str, Any]) -> str:
+    ids = state["unresolved_task_ids"]
+    overlaps = {overlap["task_id"]: overlap for overlap in state["overlaps"]}
+    keys = {task_id: overlaps.get(task_id, {}).get("task_key") for task_id in ids}
+    missing_keys = [task_id for task_id, key in keys.items() if not key]
+    if missing_keys:
+        for task in Task.objects.filter(pk__in=missing_keys).only("id", "task_number", "title"):
+            keys[str(task.pk)] = task.task_key or task.title
+    labels = ", ".join(keys[task_id] or overlaps.get(task_id, {}).get("title") or task_id for task_id in ids)
+    return f"Überschneidung mit {labels} ist noch nicht entschieden (nacheinander, zusammenlegen oder bewusst parallel)."
+
+
+def start_block_reason(task: Task) -> Optional[str]:
+    """Grund, warum der Task (noch) nicht nach „In Arbeit“ darf – None, wenn alles klar ist."""
+    state = overlap_state(task)
+    if not state["enabled"] and not (state.get("is_check_task") and state["blockers"]):
+        return None
+    if state["blockers"]:
+        keys = ", ".join(b["task_key"] or b["title"] for b in state["blockers"])
+        return f"Der Task wartet auf {keys} (nacheinander umsetzen). Er kann starten, sobald diese in main (geschlossen) sind."
+    if state["rework"]["eligible"]:
+        return None
+    if state["needs_analysis"]:
+        return "Bitte zuerst die Überschneidungsprüfung durchführen (Berührungsfläche ermitteln)."
+    if state["unresolved_task_ids"]:
+        return unresolved_overlap_reason(state)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Entscheidung des PO
+# ---------------------------------------------------------------------------
+
+class OverlapDecisionError(ValueError):
+    pass
+
+
+def _ids(values: Iterable) -> List[str]:
+    return [str(v) for v in values]
+
+
+def decide(task: Task, action: str, task_ids: List[str], reason: str, actor: str = "") -> Dict[str, Any]:
+    cfg = _settings()
+    reason = (reason or "").strip()
+    ids = _ids(task_ids)
+    others = list(_overlap_candidates(task).filter(id__in=ids))
+    now = timezone.now().isoformat()
+
+    if action == "SEQUENTIAL":
+        if not others:
+            raise OverlapDecisionError("Bitte mindestens einen Task auswählen, auf den gewartet werden soll.")
+        for other in others:
+            TaskLink.objects.get_or_create(source_task=other, target_task=task, link_type="BLOCKS")
+    elif action == "COMBINE":
+        if len(others) != 1:
+            raise OverlapDecisionError("Zusammenlegen geht nur mit genau einem anderen Task.")
+        target = others[0]
+        addition = (
+            f"\n\n---\nZusammengelegt aus {task.task_key or task.title} ({now[:10]}{', ' + actor if actor else ''}):\n"
+            f"{task.title}\n{task.description or ''}"
+        )
+        target.description = (target.description or "") + addition
+        target.save(update_fields=["description", "updated_at"])
+        TaskLink.objects.get_or_create(source_task=task, target_task=target, link_type="DUPLICATES")
+        task.status = "WONT_DO"
+        task.completed_at = None
+    elif action == "PARALLEL":
+        if not cfg.overlap_allow_parallel:
+            raise OverlapDecisionError("„Bewusst parallel“ ist in den Einstellungen abgeschaltet.")
+        if len(reason) < 10:
+            raise OverlapDecisionError("Bitte kurz begründen, warum parallel gearbeitet werden kann (mind. 10 Zeichen).")
+        if not others:
+            raise OverlapDecisionError("Bitte die Tasks auswählen, mit denen parallel gearbeitet wird.")
+        for other in others:
+            TaskLink.objects.get_or_create(source_task=task, target_task=other, link_type="RELATES_TO")
+    elif action == "SKIP":
+        if not cfg.overlap_allow_parallel:
+            raise OverlapDecisionError("Starten ohne Prüfung ist in den Einstellungen abgeschaltet.")
+        if len(reason) < 10:
+            raise OverlapDecisionError("Bitte begründen, warum ohne Prüfung gestartet wird (mind. 10 Zeichen).")
+    else:
+        raise OverlapDecisionError("Unbekannte Entscheidung.")
+
+    decision = task.overlap_decision or {}
+    history = list(decision.get("history") or [])
+    entry = {"action": action, "task_ids": [str(o.id) for o in others], "reason": reason, "by": actor, "at": now}
+    parallel_ids = _parallel_ids(task)
+    if action == "PARALLEL":
+        parallel_ids.update(entry["task_ids"])
+    history.append(entry)
+    task.overlap_decision = {**decision, **entry, "history": history[-20:], "parallel_task_ids": sorted(parallel_ids)}
+    task.save()
+    return overlap_state(task, with_worktrees=action in ("SEQUENTIAL", "PARALLEL"))
+
+
+
+# ---------------------------------------------------------------------------
+# Vorab-Prüfung „Beschreibung evtl. veraltet“ vor dem KI-Start
+# ---------------------------------------------------------------------------
+
+_DESC_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])((?:backend|frontend|scripts|docker|docs|openshift|\.forgejo)/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)"
+)
+
+
+def task_surface_files(task: Task, with_worktrees: bool = True) -> List[str]:
+    """
+    Liefert dieselbe Dateiliste („Berührungsfläche“), die die Überschneidungsprüfung Stufe 1+2
+    verwendet (geplante Dateien aus touch_surface + tatsächliche Worktree-Dateien), ergänzt um
+    explizit in der Beschreibung genannte Repo-Dateipfade als Fallback.
+    """
+    surface = task.touch_surface or {}
+    planned = _clean_list(surface.get("files"))
+    actual = _worktree_files(task) if with_worktrees else []
+    combined = _clean_list([*planned, *actual])
+    if combined:
+        return combined
+    mentioned = _DESC_FILE_RE.findall(task.description or "")
+    return _clean_list(mentioned)
+
+
+def _call_worker_changes_since(
+    repo_path: str, since_commit: str = "", timeout: float = 6.0
+) -> Dict[str, Any]:
+    """Fragt die Git-Route ``/repo/changes-since`` des Workers ab (weckt ihn NIE auf)."""
+    import requests
+    from apps.ai_assistant.worker_service import WorkerService
+
+    worker = WorkerService()
+    status = worker.get_status(timeout=0.8)
+    if not status.get("is_awake"):
+        return {
+            "supported": True,
+            "success": False,
+            "worker_sleeping": True,
+            "message": "Worker schläft – Vorab-Prüfung übersprungen.",
+        }
+    try:
+        resp = requests.post(
+            f"{worker.base_url}/repo/changes-since",
+            json={"repo_path": repo_path, "since_commit": since_commit},
+            headers=worker.auth_headers(),
+            allow_redirects=False,
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return {
+                "supported": False,
+                "success": False,
+                "message": f"Worker-Route /repo/changes-since nicht verfügbar (HTTP {resp.status_code}).",
+            }
+        return resp.json()
+    except Exception as exc:
+        return {
+            "supported": True,
+            "success": False,
+            "message": f"Worker nicht erreichbar ({exc}).",
+        }
+
+
+def resolve_current_main_commit(task: Task) -> str:
+    """
+    Ermittelt best-effort den aktuellen origin/main-SHA über den Worker (ohne Aufwecken,
+    blockiert nie das Speichern des Tasks).
+    """
+    repo = repo_path_of(task)
+    if not repo:
+        return ""
+    res = _call_worker_changes_since(repo, since_commit="", timeout=3.0)
+    if res.get("success") and res.get("main_commit"):
+        return str(res["main_commit"]).strip()[:64]
+    return ""
+
+
+def check_task_description_freshness(task: Task) -> Dict[str, Any]:
+    """
+    Prüft vor dem KI-Start, ob seit ``task.refined_at_commit`` Dateien aus der Berührungsfläche
+    des Tasks auf ``origin/main`` geändert wurden. Niemals blockierend: fehlt der Commit oder
+    schläft der Worker, wird ``stale=False`` mit Hinweistext geliefert.
+    """
+    since = (task.refined_at_commit or "").strip()
+    repo = repo_path_of(task)
+    if not repo:
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": since,
+            "main_commit": "",
+            "message": "Am Projekt ist kein Repository-Pfad hinterlegt.",
+        }
+    if not since:
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": "",
+            "main_commit": "",
+            "message": "Kein Schärfungs-Commit am Task gespeichert – Aktualität vorab nicht prüfbar.",
+        }
+
+    res = _call_worker_changes_since(repo, since_commit=since, timeout=6.0)
+    if res.get("worker_sleeping") or not res.get("success"):
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": since,
+            "main_commit": str(res.get("main_commit") or ""),
+            "message": str(res.get("message") or "Worker schläft – Vorab-Prüfung übersprungen."),
+        }
+
+    main_commit = str(res.get("main_commit") or "")
+    if not res.get("commit_found", True):
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": since,
+            "main_commit": main_commit,
+            "message": str(res.get("message") or "Schärfungs-Commit im Repository nicht gefunden."),
+        }
+
+    surface_files = set(task_surface_files(task, with_worktrees=True))
+    if not surface_files:
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": since,
+            "main_commit": main_commit,
+            "message": "Noch keine Berührungsfläche für diesen Task hinterlegt.",
+        }
+
+    repo_changed = set(_clean_list(res.get("changed_files") or []))
+    affected = sorted(surface_files & repo_changed)
+    if not affected:
+        return {
+            "stale": False,
+            "changed_files": [],
+            "since_commit": since,
+            "main_commit": main_commit,
+            "message": "Seit dem Schärfen wurden keine betroffenen Dateien auf main geändert.",
+        }
+
+    return {
+        "stale": True,
+        "changed_files": affected,
+        "since_commit": since,
+        "main_commit": main_commit,
+        "message": (
+            f"Beschreibung evtl. veraltet – seit dem Schärfen wurden {len(affected)} "
+            f"betroffene Datei(en) auf main geändert."
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Überschneidungsprüfung Stufe 3: Release-Reihenfolge & bereits gemergte Tasks
+# ---------------------------------------------------------------------------
+
+def _parse_iso_dt(val: Any):
+    if not val:
+        return None
+    from django.utils.dateparse import parse_datetime
+
+    try:
+        dt = parse_datetime(str(val))
+    except Exception:
+        return None
+    if dt is not None and timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.get_current_timezone())
+    return dt
+
+
+def _task_merge_baseline(task: Task):
+    """Zeitpunkt, ab dem nach main gemergte Nachbar-Tasks für diesen Task neu sind."""
+    surface = task.touch_surface or {}
+    candidates = [
+        _parse_iso_dt(surface.get("synced_main_at")),
+        _parse_iso_dt(surface.get("analyzed_at")),
+        task.created_at,
+    ]
+    valid = [c for c in candidates if c is not None]
+    return max(valid) if valid else None
+
+
+def find_merged_overlaps(task: Task, with_worktrees: bool = False) -> List[Dict[str, Any]]:
+    """
+    Findet Tasks derselben Ziel-Anwendung bzw. desselben Legacy-Projekts, die NACH der Analyse bzw. dem letzten main-Abgleich
+    dieses Tasks bereits nach main übernommen/geschlossen wurden und dieselben Dateien berühren.
+    """
+    if not (task.project_id or task.application_id):
+        return []
+    my_files = set(task_surface_files(task, with_worktrees=with_worktrees))
+    if not my_files:
+        return []
+    my_symbols = {_norm_symbol(s) for s in (task.touch_surface or {}).get("symbols") or []}
+    baseline = _task_merge_baseline(task)
+    patterns = doc_file_patterns()
+
+    merged_qs = (
+        _overlap_candidates(task)
+        # Erledigt ohne je einen PR (Spike, reine Klärung) bringt keinen Code nach main → kein Fehlalarm
+        .filter(Q(forgejo_pr_merged=True) | Q(status__in=("CLOSED", "DONE"), forgejo_pr_number__isnull=False))
+        .select_related("release")
+        .order_by("-completed_at", "-updated_at")
+    )
+    result: List[Dict[str, Any]] = []
+    for other in merged_qs:
+        merged_at = other.completed_at or other.updated_at
+        if baseline and merged_at and merged_at <= baseline:
+            continue
+        o_surface = other.touch_surface or {}
+        o_files = set(_clean_list(o_surface.get("files")))
+        if not o_files:
+            o_files = set(_clean_list(_DESC_FILE_RE.findall(other.description or "")))
+        files = sorted(my_files & o_files)
+        # Nur gemeinsame Doku-Dateien (z. B. README) sind kein Grund, den Merge anzuhalten.
+        if not files or all(is_doc_file(f, patterns) for f in files):
+            continue
+        o_symbols = {_norm_symbol(s) for s in o_surface.get("symbols") or []}
+        result.append(
+            {
+                "task_id": str(other.id),
+                "task_key": other.task_key,
+                "title": other.title,
+                "status": other.status,
+                "release_version": other.release.version if other.release_id else None,
+                "files": files,
+                "symbols": sorted(my_symbols & o_symbols),
+                "merged_at": merged_at.isoformat() if merged_at else None,
+            }
+        )
+    return result
+
+
+def release_sort_key(rel) -> tuple:
+    """Deterministische Reihenfolge für ProjectRelease: explizites order -> target_date -> created_at."""
+    return (
+        rel.order is None,
+        int(rel.order) if rel.order is not None else 0,
+        rel.target_date is None,
+        rel.target_date.isoformat() if rel.target_date else "",
+        rel.created_at.isoformat() if rel.created_at else "",
+    )
+
+
+def find_earlier_open_releases(task: Task) -> List[Dict[str, Any]]:
+    """
+    Liefert alle noch nicht auf Prod ausgelieferten Releases derselben Release-Reihenfolge
+    (Ziel-Anwendung bzw. Projekt ohne Hauptanwendung), die laut Reihenfolge
+    (order / target_date / created_at) VOR dem Merge-Release dieses Tasks liegen.
+    Tasks ohne Release oder Tasks im frühesten offenen Release liefern [].
+    """
+    from apps.projects.models import ProjectRelease
+    from apps.projects.services_release_merge import release_scope, task_merge_release
+
+    my_rel = task_merge_release(task)
+    if my_rel is None or my_rel.status == "DEPLOYED_PROD":
+        return []
+
+    my_key = release_sort_key(my_rel)
+    # Haben beide weder order noch target_date, entscheidet created_at; bei gleichem order+target_date nicht künstlich sperren
+    open_rels = (
+        ProjectRelease.objects.filter(release_scope(my_rel))
+        .exclude(status="DEPLOYED_PROD")
+        .exclude(id=my_rel.id)
+        .prefetch_related("tasks")
+    )
+    earlier: List[tuple] = []
+    for rel in open_rels:
+        r_key = release_sort_key(rel)
+        # Strikt früher in order oder target_date, oder (wenn beide weder order noch target_date haben) früher angelegt
+        strictly_earlier = False
+        if (r_key[0], r_key[1]) < (my_key[0], my_key[1]):
+            strictly_earlier = True
+        elif (r_key[0], r_key[1]) == (my_key[0], my_key[1]):
+            if (r_key[2], r_key[3]) < (my_key[2], my_key[3]):
+                strictly_earlier = True
+            elif r_key[0] is True and r_key[2] is True and my_key[0] is True and my_key[2] is True:
+                strictly_earlier = r_key[4] < my_key[4]
+        if strictly_earlier:
+            rel_tasks = list(rel.tasks.all())
+            open_count = sum(1 for t in rel_tasks if t.status not in FINISHED_STATUSES)
+            earlier.append(
+                (
+                    r_key,
+                    {
+                        "id": str(rel.id),
+                        "version": rel.version,
+                        "title": rel.title,
+                        "status": rel.status,
+                        "order": rel.order,
+                        "target_date": rel.target_date.isoformat() if rel.target_date else None,
+                        "tasks_total": len(rel_tasks),
+                        "tasks_open": open_count,
+                    },
+                )
+            )
+    earlier.sort(key=lambda item: item[0])
+    return [item[1] for item in earlier]
+
+
+def merge_check_state(task: Task, with_worktrees: bool = False) -> Dict[str, Any]:
+    """
+    Überschneidungsprüfung Stufe 3 vor „PR mergen“:
+    Prüft (1) offene Blocker-Tasks, (2) frühere noch nicht ausgelieferte Releases im Projekt
+    und (3) inzwischen nach main gemergte Tasks mit gleicher Berührungsfläche.
+    """
+    cfg = _settings()
+    enabled = bool(getattr(cfg, "release_order_check_enabled", True))
+    allow_override = bool(getattr(cfg, "release_order_allow_override", True))
+
+    if not enabled:
+        return {
+            "enabled": False,
+            "ok_to_merge": True,
+            "requires_override": False,
+            "allow_override": allow_override,
+            "task_release": (
+                {
+                    "id": str(task.release.id),
+                    "version": task.release.version,
+                    "title": task.release.title,
+                    "order": task.release.order,
+                    "target_date": task.release.target_date.isoformat() if task.release.target_date else None,
+                }
+                if task.release_id and task.release
+                else None
+            ),
+            "blockers": [],
+            "earlier_open_releases": [],
+            "merged_overlaps": [],
+            "reasons": [],
+        }
+
+    # Eine Prüfaufgabe bringt keinen Code nach main. Sie hält die Übernahme eines Nachfolgers nicht auf.
+    blockers_objs = [
+        blocker for blocker in open_blockers(task)
+        if not blocker.forgejo_pr_merged and getattr(blocker, "task_kind", "UMSETZUNG") != "PRUEFUNG"
+    ]
+    blockers = [
+        {"task_id": str(b.id), "task_key": b.task_key, "title": b.title, "status": b.status}
+        for b in blockers_objs
+    ]
+    earlier_releases = find_earlier_open_releases(task)
+    merged_overlaps = (
+        find_merged_overlaps(task, with_worktrees=with_worktrees)
+        if repo_path_of(task)
+        else []
+    )
+
+    reasons: List[str] = []
+    if blockers:
+        keys = ", ".join(b["task_key"] or b["title"] for b in blockers)
+        reasons.append(f"Wartet laut Reihenfolge noch auf {keys} (noch nicht in main).")
+    if earlier_releases:
+        rel_labels = ", ".join(f"{r['version']} ({r['title']})" for r in earlier_releases)
+        my_ver = task.release.version if task.release_id and task.release else "späterem Release"
+        reasons.append(
+            f"Task gehört zu Release {my_ver}, aber frühere Releases sind noch nicht auf Prod ausgeliefert: {rel_labels}."
+        )
+    if merged_overlaps:
+        ov_labels = ", ".join(
+            f"{o['task_key'] or o['title']} ({', '.join(o['files'][:3])})" for o in merged_overlaps
+        )
+        reasons.append(
+            f"Seit der Analyse wurden überlappende Tasks nach main gemergt: {ov_labels}. "
+            f"Empfehlung: zuerst „Mit main abgleichen“ und den PR aktualisieren."
+        )
+
+    ok_to_merge = len(reasons) == 0
+    return {
+        "enabled": True,
+        "ok_to_merge": ok_to_merge,
+        "requires_override": not ok_to_merge,
+        "allow_override": allow_override,
+        "task_release": (
+            {
+                "id": str(task.release.id),
+                "version": task.release.version,
+                "title": task.release.title,
+                "order": task.release.order,
+                "target_date": task.release.target_date.isoformat() if task.release.target_date else None,
+            }
+            if task.release_id and task.release
+            else None
+        ),
+        "blockers": blockers,
+        "earlier_open_releases": earlier_releases,
+        "merged_overlaps": merged_overlaps,
+        "reasons": reasons,
+    }
+
+
+def record_merge_override(task: Task, reason: str, check: Dict[str, Any], actor: str = "") -> None:
+    """Protokolliert die bewusste PO-Freigabe beim PR-Merge am Task und als Kommentar."""
+    from apps.collaboration.models import Comment
+
+    clean_reason = (reason or "").strip()
+    now = timezone.now().isoformat()
+    history = list((task.overlap_decision or {}).get("history", []))
+    entry = {
+        "action": "MERGE_OVERRIDE",
+        "task_ids": [o["task_id"] for o in check.get("merged_overlaps", [])],
+        "earlier_releases": [r["version"] for r in check.get("earlier_open_releases", [])],
+        "reason": clean_reason,
+        "by": actor or "PO",
+        "at": now,
+    }
+    history.append(entry)
+    task.overlap_decision = {**(task.overlap_decision or {}), "last_merge_override": entry, "history": history[-20:]}
+    task.save(update_fields=["overlap_decision", "updated_at"])
+
+    summary_parts = list(check.get("reasons") or [])
+    Comment.objects.create(
+        task=task,
+        author_name=actor or "PO",
+        content=(
+            f"**Bewusste PO-Freigabe für Übernahme nach `main` (Stufe 3)**\n\n"
+            + ("\n".join(f"- {r}" for r in summary_parts) + "\n\n" if summary_parts else "")
+            + f"**Begründung:** {clean_reason}"
+        ),
+    )
+

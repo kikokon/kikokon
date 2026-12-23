@@ -1,0 +1,8 @@
+{
+  "name": "kikokon-ci-audit",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1"
+  }
+}

@@ -1,0 +1,1126 @@
+"""Tests für scripts/imac_worker_preview_routes.py (Zusatz-Routen des Worker-Agenten)."""
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import sys
+import zipfile
+from pathlib import Path
+from unittest import mock, skipUnless
+
+from django.test import SimpleTestCase
+
+from .tests_worker_agent_jobs import _load as _load_agent
+from config.private_markers import private_only
+
+MODULE_PATH = Path(__file__).resolve().parents[3] / "scripts" / "imac_worker_preview_routes.py"
+TEST_WORKER_TOKEN = "test-worker-token"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("imac_worker_preview_routes", MODULE_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeHandler:
+    def __init__(self, path, body=None):
+        raw = json.dumps(body).encode() if body is not None else b""
+        self.path = path
+        self.headers = {"Content-Length": str(len(raw)), "Authorization": f"Bearer {TEST_WORKER_TOKEN}"}
+        self.rfile = io.BytesIO(raw)
+        self.wfile = io.BytesIO()
+        self.status = None
+        self.sent_headers = {}
+
+    def send_response(self, status):
+        self.status = status
+
+    def send_header(self, key, value):
+        self.sent_headers[key] = value
+
+    def end_headers(self):
+        pass
+
+    def json(self):
+        return json.loads(self.wfile.getvalue().decode())
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class WorkerPreviewRoutesTests(SimpleTestCase):
+    def setUp(self):
+        self.mod = _load()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.repo = self.root / "ai-taskmanager"
+        self.repo.mkdir()
+        self.mod.ALLOWED_REPO_ROOTS = (self.root,)
+        self.enterContext(mock.patch.dict(os.environ, {"WORKER_TOKEN": TEST_WORKER_TOKEN}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_unknown_path_is_passed_through(self):
+        handler = _FakeHandler("/execute", {})
+        self.assertFalse(self.mod.handle_post(handler))
+        self.assertIsNone(handler.status)
+
+    def test_validate_repo_path_blocks_outside_roots(self):
+        self.assertEqual(self.mod.validate_repo_path(str(self.repo)), self.repo)
+        self.assertIsNone(self.mod.validate_repo_path("/etc"))
+        self.assertIsNone(self.mod.validate_repo_path(str(self.repo / ".." / ".." / "etc")))
+        self.assertIsNone(self.mod.validate_repo_path(""))
+
+    def test_worktree_path_matches_backend_convention(self):
+        self.assertEqual(
+            self.mod.worktree_path(self.repo, "tw-66"),
+            self.root / ".threadweaver-worktrees" / "ai-taskmanager-tw-66",
+        )
+
+    def test_preview_status_uses_preview_slots(self):
+        with mock.patch.object(
+            self.mod._preview_slots,
+            "get_preview_status",
+            return_value={"supported": True, "success": True, "running": True, "slug": "tw-66", "slots": []},
+        ) as status_fn:
+            handler = _FakeHandler("/worktree/preview/status", {"slug": "tw-66"})
+            self.assertTrue(self.mod.handle_post(handler))
+        status_fn.assert_called_once_with(slug="tw-66", limits=None)
+        data = handler.json()
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(data["supported"] and data["success"] and data["running"])
+        self.assertEqual(data["slug"], "tw-66")
+
+    def test_preview_start_validates_and_calls_preview_slots(self):
+        wt = self.mod.worktree_path(self.repo, "tw-66")
+        wt.mkdir(parents=True)
+        with mock.patch.object(
+            self.mod._preview_slots,
+            "start_preview",
+            return_value={"supported": True, "success": True, "running": True, "mode": "static"},
+        ) as start_fn:
+            status, data = self.mod.dispatch(
+                "/worktree/preview/start",
+                {"repo_path": str(self.repo), "slug": "tw-66", "branch": "ai/tw-66", "mode": "static"},
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["success"])
+        start_fn.assert_called_once_with(
+            wt, "tw-66", "ai/tw-66", mode="static", dummy_flags="*", limits=None
+        )
+
+    def test_preview_start_rejects_bad_input(self):
+        status, data = self.mod.dispatch("/worktree/preview/start", {"repo_path": str(self.repo), "slug": "x; rm -rf /"})
+        self.assertEqual(status, 400)
+        status, data = self.mod.dispatch("/worktree/preview/start", {"repo_path": "/etc", "slug": "tw-66"})
+        self.assertEqual(status, 400)
+        status, data = self.mod.dispatch("/worktree/preview/start", {"repo_path": str(self.repo), "slug": "tw-66"})
+        self.assertEqual(status, 200)
+        self.assertFalse(data["success"])
+        self.assertIn("existiert nicht", data["message"])
+
+    def test_script_failure_reports_error(self):
+        with mock.patch.object(self.mod, "_preview_slots", None), mock.patch.object(
+            self.mod, "_script_path", return_value="/bin/fake.sh"
+        ), mock.patch.object(self.mod, "_run", return_value=(2, "", "kaputt")):
+            status, data = self.mod.dispatch("/worktree/preview/stop", {})
+        self.assertEqual(status, 200)
+        self.assertFalse(data["success"])
+        self.assertIn("kaputt", data["message"])
+
+    def test_missing_script(self):
+        with mock.patch.object(self.mod, "_script_path", return_value=None):
+            _, data = self.mod.dispatch("/staging/deploy", {})
+        self.assertFalse(data["success"])
+
+    def test_staging_deploy(self):
+        with mock.patch.object(self.mod, "_script_path", return_value="/bin/fake.sh"), mock.patch.object(
+            self.mod, "_staging_images", return_value={"backend": "r/b:staging", "frontend": "r/f:staging"}
+        ), mock.patch.object(
+            self.mod, "_staging_revisions", return_value={}
+        ), mock.patch.object(
+            self.mod, "_run", return_value=(0, "Staging aktualisiert", "")
+        ) as run:
+            _, data = self.mod.dispatch("/staging/deploy", {"registry_prefix": "192.0.2.221:3030/team"})
+        self.assertTrue(data["success"])
+        run.assert_called_once_with(["/bin/fake.sh", "staging-up", "192.0.2.221:3030/team"], timeout=600)
+        # TW-126: optional ein bestimmtes Tag (Hotfix-Image), streng geprüft
+        with mock.patch.object(self.mod, "_script_path", return_value="/bin/fake.sh"), \
+             mock.patch.object(self.mod, "_staging_images", return_value={}), \
+             mock.patch.object(self.mod, "_run", return_value=(0, '{"success": true}', "")) as tagged:
+            self.mod.dispatch("/staging/deploy", {"registry_prefix": "192.0.2.221:3030/team", "image_tag": "hotfix-1.4.1-0123456789ab"})
+            bad, _ = self.mod.dispatch("/staging/deploy", {"registry_prefix": "192.0.2.221:3030/team", "image_tag": "x; rm -rf /"})
+        tagged.assert_called_once_with(
+            ["/bin/fake.sh", "staging-up", "192.0.2.221:3030/team", "hotfix-1.4.1-0123456789ab"], timeout=600
+        )
+        self.assertEqual(bad, 400)
+        status, _ = self.mod.dispatch("/staging/deploy", {"registry_prefix": "$(evil)"})
+        self.assertEqual(status, 400)
+
+    def test_staging_deploy_returns_revisions_from_the_running_containers(self):
+        prefix = "192.0.2.221:3030/team"
+        backend, frontend = "a" * 40, "b" * 40
+
+        def fake_run(cmd, timeout):
+            if cmd[:2] != ["docker", "inspect"]:
+                return 0, "Staging aktualisiert", ""
+            role = cmd[-1].removeprefix("tw-staging-")
+            ref = f"{prefix}/ai-taskmanager-{role}:staging"
+            template = cmd[3]
+            if template == "{{.Config.Image}}":
+                return 0, ref, ""
+            self.assertIn(".State.Running", template)
+            if role == "backend":
+                self.assertIn("CI_COMMIT_SHA", template)
+                return 0, f"{ref} CI_COMMIT_SHA={backend}\n", ""
+            self.assertIn("org.opencontainers.image.revision", template)
+            return 0, f"{ref} {frontend}\n", ""
+
+        with mock.patch.object(self.mod, "_script_path", return_value="/bin/fake.sh"), \
+             mock.patch.object(self.mod, "_run", side_effect=fake_run):
+            _, data = self.mod.dispatch("/staging/deploy", {"registry_prefix": prefix})
+        self.assertEqual(data["deployed_revisions"], {"backend": backend, "frontend": frontend})
+
+    def test_staging_deploy_reports_what_actually_runs(self):
+        """TW-172: Die Antwort nennt die Images der laufenden Container, nicht nur „hat geklappt“."""
+        calls = []
+
+        def fake_run(cmd, timeout):
+            calls.append(cmd)
+            if cmd[:2] == ["docker", "inspect"]:
+                return 0, f"reg/team/ai-taskmanager-{cmd[-1].split('-')[-1]}:hotfix-1.0.1-abc\n", ""
+            return 0, "Staging aktualisiert (Tag hotfix-1.0.1-abc)", ""
+
+        with mock.patch.object(self.mod, "_script_path", return_value="/bin/fake.sh"), \
+             mock.patch.object(self.mod, "_run", side_effect=fake_run):
+            _, data = self.mod.dispatch(
+                "/staging/deploy", {"registry_prefix": "192.0.2.221:3030/team", "image_tag": "hotfix-1.0.1-abc"}
+            )
+        self.assertEqual(data["deployed_images"], {
+            "backend": "reg/team/ai-taskmanager-backend:hotfix-1.0.1-abc",
+            "frontend": "reg/team/ai-taskmanager-frontend:hotfix-1.0.1-abc",
+        })
+        self.assertIn(["docker", "inspect", "-f", "{{.Config.Image}}", "tw-staging-backend"], calls)
+        # Fehlt ein Container, bleibt sein Eintrag leer (das Backend verbucht dann nichts)
+        with mock.patch.object(self.mod, "_run", return_value=(1, "", "No such object")):
+            self.assertEqual(self.mod._staging_images(), {"backend": "", "frontend": ""})
+
+    def test_tail_keeps_whole_lines_and_marks_cut(self):
+        """TW-228: Kürzen schneidet nie mitten in Wort/Zeile („tatus: …“) und beginnt mit „…“."""
+        pull = "\n".join(f"Status: Image is up to date for reg/team/img-{i}:staging" for i in range(30))
+        text = pull + "\nStaging aktualisiert auf http://192.0.2.183:3100 (Tag 18)"
+        cut = self.mod._tail(text, 500)
+        self.assertLessEqual(len(cut), 500)
+        self.assertTrue(cut.startswith("…"))
+        self.assertTrue(cut.lstrip("…\n").startswith("Status: "), cut[:40])
+        self.assertTrue(cut.endswith("(Tag 18)"))
+        # Kurze Texte bleiben unverändert (nur gestrippt)
+        self.assertEqual(self.mod._tail("  kurz \n", 500), "kurz")
+        self.assertEqual(self.mod._tail(None, 500), "")
+        # Eine einzelne überlange Zeile wird am Wortanfang geschnitten
+        long_line = " ".join(f"wort{i:03d}" for i in range(200))
+        cut = self.mod._tail(long_line, 100)
+        self.assertLessEqual(len(cut), 100)
+        self.assertTrue(cut.startswith("… wort"), cut[:20])
+        self.assertTrue(long_line.endswith(cut[2:]))
+        # Pflichtzeile bleibt erhalten, auch wenn danach noch viel Ausgabe folgt
+        text = "Staging aktualisiert auf http://x:3100 (Tag 18)\n" + pull
+        cut = self.mod._tail(text, 300, keep=self.mod.STAGING_KEEP_RE)
+        self.assertLessEqual(len(cut), 300)
+        self.assertIn("Staging aktualisiert auf http://x:3100 (Tag 18)", cut)
+        self.assertTrue(cut.startswith("…"))
+
+    def test_staging_deploy_message_not_cut_mid_word(self):
+        """TW-228: Die Testdeploy-Meldung beginnt nicht mit „tatus: …“."""
+        pull = "\n".join(f"Status: Image is up to date for reg/team/ai-taskmanager-{i}:staging" for i in range(20))
+        out = pull + "\nStaging aktualisiert auf http://192.0.2.183:3100 (Tag 18)"
+        with mock.patch.object(self.mod, "_script_path", return_value="/bin/fake.sh"), \
+             mock.patch.object(self.mod, "_staging_images", return_value={}), \
+             mock.patch.object(self.mod, "_run", return_value=(0, out, "")):
+            _, data = self.mod.dispatch("/staging/deploy", {"registry_prefix": "192.0.2.221:3030/team"})
+        self.assertTrue(data["message"].startswith("…\nStatus: "), data["message"][:30])
+        self.assertIn("Staging aktualisiert auf http://192.0.2.183:3100 (Tag 18)", data["message"])
+
+    def test_registry_promote_remains_compatible_with_live_backend(self):
+        body = {
+            "registry_prefix": "192.0.2.221:3030/team",
+            "images": ["ai-taskmanager-backend", "ai-taskmanager-frontend"],
+            "source_tag": "staging",
+            "target_tags": ["latest", "prod"],
+        }
+        with mock.patch.dict(self.mod.os.environ, {"TW_PROMOTE_BUILDER": "tw-promote"}), mock.patch.object(
+            self.mod, "_run", return_value=(0, "", "")
+        ) as run:
+            handler = _FakeHandler("/registry/promote", body)
+            self.assertTrue(self.mod.handle_post(handler))
+        self.assertEqual(handler.status, 200)
+        data = handler.json()
+        self.assertTrue(data["success"])
+        self.assertEqual(len(data["promoted"]), 4)
+        run.assert_any_call(
+            [
+                "docker", "buildx", "imagetools", "create", "--builder", "tw-promote",
+                "-t", "192.0.2.221:3030/team/ai-taskmanager-backend:latest",
+                "192.0.2.221:3030/team/ai-taskmanager-backend:staging",
+            ],
+            timeout=180,
+        )
+
+    def test_registry_promote_builder_env(self):
+        body = {
+            "registry_prefix": "192.0.2.221:3030/team",
+            "images": ["ai-taskmanager-frontend"],
+            "target_tags": ["latest"],
+        }
+        expected_tail = [
+            "-t", "192.0.2.221:3030/team/ai-taskmanager-frontend:latest",
+            "192.0.2.221:3030/team/ai-taskmanager-frontend:staging",
+        ]
+        for env_value, prefix in (
+            ("my-builder", ["--builder", "my-builder"]),
+            ("", []),
+            ("bad builder;rm", []),
+        ):
+            with mock.patch.dict("os.environ", {"TW_PROMOTE_BUILDER": env_value}), mock.patch.object(
+                self.mod, "_run", return_value=(0, "", "")
+            ) as run:
+                self.mod.dispatch("/registry/promote", body)
+            run.assert_called_once_with(
+                ["docker", "buildx", "imagetools", "create", *prefix, *expected_tail], timeout=180
+            )
+
+    def test_registry_promote_failure_and_validation(self):
+        body = {
+            "registry_prefix": "192.0.2.221:3030/team",
+            "images": ["ai-taskmanager-backend"],
+            "target_tags": ["latest"],
+        }
+        with mock.patch.object(self.mod, "_run", return_value=(1, "", "denied")) as run:
+            _, data = self.mod.dispatch("/registry/promote", body)
+            self.assertFalse(data["success"])
+            self.assertIn("denied", data["message"])
+            run.reset_mock()
+            status, _ = self.mod.dispatch("/registry/promote", {**body, "images": ["../x"]})
+            self.assertEqual(status, 400)
+            run.assert_not_called()
+
+    def test_internal_error_never_crashes(self):
+        with mock.patch.object(self.mod._preview_slots, "get_preview_status", side_effect=RuntimeError("boom")):
+            status, data = self.mod.dispatch("/worktree/preview/status", {})
+        self.assertEqual(status, 500)
+        self.assertIn("boom", data["message"])
+
+    def test_run_handles_timeout_and_missing_binary(self):
+        code, _, err = self.mod._run(["/nonexistent-binary-xyz"], timeout=5)
+        self.assertEqual(code, 127)
+        code, _, _ = self.mod._run([sys.executable, "-c", "import time; time.sleep(3)"], timeout=1)
+        self.assertEqual(code, 124)
+
+    def test_codex_workspace_write_uses_approve_flag_without_sandbox_flag(self):
+        worktree = self.repo / ".threadweaver-worktrees" / "feature"
+        worktree.mkdir(parents=True)
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"item": {"type": "agent_message", "text": "ok"}}), stderr="")
+        with mock.patch.dict(self.mod.os.environ, {"TW_CODEX_BIN": "/usr/bin/codex", "TW_SECRET_PROBE": "secret", "OPENAI_API_KEY": "probe"}), \
+             mock.patch.object(self.mod, "prepare_check_env", return_value=({"TW_SECRET_PROBE": "secret", "PATH": "/venv/bin:/usr/bin"}, ["Python-venv bereit"])), \
+             mock.patch.object(self.mod.subprocess, "run", return_value=completed) as run:
+            status, response = self.mod.codex_execute({"prompt": "ändern", "cwd": str(worktree), "read_only": False}, _load_agent().cli_environment)
+
+        command = run.call_args.args[0]
+        self.assertEqual(status, 200)
+        self.assertIn("--approve-for-me", command)
+        self.assertNotIn("--sandbox", command)
+        self.assertEqual(response["output"], "ok")
+        self.assertIn("Installationsskripte nur innerhalb der Sandbox", run.call_args.kwargs["input"])
+        self.assertNotIn("TW_SECRET_PROBE", run.call_args.kwargs["env"])
+        self.assertEqual(run.call_args.kwargs["env"]["OPENAI_API_KEY"], "probe")
+        self.assertEqual(run.call_args.kwargs["env"]["PATH"], "/venv/bin:/usr/bin")
+
+    def test_codex_read_only_uses_sandbox_without_approve_flag(self):
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"item": {"type": "agent_message", "text": "ok"}}), stderr="")
+        with mock.patch.dict(self.mod.os.environ, {"TW_CODEX_BIN": "/usr/bin/codex"}), \
+             mock.patch.object(self.mod.subprocess, "run", return_value=completed) as run:
+            status, response = self.mod.codex_execute({"prompt": "prüfen"}, _load_agent().cli_environment)
+
+        command = run.call_args.args[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+        self.assertNotIn("--approve-for-me", command)
+        self.assertEqual(run.call_args.kwargs["cwd"], "/tmp")
+        self.assertEqual(response["output"], "ok")
+
+    def test_codex_read_only_in_worktree_skips_dependency_installation(self):
+        worktree = self.repo / ".threadweaver-worktrees" / "feature"
+        worktree.mkdir(parents=True)
+        completed = mock.Mock(returncode=0, stdout=json.dumps({"item": {"type": "agent_message", "text": "ok"}}), stderr="")
+        for fields in ({"read_only": True}, {}):
+            with self.subTest(fields=fields), \
+                    mock.patch.object(self.mod, "prepare_check_env") as prepare, \
+                    mock.patch.object(self.mod.subprocess, "run", return_value=completed) as run:
+                prepare.return_value = ({}, [])
+                status, _ = self.mod.codex_execute({"prompt": "prüfen", "cwd": str(worktree), **fields}, _load_agent().cli_environment)
+                self.assertEqual(status, 200)
+                cmd = run.call_args.args[0]
+                self.assertNotIn("--approve-for-me", cmd)
+                self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
+                prepare.assert_not_called()
+
+
+def _sh(cwd, *args):
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class WorkerGitRoutesTests(SimpleTestCase):
+    """Freigabe per Pull-Request: Worktrees immer auf origin/main, Push-Fehler = Misserfolg."""
+
+    def setUp(self):
+        import os
+
+        self.mod = _load()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.mod.ALLOWED_REPO_ROOTS = (self.root,)
+        self.enterContext(mock.patch.dict(os.environ, {"WORKER_TOKEN": TEST_WORKER_TOKEN}))
+        ident = {
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@x",
+        }
+        os.environ.update(ident)
+        self.mod.GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        self.origin = self.root / "origin.git"
+        _sh(self.root, "init", "--bare", "-b", "main", str(self.origin))
+        seed = self.root / "seed"
+        _sh(self.root, "clone", str(self.origin), str(seed))
+        (seed / "app.py").write_text("x = 1\n")
+        _sh(seed, "add", "-A")
+        _sh(seed, "commit", "-m", "init")
+        _sh(seed, "push", "origin", "HEAD:main")
+        self.seed = seed
+        self.repo = self.root / "ai-taskmanager"
+        _sh(self.root, "clone", str(self.origin), str(self.repo))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _post(self, path, **body):
+        handler = _FakeHandler(path, {"repo_path": str(self.repo), "slug": "tw-5", "branch": "ai/tw-5", **body})
+        self.assertTrue(self.mod.handle_post(handler))
+        return handler.json()
+
+    def _advance_origin(self, name="other.py"):
+        (self.seed / name).write_text("y = 2\n")
+        _sh(self.seed, "add", "-A")
+        _sh(self.seed, "commit", "-m", f"add {name}")
+        _sh(self.seed, "push", "origin", "HEAD:main")
+
+    def test_prepare_bases_worktree_on_origin_not_stale_local_main(self):
+        self._advance_origin()  # lokales main im Worker-Klon ist jetzt veraltet
+        res = self._post("/worktree/prepare")
+        self.assertTrue(res["exists"], res)
+        wt = Path(res["worktree_path"])
+        self.assertTrue((wt / "other.py").exists())
+        self.assertEqual(res["behind"], 0)
+
+    def test_status_counts_committed_and_uncommitted_changes(self):
+        res = self._post("/worktree/prepare")
+        wt = Path(res["worktree_path"])
+        (wt / "a.py").write_text("a\n")
+        _sh(wt, "add", "a.py")
+        _sh(wt, "commit", "-m", "a")
+        (wt / "b.py").write_text("b\n")
+        st = self._post("/worktree/status")
+        self.assertEqual(st["changed_files"], ["a.py", "b.py"])
+        self.assertEqual(st["uncommitted_files"], ["b.py"])
+        self.assertTrue(st["has_changes"])
+        self.assertFalse(st["pushed"])
+
+    def test_publish_commits_and_pushes_branch_only(self):
+        res = self._post("/worktree/prepare")
+        wt = Path(res["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        pub = self._post("/worktree/publish", commit_message="feat(TW-5): x")
+        self.assertTrue(pub["success"], pub)
+        self.assertTrue(pub["pushed"])
+        import subprocess
+
+        heads = subprocess.run(["git", "ls-remote", "--heads", str(self.origin)], capture_output=True, text=True).stdout
+        self.assertIn("refs/heads/ai/tw-5", heads)
+        main_sha = subprocess.run(["git", "rev-parse", "main"], cwd=str(self.origin), capture_output=True, text=True).stdout
+        seed_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.seed), capture_output=True, text=True).stdout
+        self.assertEqual(main_sha, seed_sha)  # main unverändert
+        self.assertTrue(self._post("/worktree/status")["pushed"])
+
+    def test_publish_failure_is_reported_as_failure(self):
+        res = self._post("/worktree/prepare")
+        wt = Path(res["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        _sh(self.repo, "remote", "set-url", "--push", "origin", str(self.root / "gibt-es-nicht.git"))
+        pub = self._post("/worktree/publish")
+        self.assertFalse(pub["success"])
+        self.assertFalse(pub["pushed"])
+        self.assertTrue(wt.exists())  # Worktree bleibt erhalten
+
+    def _prepare_jakarta(self):
+        marker = self.seed / self.mod.BUILD_PROFILE_FILE
+        marker.parent.mkdir()
+        marker.write_text("jakarta-angular\n")
+        _sh(self.seed, "add", "-A")
+        _sh(self.seed, "commit", "-m", "Build-Profil aktivieren")
+        _sh(self.seed, "push", "origin", "HEAD:main")
+        prepared = self._post("/worktree/prepare")
+        self.assertEqual(prepared["build_profile"], "jakarta-angular")
+        wt = Path(prepared["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        self.assertEqual(self._post("/worktree/status")["build_profile"], "jakarta-angular")
+        return wt
+
+    def test_jakarta_build_blocks_push_until_the_checked_commit_passes(self):
+        wt = self._prepare_jakarta()
+        with mock.patch.object(self.mod, "_build_job", return_value={"state": "RUNNING"}) as build:
+            pending = self._post("/worktree/publish")
+            token = pending["build_check"]
+            head = token.split(":")[0]
+            self.assertFalse(pending["pushed"])
+            self.assertFalse(self._post("/worktree/status")["pushed"])
+            job_id, payload = build.call_args.args
+            self.assertEqual(payload["cwd"], str(wt))
+            self.assertEqual(payload["commands"], [f"/home/runner/bin/tw-verify-jakarta-angular {head}"])
+
+            build.return_value = {"state": "DONE", "success": True, "output": f"TW_JAKARTA_VERIFIED={head}\nTW_VERIFY_OK"}
+            published = self._post("/worktree/publish-checked", build_check=token)
+            build.assert_called_with(job_id, None)
+            self.assertTrue(published["pushed"], published)
+            self.assertEqual(published["head_sha"], head)
+            self.assertTrue(self._post("/worktree/status")["pushed"])
+
+    def test_jakarta_build_failure_leaves_the_remote_branch_absent(self):
+        self._prepare_jakarta()
+        with mock.patch.object(self.mod, "_build_job", side_effect=[
+            {"state": "RUNNING"},
+            {"state": "DONE", "success": False, "output": ":compileJava FAILED\nTW_VERIFY_FAILED=1"},
+        ]):
+            pending = self._post("/worktree/publish")
+            rejected = self._post("/worktree/publish-checked", build_check=pending["build_check"])
+        self.assertFalse(rejected["pushed"])
+        self.assertIn(":compileJava FAILED", rejected["message"])
+        self.assertFalse(self._post("/worktree/status")["pushed"])
+
+    def test_jakarta_build_cannot_publish_new_changes_or_drop_the_profile(self):
+        wt = self._prepare_jakarta()
+        with mock.patch.object(self.mod, "_build_job", return_value={"state": "RUNNING"}) as build:
+            pending = self._post("/worktree/publish")
+            (wt / self.mod.BUILD_PROFILE_FILE).unlink()
+            rejected = self._post("/worktree/publish-checked", build_check=pending["build_check"])
+            self.assertIn("Worktree während", rejected["message"])
+            rejected = self._post("/worktree/publish")
+            self.assertIn("build-profile fehlt", rejected["message"])
+            self.assertFalse(self._post("/worktree/status")["pushed"])
+            build.assert_called_once()
+
+    def test_repo_without_build_profile_publishes_without_build_gate(self):
+        """KIKokon selbst und APEX-Repos haben kein Build-Profil: Ablauf unverändert."""
+        wt = Path(self._post("/worktree/prepare")["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        with mock.patch.object(self.mod, "_build_job") as build:
+            pub = self._post("/worktree/publish")
+        self.assertTrue(pub["pushed"], pub)
+        self.assertNotIn("build_check", pub)
+        build.assert_not_called()
+
+    def test_publish_without_changes_fails(self):
+        self._post("/worktree/prepare")
+        self.assertFalse(self._post("/worktree/publish")["success"])
+
+    def test_direct_approve_is_disabled(self):
+        res = self._post("/worktree/approve")
+        self.assertFalse(res["success"])
+        self.assertIn("Pull-Request", res["message"])
+
+    def test_repo_health_warns_about_unpushed_main_and_migration_collisions(self):
+        (self.repo / "local.py").write_text("l\n")
+        _sh(self.repo, "add", "-A")
+        _sh(self.repo, "commit", "-m", "nur lokal")
+        for slug in ("tw-1", "tw-2"):
+            h = _FakeHandler("/worktree/prepare", {"repo_path": str(self.repo), "slug": slug, "branch": f"ai/{slug}"})
+            self.mod.handle_post(h)
+            wt = Path(h.json()["worktree_path"])
+            mig = wt / "backend" / "apps" / "x" / "migrations"
+            mig.mkdir(parents=True)
+            (mig / f"0005_{slug.replace('-', '')}.py").write_text("#\n")
+        h = _FakeHandler("/repo/health", {"repo_path": str(self.repo)})
+        self.mod.handle_post(h)
+        health = h.json()
+        self.assertEqual(health["local_ahead"], 1)
+        self.assertFalse(health["ok"])
+        self.assertTrue(any("ungepushte" in w for w in health["warnings"]))
+        self.assertTrue(any("0005" in w and "ai/tw-1" in w and "ai/tw-2" in w for w in health["warnings"]))
+        self.assertEqual(len(health["worktrees"]), 2)
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class WorkerExecuteAttachmentsTests(SimpleTestCase):
+    """/execute mit attachments: Dateien schreiben, Links ersetzen, sauber weiterreichen."""
+
+    PNG = b"\x89PNG\r\n\x1a\nbild"
+    ATT_ID = "0b6c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3"
+
+    def setUp(self):
+        self.mod = _load()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.repo = self.root / "ai-taskmanager"
+        self.repo.mkdir()
+        self.mod.ALLOWED_REPO_ROOTS = (self.root,)
+        self.enterContext(mock.patch.dict(os.environ, {"WORKER_TOKEN": TEST_WORKER_TOKEN}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _body(self, **extra):
+        body = {
+            "cli": "claude",
+            "read_only": False,
+            "prompt": f"Fehler siehe ![s](/api/v1/tasks/attachments/{self.ATT_ID}/file) und "
+                      f"http://pi:3000/api/v1/tasks/attachments/{self.ATT_ID}/file",
+            "timeout_sec": 60,
+            "attachments": [{
+                "id": self.ATT_ID, "filename": "../../etc/Screen shot.png",
+                "content_type": "image/png", "data_b64": base64.b64encode(self.PNG).decode(),
+            }],
+        }
+        body.update(extra)
+        return body
+
+    def test_materialize_writes_files_replaces_links_and_excludes(self):
+        git_dir = self.repo / ".git"
+        (git_dir / "info").mkdir(parents=True)
+        with mock.patch.object(self.mod, "_git_common_dir", return_value=git_dir):
+            body, run_dir = self.mod.materialize_attachments(self._body(cwd=str(self.repo)))
+        self.assertNotIn("attachments", body)
+        files = list(run_dir.iterdir())
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].read_bytes(), self.PNG)
+        self.assertEqual(files[0].name, "01-Screen_shot.png")
+        self.assertTrue(run_dir.resolve().is_relative_to((self.repo / ".kikokon" / "attachments").resolve()))
+        rel = files[0].resolve().relative_to(self.repo).as_posix()
+        self.assertNotIn("/api/v1/tasks/attachments", body["prompt"])
+        self.assertEqual(body["prompt"].count(rel), 3)  # zwei Links + Hinweisblock
+        self.assertIn("Bildanhänge", body["prompt"])
+        self.assertIn(".kikokon/", (git_dir / "info" / "exclude").read_text().splitlines())
+        # zweiter Lauf trägt nicht doppelt ein
+        with mock.patch.object(self.mod, "_git_common_dir", return_value=git_dir):
+            self.mod.materialize_attachments(self._body(cwd=str(self.repo)))
+        self.assertEqual((git_dir / "info" / "exclude").read_text().count(".kikokon/"), 1)
+
+    def test_safe_attachment_name_blocks_traversal(self):
+        for raw in ("../../x.png", "..\\..\\x.png", "/etc/passwd", ".bashrc", ""):
+            name = self.mod.safe_attachment_name(raw, 3)
+            self.assertNotIn("/", name)
+            self.assertNotIn("\\", name)
+            self.assertTrue(name.startswith("03-"))
+            self.assertNotEqual(name[3:4], ".")
+
+    def test_without_cwd_uses_temp_dir_and_absolute_paths(self):
+        with mock.patch.object(self.mod.tempfile, "gettempdir", return_value=str(self.root / "tmp")):
+            body, run_dir = self.mod.materialize_attachments(self._body())
+        path = next(run_dir.iterdir())
+        self.assertTrue(path.is_absolute())
+        self.assertIn(str(path), body["prompt"])
+
+    def test_read_only_attachments_are_kept_outside_the_repository(self):
+        for mode in ({"read_only": True}, {}):
+            body = self._body(cwd=str(self.repo))
+            del body["read_only"]
+            body.update(mode)
+            with self.subTest(mode=mode), \
+                    mock.patch.object(self.mod.tempfile, "gettempdir", return_value=str(self.root / "tmp")), \
+                    mock.patch.object(self.mod, "ensure_git_exclude") as exclude:
+                new_body, run_dir = self.mod.materialize_attachments(body)
+                path = next(run_dir.iterdir())
+                self.assertTrue(path.is_relative_to(self.root / "tmp"))
+                self.assertIn(str(path), new_body["prompt"])
+                self.assertEqual(new_body["cwd"], str(self.repo))
+                exclude.assert_not_called()
+
+    def test_invalid_data_is_skipped_without_files(self):
+        body = self._body(cwd=str(self.repo))
+        body["attachments"][0]["data_b64"] = "***kein base64***"
+        with mock.patch.object(self.mod, "_git_common_dir", return_value=None):
+            new_body, run_dir = self.mod.materialize_attachments(body)
+        self.assertIsNone(run_dir)
+        self.assertNotIn("attachments", new_body)
+        self.assertNotIn("Bildanhänge", new_body["prompt"])
+
+    def test_handle_post_passes_body_to_original_agent_and_cleans_up(self):
+        seen = {}
+        mod = self.mod
+
+        class Handler(_FakeHandler):
+            def do_POST(inner):
+                # Original-Agent: Hook wird erneut aufgerufen und reicht durch
+                self_return = mod.handle_post(inner)
+                seen["hook"] = self_return
+                length = int(inner.headers["Content-Length"])
+                seen["body"] = json.loads(inner.rfile.read(length))
+                seen["files"] = list((self.repo / ".kikokon" / "attachments").rglob("*.png"))
+
+        handler = Handler("/execute", self._body(cwd=str(self.repo)))
+        with mock.patch.object(self.mod, "_git_common_dir", return_value=None):
+            self.assertTrue(self.mod.handle_post(handler))
+        self.assertFalse(seen["hook"])
+        self.assertNotIn("attachments", seen["body"])
+        self.assertEqual(len(seen["files"]), 1)
+        self.assertIn(".kikokon/attachments/", seen["body"]["prompt"])
+        self.assertNotIn("../", seen["body"]["prompt"])
+        self.assertEqual(list((self.repo / ".kikokon" / "attachments").rglob("*.png")), [])
+
+    def test_handle_post_codex_uses_rewritten_prompt(self):
+        captured = {}
+
+        def fake_codex(body, cli_environment):
+            captured["body"] = body
+            captured["exists"] = any((self.repo / ".kikokon" / "attachments").rglob("*.png"))
+            return 200, {"success": True, "output": "ok"}
+
+        handler = _FakeHandler("/execute", self._body(cli="codex", cwd=str(self.repo)))
+        handler.cli_environment = _load_agent().cli_environment
+        with mock.patch.object(self.mod, "codex_execute", side_effect=fake_codex), \
+                mock.patch.object(self.mod, "_git_common_dir", return_value=None):
+            self.assertTrue(self.mod.handle_post(handler))
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(captured["exists"])
+        self.assertNotIn("attachments", captured["body"])
+        self.assertNotIn("/api/v1/tasks/attachments", captured["body"]["prompt"])
+        self.assertEqual(list((self.repo / ".kikokon" / "attachments").rglob("*.png")), [])
+
+    def test_ensure_git_exclude_real_repo(self):
+        import shutil as _sh
+        import subprocess as _sp
+        if not _sh.which("git"):
+            self.skipTest("git fehlt")
+        _sp.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.assertTrue(self.mod.ensure_git_exclude(self.repo))
+        exclude = (self.repo / ".git" / "info" / "exclude").read_text()
+        self.assertIn(".kikokon/", exclude.splitlines())
+
+
+class ReadableRepoFileTests(SimpleTestCase):
+    """/repo/read-files: ganzes Repo lesbar (Konzept-Repo-Kontext), Geheimnisse nie."""
+
+    @private_only("scripts/imac_worker_preview_routes.py")
+    def test_allowlist(self):
+        mod = _load()
+        for ok in (
+            "backend/apps/tasks/models.py", "README.md", "docker/docker-compose.yml", "Dockerfile",
+            "custom_components/solar/sensor.py", ".env.example", "frontend/src/App.tsx", "docs/handbuch.txt",
+        ):
+            self.assertTrue(mod._readable_repo_file(ok), ok)
+        for bad in (
+            ".env", "backend/.env.prod", "certs/server.key", "id_rsa", "data/db.sqlite3", "secrets.yaml",
+            "config/credentials.json", "../etc/passwd", "/abs.py", "node_modules/x/index.js", "logo.png",
+            "api_token.txt",
+        ):
+            self.assertFalse(mod._readable_repo_file(bad), bad)
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class StdinPromptPatchTests(SimpleTestCase):
+    def setUp(self):
+        self.mod = _load()
+
+    def test_large_claude_prompt_is_taken_out_of_argv(self):
+        big = "ä" * 60000  # 120000 Bytes
+        args, prompt = self.mod.split_large_prompt(["/usr/bin/claude", "-p", big, "--output-format", "json"])
+        self.assertEqual(args, ["/usr/bin/claude", "-p", "--output-format", "json"])
+        self.assertEqual(prompt, big)
+
+    def test_small_prompts_and_other_programs_stay_unchanged(self):
+        small = ["/usr/bin/claude", "-p", "Hallo"]
+        self.assertEqual(self.mod.split_large_prompt(small), (small, None))
+        other = ["git", "commit", "-m", "x" * 200000]
+        self.assertEqual(self.mod.split_large_prompt(other), (other, None))
+        self.assertEqual(self.mod.split_large_prompt("claude -p x"), ("claude -p x", None))
+
+    def test_patch_is_installed_once(self):
+        import subprocess as sp
+
+        self.assertTrue(getattr(sp.Popen.__init__, "_tw_stdin_prompt", False))
+        _load()
+        self.assertTrue(getattr(sp.Popen.__init__, "_tw_stdin_prompt", False))
+
+    @skipUnless(sys.platform.startswith("linux"), "MAX_ARG_STRLEN gilt nur unter Linux")
+    def test_real_run_with_200kb_prompt_goes_through_stdin(self):
+        import os
+        import subprocess as sp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "claude"
+            fake.write_text("#!/bin/sh\nwc -c\n", encoding="utf-8")
+            os.chmod(fake, 0o755)
+            big = "x" * 200000
+            res = sp.run([str(fake), "-p", big], capture_output=True, text=True, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "200000")
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class WorktreeDiffTests(SimpleTestCase):
+    def test_diff_shows_only_branch_changes_not_newer_main(self):
+        import subprocess as sp
+
+        mod = _load()
+
+        def git(cwd, *args):
+            sp.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd, check=True, capture_output=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin, repo = root / "origin.git", root / "repo"
+            git(root, "init", "--bare", "-b", "main", str(origin))
+            git(root, "clone", str(origin), str(repo))
+            (repo / "a.txt").write_text("eins\n", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "init")
+            git(repo, "push", "origin", "main")
+            wt = mod.worktree_path(repo, "tw-1")
+            git(repo, "worktree", "add", "-b", "ai/tw-1", str(wt), "origin/main")
+            (wt / "a.txt").write_text("eins\nvom Task\n", encoding="utf-8")
+            (repo / "main.txt").write_text("neu in main\n", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "main weiter")
+            git(repo, "push", "origin", "main")
+            git(repo, "fetch", "origin")
+            status = mod.worktree_status_git(repo, "tw-1", "ai/tw-1", "main")
+        self.assertIn("+vom Task", status["diff"])
+        self.assertNotIn("main.txt", status["diff"])
+        self.assertEqual(status["behind"], 1)
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class CheckEnvTests(SimpleTestCase):
+    def setUp(self):
+        self.mod = _load()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wt = Path(self.tmp.name)
+        (self.wt / "backend").mkdir()
+        (self.wt / "backend" / "requirements.txt").write_text("Django\n", encoding="utf-8")
+        (self.wt / "frontend").mkdir()
+        (self.wt / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+        (self.wt / "frontend" / "package-lock.json").write_text("{}", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_prefers_requirements_lock_for_check_environment(self):
+        lock = self.wt / "backend" / "requirements.lock"
+        lock.write_text("Django==5.2.20 --hash=sha256:" + "a" * 64 + "\n")
+        with mock.patch.object(self.mod, "_python_env", return_value=(None, "")) as install, \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.object(self.mod.shutil, "which", return_value=None):
+            self.mod.prepare_check_env(self.wt)
+        install.assert_called_once_with(lock)
+
+    def test_venv_goes_first_in_path_and_npm_ci_runs_in_worktree(self):
+        venv_bin = self.wt / "venv-bin"
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(self.mod, "_python_env", return_value=(venv_bin, "Python-venv bereit")), \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.object(self.mod.shutil, "which", return_value="/usr/bin/npm"), \
+             mock.patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            env, notes = self.mod.prepare_check_env(self.wt)
+        self.assertTrue(env["PATH"].startswith(str(venv_bin)))
+        self.assertEqual(run.call_args.args[0][:2], ["npm", "ci"])
+        self.assertIn("--ignore-scripts", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["cwd"], str(self.wt / "frontend"))
+        self.assertIn("Node-Abhängigkeiten installiert", notes)
+
+    def test_npm_install_without_lockfile_ignores_scripts(self):
+        (self.wt / "frontend" / "package-lock.json").unlink()
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(self.mod, "_python_env", return_value=(None, "")), \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.object(self.mod.shutil, "which", return_value="/usr/bin/npm"), \
+             mock.patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            self.mod.prepare_check_env(self.wt)
+        self.assertEqual(run.call_args.args[0][:2], ["npm", "install"])
+        self.assertIn("--ignore-scripts", run.call_args.args[0])
+
+    @skipUnless(shutil.which("npm"), "npm nicht vorhanden")
+    def test_npm_preparation_does_not_execute_postinstall(self):
+        fe = self.wt / "frontend"
+        package = {
+            "name": "tw-install-probe", "version": "1.0.0",
+            "scripts": {"postinstall": "node -e \"require('fs').writeFileSync('postinstall-ran', 'yes')\""},
+        }
+        (fe / "package.json").write_text(json.dumps(package), encoding="utf-8")
+        (fe / "package-lock.json").write_text(json.dumps({
+            "name": package["name"], "version": package["version"], "lockfileVersion": 3,
+            "packages": {"": {"name": package["name"], "version": package["version"], "hasInstallScript": True}},
+        }), encoding="utf-8")
+        (fe / ".npmrc").write_text("ignore-scripts=false\n", encoding="utf-8")
+        with mock.patch.object(self.mod, "_python_env", return_value=(None, "")), \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.dict(os.environ, {"npm_config_cache": str(self.wt / "npm-cache"), "npm_config_offline": "true"}):
+            for lockfile in (True, False):
+                with self.subTest(lockfile=lockfile):
+                    if not lockfile:
+                        (fe / "package-lock.json").unlink()
+                    _, notes = self.mod.prepare_check_env(self.wt)
+                    self.assertIn("Node-Abhängigkeiten installiert", notes)
+                    self.assertFalse((fe / "postinstall-ran").exists())
+                    shutil.rmtree(fe / "node_modules", ignore_errors=True)
+                    (fe / "postinstall-ran").unlink(missing_ok=True)
+
+    @skipUnless(shutil.which("npm"), "npm nicht vorhanden")
+    def test_npm_preparation_does_not_execute_git_dependency_prepare(self):
+        source = self.wt / "git-package"
+        source.mkdir()
+        marker = self.wt / "prepare-ran"
+        (source / "package.json").write_text(json.dumps({
+            "name": "tw-prepare-probe", "version": "1.0.0",
+            "scripts": {"prepare": f"node -e \"require('fs').writeFileSync('{marker}', 'yes')\""},
+        }), encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+        subprocess.run(["git", "add", "package.json"], cwd=source, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "probe"],
+                       cwd=source, check=True)
+        fe = self.wt / "frontend"
+        (fe / "package-lock.json").unlink()
+        (fe / "package.json").write_text(json.dumps({
+            "name": "tw-install-probe", "version": "1.0.0",
+            "dependencies": {"tw-prepare-probe": f"git+{source.as_uri()}"},
+        }), encoding="utf-8")
+        with mock.patch.object(self.mod, "_python_env", return_value=(None, "")), \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.dict(os.environ, {"npm_config_cache": str(self.wt / "npm-cache"), "npm_config_offline": "true"}):
+            _, notes = self.mod.prepare_check_env(self.wt)
+        self.assertFalse(marker.exists())
+        self.assertTrue(any("Node-Abhängigkeiten installiert" == note or "npm-Installation fehlgeschlagen" in note for note in notes))
+
+    def test_existing_node_modules_are_reused_and_errors_are_not_fatal(self):
+        (self.wt / "frontend" / "node_modules").mkdir()
+        with mock.patch.object(self.mod, "_python_env", side_effect=RuntimeError("kaputt")), \
+             mock.patch.object(self.mod, "_python_shim", return_value=None), \
+             mock.patch.object(self.mod.subprocess, "run") as run:
+            env, notes = self.mod.prepare_check_env(self.wt)
+        run.assert_not_called()
+        self.assertTrue(any("nicht vorbereitet" in n for n in notes))
+        self.assertTrue(any("vorhanden" in n for n in notes))
+
+    def test_python_shim_gives_up_quietly_when_the_cache_is_read_only(self):
+        """TW-164: Ein schreibgeschützter Cache bricht die Vorbereitung nicht ab."""
+        which = lambda name: None if name == "python" else "/usr/bin/python3"
+        with mock.patch.object(self.mod.shutil, "which", side_effect=which), \
+             mock.patch.object(self.mod.Path, "mkdir", side_effect=PermissionError("read-only")):
+            self.assertIsNone(self.mod._python_shim())
+        with mock.patch.object(self.mod.shutil, "which", side_effect=which), \
+             mock.patch.object(self.mod, "CHECK_ENV_CACHE", self.wt / "cache"), \
+             mock.patch.object(self.mod.Path, "symlink_to", side_effect=OSError("kein Symlink")):
+            self.assertIsNone(self.mod._python_shim())
+        with mock.patch.object(self.mod.shutil, "which", side_effect=which), \
+             mock.patch.object(self.mod, "CHECK_ENV_CACHE", self.wt / "cache"):
+            shim = self.mod._python_shim()
+        self.assertTrue((shim / "python").is_symlink())
+
+    def test_without_cwd_nothing_is_installed(self):
+        with mock.patch.object(self.mod, "_python_shim", return_value=None):
+            env, notes = self.mod.prepare_check_env(None)
+        self.assertEqual(notes, [])
+
+    def test_python_env_includes_stdout_in_venv_and_pip_diagnostics(self):
+        """TW-317: Debian meldet fehlendes ensurepip auf stdout statt stderr."""
+        req = self.wt / "backend" / "requirements.txt"
+        cache = self.wt / "cache"
+        ensurepip_msg = (
+            "The virtual environment was not created successfully because ensurepip is not\n"
+            "available.  On Debian/Ubuntu systems, you need to install the python3-venv\n"
+            "package using the following command.\n\n    apt install python3.13-venv\n"
+        )
+        with mock.patch.object(self.mod, "CHECK_ENV_CACHE", cache), \
+             mock.patch.object(self.mod, "_python_executable", return_value="/usr/bin/python3"), \
+             mock.patch.object(self.mod, "_run", return_value=(1, ensurepip_msg, "")):
+            bin_dir, note = self.mod._python_env(req)
+        self.assertIsNone(bin_dir)
+        self.assertIn("ensurepip is not", note)
+        self.assertIn("apt install python3.13-venv", note)
+        digest = hashlib.sha256(req.read_bytes()).hexdigest()[:12]
+        self.assertFalse((cache / "venvs" / f"py-{digest}").exists())
+
+        with mock.patch.object(self.mod, "CHECK_ENV_CACHE", cache), \
+             mock.patch.object(self.mod, "_python_executable", return_value="/usr/bin/python3"), \
+             mock.patch.object(self.mod, "_run", side_effect=[
+                 (0, "", ""),
+                 (1, "ERROR: Could not find a version on stdout", "stderr warning"),
+             ]):
+            bin_dir, note = self.mod._python_env(req)
+        self.assertIsNone(bin_dir)
+        self.assertIn("Could not find a version on stdout", note)
+        self.assertIn("stderr warning", note)
+        self.assertFalse((cache / "venvs" / f"py-{digest}").exists())
+
+    def test_python_preparation_blocks_explicit_source_build_hooks(self):
+        req = self.wt / "backend" / "requirements.txt"
+        source = self.wt / "source-package"
+        source.mkdir()
+        marker = self.wt / "build-hook-ran"
+        (source / "pyproject.toml").write_text(
+            '[build-system]\nrequires = []\nbuild-backend = "probe"\nbackend-path = ["."]\n',
+            encoding="utf-8",
+        )
+        (source / "probe.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).touch()\n",
+            encoding="utf-8",
+        )
+        req.write_text(f"{source}\n", encoding="utf-8")
+        with mock.patch.object(self.mod, "CHECK_ENV_CACHE", self.wt / "cache"), \
+             mock.patch.object(self.mod, "_python_executable", return_value=sys.executable), \
+             mock.patch.dict(os.environ, {"PIP_NO_INDEX": "1", "PIP_CONFIG_FILE": os.devnull}):
+            bin_dir, note = self.mod._python_env(req)
+        self.assertIsNone(bin_dir)
+        self.assertIn("pip install fehlgeschlagen", note)
+        self.assertFalse(marker.exists())
+
+    def test_python_preparation_installs_local_wheel(self):
+        req = self.wt / "backend" / "requirements.txt"
+        wheel = self.wt / "tw_probe-1.0-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr("tw_probe.py", "VALUE = 42\n")
+            archive.writestr("tw_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: tw-probe\nVersion: 1.0\n")
+            archive.writestr("tw_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            archive.writestr("tw_probe-1.0.dist-info/RECORD", "")
+        req.write_text(f"{wheel}\n", encoding="utf-8")
+        with mock.patch.object(self.mod, "CHECK_ENV_CACHE", self.wt / "cache"), \
+             mock.patch.object(self.mod, "_python_executable", return_value=sys.executable), \
+             mock.patch.dict(os.environ, {"PIP_NO_INDEX": "1", "PIP_CONFIG_FILE": os.devnull}):
+            bin_dir, note = self.mod._python_env(req)
+        self.assertIsNotNone(bin_dir, note)
+        result = subprocess.run([str(bin_dir / "python"), "-c", "import tw_probe; print(tw_probe.VALUE)"],
+                                check=True, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), "42")
+
+    def test_python_env_prefers_worker_python_and_rebuilds_on_interpreter_change(self):
+        req = self.wt / "backend" / "requirements.txt"
+        cache = self.wt / "cache"
+        tools = self.wt / "tools"
+        py_bin = tools / "python" / "bin" / "python3"
+        py_bin.parent.mkdir(parents=True)
+        py_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        py_bin.chmod(0o755)
+
+        digest = hashlib.sha256(req.read_bytes()).hexdigest()[:12]
+        venv = cache / "venvs" / f"py-{digest}"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "bin" / "python").write_text("", encoding="utf-8")
+        (venv / "bin" / "pip").write_text("", encoding="utf-8")
+        # Veralteter Cache-Marker vom System-Python muss zum Neuaufbau mit Python 3.12 führen
+        (venv / ".ready").write_text(f"{digest}:/usr/bin/python3", encoding="utf-8")
+
+        calls = []
+
+        def fake_run(cmd, timeout=120, env=None):
+            calls.append(cmd)
+            if "-m" in cmd and "venv" in cmd:
+                (venv / "bin").mkdir(parents=True, exist_ok=True)
+                (venv / "bin" / "python").write_text("", encoding="utf-8")
+                (venv / "bin" / "pip").write_text("", encoding="utf-8")
+            return 0, "", ""
+
+        with mock.patch.dict(os.environ, {"TW_TOOLS_DIR": str(tools)}, clear=False), \
+             mock.patch.object(self.mod, "CHECK_ENV_CACHE", cache), \
+             mock.patch.object(self.mod, "_run", side_effect=fake_run):
+            os.environ.pop("TW_PYTHON_BIN", None)
+            bin_dir, note = self.mod._python_env(req)
+            self.assertEqual(bin_dir, venv / "bin")
+            self.assertIn("neu angelegt", note)
+            self.assertEqual(calls[0][0], str(py_bin))
+            self.assertIn("--only-binary=:all:", calls[1])
+            # Zweiter Lauf verwendet den fertigen Cache ohne erneutes venv/pip
+            bin_dir2, note2 = self.mod._python_env(req)
+            self.assertEqual(bin_dir2, venv / "bin")
+            self.assertIn("bereit", note2)
+            self.assertEqual(len(calls), 2)
+
+    def test_python_shim_replaces_stale_system_symlink_with_worker_python(self):
+        tools = self.wt / "tools"
+        py_bin = tools / "python" / "bin" / "python3"
+        py_bin.parent.mkdir(parents=True)
+        py_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        py_bin.chmod(0o755)
+        cache = self.wt / "cache"
+        (cache / "bin").mkdir(parents=True)
+        (cache / "bin" / "python").symlink_to("/usr/bin/python3")
+
+        with mock.patch.dict(os.environ, {"TW_TOOLS_DIR": str(tools)}), \
+             mock.patch.object(self.mod, "CHECK_ENV_CACHE", cache), \
+             mock.patch.object(self.mod.shutil, "which", side_effect=lambda name: None if name == "python" else "/usr/bin/python3"):
+            shim = self.mod._python_shim()
+        self.assertEqual(shim, cache / "bin")
+        self.assertEqual(os.readlink(shim / "python"), str(py_bin))
+
+    def test_install_imac_python_script_validates_checksum_and_is_idempotent(self):
+        script = MODULE_PATH.parent / "install-worker-python.sh"
+        self.assertTrue(script.is_file())
+        payload_root = self.wt / "archive-src"
+        bin_dir = payload_root / "python" / "bin"
+        bin_dir.mkdir(parents=True)
+        fake_py = bin_dir / "python3"
+        fake_py.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args == ['--version']:\n"
+            "    print('Python 3.12.9')\n"
+            "elif args[:2] == ['-m', 'ensurepip']:\n"
+            "    print('pip 24.3.1')\n"
+            "elif args[:3] == ['-m', 'venv', '--help']:\n"
+            "    print('usage: venv')\n"
+            "elif len(args) == 3 and args[:2] == ['-m', 'venv']:\n"
+            "    vbin = pathlib.Path(args[2]) / 'bin'\n"
+            "    vbin.mkdir(parents=True, exist_ok=True)\n"
+            "    for name in ('python', 'pip'):\n"
+            "        p = vbin / name\n"
+            "        p.write_text('#!/bin/sh\\necho ok\\n', encoding='utf-8')\n"
+            "        p.chmod(0o755)\n",
+            encoding="utf-8",
+        )
+        fake_py.chmod(0o755)
+        archive = self.wt / "cpython-3.12.9.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(payload_root / "python", arcname="python")
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        tools = self.wt / "opt"
+
+        bad = subprocess.run(
+            ["bash", str(script)],
+            env={**os.environ, "TW_TOOLS_DIR": str(tools), "TW_PYTHON_URL": archive.as_uri(), "TW_PYTHON_SHA256": "0" * 64},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertFalse((tools / "python").exists())
+
+        ok = subprocess.run(
+            ["bash", str(script)],
+            env={**os.environ, "TW_TOOLS_DIR": str(tools), "TW_PYTHON_URL": archive.as_uri(), "TW_PYTHON_SHA256": sha},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr + ok.stdout)
+        self.assertIn("Python 3.12.9", ok.stdout)
+        self.assertTrue((tools / "python" / "bin" / "python3").is_file())
+        self.assertEqual((tools / "python" / ".tw-version").read_text(encoding="utf-8").strip(), "3.12.9")
+
+        # Zweiter Lauf ohne TW_PYTHON_URL erkennt die installierte Toolchain sofort als bereit
+        second = subprocess.run(
+            ["bash", str(script)],
+            env={**os.environ, "TW_TOOLS_DIR": str(tools)},
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr + second.stdout)
+        self.assertEqual(second.stdout.strip(), "")

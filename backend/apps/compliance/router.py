@@ -1,0 +1,506 @@
+from apps.system_settings.fallback_user import fallback_display_name
+import os
+from uuid import UUID
+from datetime import datetime
+from typing import List, Optional
+from django.shortcuts import get_object_or_404
+from django.conf import settings
+from ninja import File, Form, Router, UploadedFile
+from ninja.errors import HttpError
+
+from apps.projects.models import Project, ProjectThread
+from apps.tasks.models import Task
+from .catalog_import import (
+    MAX_CATALOG_BYTES,
+    CatalogImportError,
+    apply_check_catalog,
+    fetch_catalog_from_repo,
+    parse_check_catalog,
+)
+from .models import CheckCatalog, DataProcessingRecord, SecurityAlert
+from .schemas import (
+    CheckCatalogImportIn,
+    CheckCatalogImportOut,
+    CheckCatalogOut,
+    DataProcessingRecordIn,
+    DataProcessingRecordOut,
+    SecurityAlertIn,
+    SecurityAlertOut,
+    SecurityAlertUpdateIn,
+    AcceptanceProtocolOut,
+)
+
+router = Router(tags=["compliance"])
+
+
+# ==============================================================================
+# F-14: DSGVO / GDPR Verarbeitungsverzeichnis (Art. 30 DSGVO)
+# ==============================================================================
+
+@router.get("/gdpr-records", response=List[DataProcessingRecordOut])
+def list_gdpr_records(request, project_id: Optional[UUID] = None):
+    """Alle Einträge des DSGVO-Verarbeitungsverzeichnisses abrufen."""
+    qs = DataProcessingRecord.objects.select_related('project').all()
+    if project_id:
+        qs = qs.filter(project_id=project_id)
+    
+    results = []
+    for r in qs:
+        results.append(DataProcessingRecordOut(
+            id=r.id,
+            project_id=r.project_id,
+            project_name=r.project.name if r.project else "Global / Übergreifend",
+            activity_name=r.activity_name,
+            description=r.description,
+            data_categories=r.data_categories or [],
+            affected_groups=r.affected_groups,
+            data_origin=r.data_origin,
+            recipients=r.recipients or [],
+            processing_systems=r.processing_systems or [],
+            retention_period=r.retention_period,
+            legal_basis=r.legal_basis,
+            is_third_country_transfer=r.is_third_country_transfer,
+            technical_measures=r.technical_measures,
+            created_at=r.created_at,
+            updated_at=r.updated_at,
+        ))
+    return results
+
+
+@router.post("/gdpr-records", response={201: DataProcessingRecordOut})
+def create_gdpr_record(request, payload: DataProcessingRecordIn):
+    """Neuen Eintrag im DSGVO-Verarbeitungsverzeichnis anlegen."""
+    project = None
+    if payload.project_id:
+        project = get_object_or_404(Project, id=payload.project_id)
+
+    record = DataProcessingRecord.objects.create(
+        project=project,
+        activity_name=payload.activity_name,
+        description=payload.description,
+        data_categories=payload.data_categories,
+        affected_groups=payload.affected_groups,
+        data_origin=payload.data_origin,
+        recipients=payload.recipients,
+        processing_systems=payload.processing_systems,
+        retention_period=payload.retention_period,
+        legal_basis=payload.legal_basis,
+        is_third_country_transfer=payload.is_third_country_transfer,
+        technical_measures=payload.technical_measures,
+    )
+    return 201, DataProcessingRecordOut(
+        id=record.id,
+        project_id=record.project_id,
+        project_name=project.name if project else "Global / Übergreifend",
+        activity_name=record.activity_name,
+        description=record.description,
+        data_categories=record.data_categories or [],
+        affected_groups=record.affected_groups,
+        data_origin=record.data_origin,
+        recipients=record.recipients or [],
+        processing_systems=record.processing_systems or [],
+        retention_period=record.retention_period,
+        legal_basis=record.legal_basis,
+        is_third_country_transfer=record.is_third_country_transfer,
+        technical_measures=record.technical_measures,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+    )
+
+
+# ==============================================================================
+# F-15: Automatisches Vulnerability-Management (CVEs & Dependabot-Ingest)
+# ==============================================================================
+
+def _serialize_security_alert(alert: SecurityAlert) -> SecurityAlertOut:
+    return SecurityAlertOut(
+        id=alert.id,
+        project_id=alert.project_id,
+        project_name=alert.project.name if alert.project else None,
+        cve_id=alert.cve_id,
+        package_name=alert.package_name,
+        vulnerable_version=alert.vulnerable_version,
+        patched_version=alert.patched_version,
+        severity=alert.severity,
+        status=alert.status,
+        summary=alert.summary,
+        created_task_id=alert.created_task_id,
+        created_at=alert.created_at,
+        updated_at=alert.updated_at,
+    )
+
+
+@router.get("/security-alerts", response=List[SecurityAlertOut])
+def list_security_alerts(request, project_id: Optional[UUID] = None, status: Optional[str] = None):
+    """Sicherheitswarnungen und CVEs abrufen."""
+    qs = SecurityAlert.objects.select_related('project').all()
+    if project_id:
+        qs = qs.filter(project_id=project_id)
+    if status:
+        qs = qs.filter(status=status)
+    return [_serialize_security_alert(alert) for alert in qs]
+
+
+@router.post("/security-alerts", response={200: SecurityAlertOut, 201: SecurityAlertOut})
+def ingest_security_alert(request, payload: SecurityAlertIn):
+    """
+    Idempotenter Ingest für Sicherheitswarnungen (CI-Audit / Dependabot).
+    Verhindert Duplikate bei wiederholten Builds und respektiert 'DISMISSED' (Ignoriert).
+    """
+    project = None
+    if payload.project_id:
+        project = get_object_or_404(Project, id=payload.project_id)
+    elif Project.objects.filter(is_self=True).exists():
+        project = Project.objects.filter(is_self=True).first()
+
+    clean_cve = (payload.cve_id or "").strip()
+    clean_pkg = (payload.package_name or "").strip()
+    clean_vuln = (payload.vulnerable_version or "").strip()
+
+    existing_qs = SecurityAlert.objects.select_related('project').filter(
+        project=project,
+        package_name__iexact=clean_pkg,
+    )
+    if clean_cve:
+        existing = existing_qs.filter(cve_id__iexact=clean_cve).first()
+    else:
+        existing = existing_qs.filter(cve_id="", vulnerable_version=clean_vuln).first()
+
+    if existing:
+        if existing.status == 'DISMISSED':
+            return 200, _serialize_security_alert(existing)
+        changed = False
+        if payload.patched_version and existing.patched_version != payload.patched_version:
+            existing.patched_version = payload.patched_version
+            changed = True
+        if payload.summary and existing.summary != payload.summary:
+            existing.summary = payload.summary
+            changed = True
+        if changed:
+            existing.save(update_fields=['patched_version', 'summary', 'updated_at'])
+        return 200, _serialize_security_alert(existing)
+
+    created_task = None
+    if payload.auto_create_task:
+        task_title = f"🛡️ CVE-Behebung: {clean_pkg} ({clean_cve or payload.severity})"
+        task_desc = (
+            f"Automatischer Sicherheits-Patch für Abhängigkeit '{clean_pkg}'.\n\n"
+            f"- Verwundbare Version: {clean_vuln or 'Unbekannt'}\n"
+            f"- Gepatchte Zielversion: {payload.patched_version or 'Aktuellste'}\n"
+            f"- Severity: {payload.severity}\n"
+            f"- Details: {payload.summary}\n\n"
+            f"Vorgehen:\n"
+            f"1. Test-Driven Development (TDD): Tests ausführen\n"
+            f"2. Paket aktualisieren\n"
+            f"3. Regressionstest & Audit durchführen"
+        )
+        created_task = Task.objects.create(
+            title=task_title,
+            description=task_desc,
+            priority='CRITICAL' if payload.severity in ('CRITICAL', 'HIGH') else 'HIGH',
+            category='GENERAL',
+            required_skill='refactoring-clean-code',
+            project=project,
+            tags=['security', 'cve', 'dependabot', clean_pkg],
+        )
+
+    alert = SecurityAlert.objects.create(
+        project=project,
+        cve_id=clean_cve,
+        package_name=clean_pkg,
+        vulnerable_version=clean_vuln,
+        patched_version=payload.patched_version,
+        severity=payload.severity,
+        summary=payload.summary,
+        created_task=created_task,
+    )
+
+    return 201, _serialize_security_alert(alert)
+
+
+@router.put("/security-alerts/{alert_id}", response=SecurityAlertOut)
+def update_security_alert_status(request, alert_id: UUID, payload: SecurityAlertUpdateIn):
+    """Aktualisiert den Status einer CVE (z. B. DISMISSED / Ignorieren, RESOLVED, OPEN)."""
+    from ninja.errors import HttpError
+    from django.utils import timezone
+
+    valid = ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED')
+    if payload.status not in valid:
+        raise HttpError(400, f"Ungültiger Status '{payload.status}'. Erlaubt: {', '.join(valid)}")
+
+    alert = get_object_or_404(SecurityAlert.objects.select_related('project', 'created_task'), id=alert_id)
+    alert.status = payload.status
+    if payload.status == 'DISMISSED' and payload.ignore_reason and payload.ignore_reason.strip():
+        reason_line = f"[Ignoriert]: {payload.ignore_reason.strip()}"
+        if reason_line not in alert.summary:
+            alert.summary = f"{alert.summary.rstrip()}\n\n{reason_line}"
+    alert.save()
+
+    if alert.created_task:
+        if payload.status == 'DISMISSED' and alert.created_task.status not in ('DONE', 'WONT_DO'):
+            alert.created_task.status = 'WONT_DO'
+            alert.created_task.save(update_fields=['status', 'updated_at'])
+        elif payload.status == 'RESOLVED' and alert.created_task.status != 'DONE':
+            alert.created_task.status = 'DONE'
+            alert.created_task.completed_at = timezone.now()
+            alert.created_task.save(update_fields=['status', 'completed_at', 'updated_at'])
+
+    return _serialize_security_alert(alert)
+
+
+# ==============================================================================
+# F-12: Geführte Abnahmebegleitung mit Abnahmeprotokoll (Sign-Off)
+# ==============================================================================
+
+@router.post("/threads/{thread_id}/acceptance-protocol", response=AcceptanceProtocolOut)
+def generate_acceptance_protocol(request, thread_id: UUID, tester_name: str = ""):
+    """
+    Erstellt ein formelles Abnahmeprotokoll (Sign-Off) für einen Feature-Thread.
+    Status 'APPROVED' wird ausschließlich vergeben, wenn:
+    1. Mindestens 1 Task vorhanden ist und alle Tasks den Status 'DONE' haben,
+    2. Sowohl die Architektur-Freigabe (arch_approved_by) als auch das Vier-Augen-Peer-Review (peer_reviewed_by) vorliegen,
+    3. Keine offenen kritischen Sicherheitswarnungen (CRITICAL) im Projekt vorliegen.
+    """
+    import secrets
+    from pathlib import Path
+    from django.utils import timezone
+
+    thread = get_object_or_404(ProjectThread.objects.select_related('project'), id=thread_id)
+    tasks = list(thread.tasks.all())
+    total_tasks = len(tasks)
+    done_tasks = sum(1 for t in tasks if t.status == 'DONE')
+
+    all_tasks_done = (total_tasks > 0 and total_tasks == done_tasks)
+    has_arch_gate = bool(thread.arch_approved_by and thread.arch_approved_at)
+    has_code_gate = bool(thread.peer_reviewed_by and thread.peer_reviewed_at)
+    open_critical_alerts = SecurityAlert.objects.filter(
+        project=thread.project,
+        status='OPEN',
+        severity='CRITICAL',
+    ).count()
+
+    passed = all_tasks_done and has_arch_gate and has_code_gate and (open_critical_alerts == 0)
+
+    actor = getattr(request, "tw_username", "") or tester_name or fallback_display_name()
+    now = timezone.localtime(timezone.now())
+    unique_suffix = secrets.token_hex(3).upper()
+    protocol_id = f"AP-{now.strftime('%Y%m%d-%H%M%S')}-{str(thread.id)[:4].upper()}-{unique_suffix}"
+
+    missing_reasons = []
+    if not all_tasks_done:
+        missing_reasons.append(f"Offene Tasks ({done_tasks}/{total_tasks} erledigt)")
+    if not has_arch_gate:
+        missing_reasons.append("Architektur-Freigabe (Stufe 3) fehlt")
+    if not has_code_gate:
+        missing_reasons.append("Peer-Review / Code-Freigabe (Stufe 4) fehlt")
+    if open_critical_alerts > 0:
+        missing_reasons.append(f"{open_critical_alerts} offene kritische CVE-Sicherheitswarnung(en)")
+
+    status_label = (
+        "✅ ERFOLGREICH ABGENOMMEN (PRODUCTION READY)"
+        if passed
+        else f"❌ ABNAHME VERWEIGERT ({', '.join(missing_reasons)})"
+    )
+    verdict_text = (
+        "Das Feature erfüllt alle definierten Akzeptanzkriterien sowie sämtliche Pflicht-Governance-Gates (Architektur + Vier-Augen-Review) und wird hiermit für den Produktionseinsatz freigegeben."
+        if passed
+        else f"Die Produktionsfreigabe wird verweigert. Offene Pflichtkriterien: {'; '.join(missing_reasons)}."
+    )
+
+    markdown = f"""# 📋 Formelles Abnahmeprotokoll (Sign-Off)
+**Protokoll-ID:** `{protocol_id}`  
+**Projekt:** {thread.project.name}  
+**Feature-Thread / Stream:** {thread.title}  
+**Abnahmeverantwortlicher:** {actor}  
+**Datum (Zeitzone Europe/Vienna):** {now.strftime('%d.%m.%Y %H:%M:%S %Z')}  
+**Status:** {status_label}
+
+---
+
+## 1. Zielsetzung & Umfang (Scope)
+{thread.objective or 'Kein konkretes Ziel hinterlegt.'}
+
+## 2. Durchgeführte Governance-Prüfungen & Kriterien
+- **Gesamtzahl Tasks:** {total_tasks}
+- **Erfolgreich abgeschlossene Tasks:** {done_tasks}
+- **Architekturfreigabe (Stufe 3):** {f"✅ Ja (von {thread.arch_approved_by} am {timezone.localtime(thread.arch_approved_at).strftime('%d.%m.%Y %H:%M')})" if has_arch_gate else "❌ Nein (Pflicht-Gate offen)"}
+- **Code-Review / Vier-Augen-Prinzip (Stufe 4):** {f"✅ Ja (von {thread.peer_reviewed_by} am {timezone.localtime(thread.peer_reviewed_at).strftime('%d.%m.%Y %H:%M')})" if has_code_gate else "❌ Nein (Pflicht-Gate offen)"}
+- **Offene kritische CVE-Alerts:** {open_critical_alerts}
+
+## 3. Detail-Status der Anforderungen
+"""
+    for t in tasks:
+        icon = "✅" if t.status == "DONE" else "⏳"
+        markdown += f"- {icon} **[{t.status}]** {t.title} ({t.story_points} SP) - {t.category}\n"
+
+    markdown += f"""
+---
+
+## 4. Abnahmeurteil & Freigabevermerk
+{verdict_text}
+
+**Unterzeichnet von:** {actor}  
+**Zeitstempel (ISO-8601):** {now.isoformat()}
+"""
+
+    # Speichere Protokoll im persistenten DATA_DIR statt im Quellbaum (W9 / O11)
+    try:
+        protocols_dir = Path(settings.DATA_DIR) / "acceptance-protocols"
+        protocols_dir.mkdir(parents=True, exist_ok=True)
+        (protocols_dir / f"{protocol_id}.md").write_text(markdown, encoding="utf-8")
+    except Exception:
+        pass
+
+    return AcceptanceProtocolOut(
+        protocol_id=protocol_id,
+        project_name=thread.project.name,
+        thread_title=thread.title,
+        tested_by=actor,
+        test_date=now,
+        test_scope=thread.objective or thread.title,
+        test_cases_count=total_tasks,
+        test_cases_passed=done_tasks,
+        status="APPROVED" if passed else "REJECTED",
+        markdown_content=markdown,
+    )
+
+
+# ==============================================================================
+# TW-429: Prüfkataloge (Import aus Datei oder Repository-URL)
+# ==============================================================================
+
+
+def _serialize_check_catalog(catalog: CheckCatalog, *, include_content: bool = True) -> CheckCatalogOut:
+    sections = catalog.sections if isinstance(catalog.sections, list) else []
+    rules = catalog.mandatory_rules if isinstance(catalog.mandatory_rules, list) else []
+    item_count = sum(len(s.get("items") or []) for s in sections if isinstance(s, dict))
+    return CheckCatalogOut(
+        id=catalog.id,
+        slug=catalog.slug,
+        name=catalog.name,
+        version=catalog.version or "",
+        description=catalog.description or "",
+        source_type=catalog.source_type,
+        source_url=catalog.source_url or "",
+        source_path=catalog.source_path or "",
+        source_ref=catalog.source_ref or "",
+        section_count=len(sections),
+        item_count=item_count,
+        mandatory_rule_count=len(rules),
+        sections=sections if include_content else [],
+        mandatory_rules=rules if include_content else [],
+        markdown_content=(catalog.markdown_content or "") if include_content else "",
+        is_active=catalog.is_active,
+        created_at=catalog.created_at,
+        updated_at=catalog.updated_at,
+    )
+
+
+@router.get("/check-catalogs", response=List[CheckCatalogOut])
+def list_check_catalogs(request):
+    """Alle importierten Prüfkataloge abrufen."""
+    return [_serialize_check_catalog(c, include_content=False) for c in CheckCatalog.objects.all()]
+
+
+@router.post("/check-catalogs/import", response=CheckCatalogImportOut)
+def import_check_catalog_endpoint(request, payload: CheckCatalogImportIn):
+    """Importiert einen Prüfkatalog aus Markdown/YAML/JSON-Text oder einer Forgejo-Repository-URL."""
+    has_content = bool((payload.content or "").strip())
+    has_repo = bool((payload.git_url or "").strip())
+    if not has_content and not has_repo:
+        raise HttpError(400, "Bitte entweder 'content' oder 'git_url' + 'file_path' angeben.")
+
+    if has_repo:
+        source_type = "REPO"
+        source_url = payload.git_url.strip()
+        source_path = payload.file_path.strip()
+        source_ref = payload.ref.strip()
+        try:
+            raw_text = fetch_catalog_from_repo(source_url, source_path, ref=source_ref)
+        except CatalogImportError as exc:
+            raise HttpError(400, str(exc)) from exc
+        filename = source_path or payload.filename
+    else:
+        source_type = "FILE"
+        source_url = ""
+        source_path = (payload.filename or payload.file_path or "").strip()
+        source_ref = ""
+        raw_text = payload.content
+        filename = source_path
+
+    try:
+        parsed = parse_check_catalog(
+            raw_text,
+            filename=filename,
+            slug=payload.slug,
+            name=payload.name,
+            version=payload.version,
+        )
+        result = apply_check_catalog(
+            parsed,
+            source_type=source_type,
+            source_url=source_url,
+            source_path=source_path,
+            source_ref=source_ref,
+            dry_run=payload.dry_run,
+        )
+    except CatalogImportError as exc:
+        raise HttpError(400, str(exc)) from exc
+
+    return CheckCatalogImportOut(**result)
+
+
+@router.post("/check-catalogs/import-file", response=CheckCatalogImportOut)
+def import_check_catalog_file(
+    request,
+    file: UploadedFile = File(...),
+    slug: str = Form(""),
+    name: str = Form(""),
+    version: str = Form(""),
+    dry_run: bool = Form(False),
+):
+    """Importiert einen Prüfkatalog aus einer hochgeladenen Datei (.md, .yaml, .yml, .json)."""
+    raw = file.read()
+    if not raw:
+        raise HttpError(400, "Die hochgeladene Prüfkatalog-Datei ist leer.")
+    if len(raw) > MAX_CATALOG_BYTES:
+        raise HttpError(400, "Die Prüfkatalog-Datei ist größer als 5 MB.")
+    try:
+        raw_text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HttpError(400, f"Datei ist kein gültiges UTF-8: {exc}") from exc
+
+    clean_filename = (file.name or "pruefkatalog.md").rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:255]
+    try:
+        parsed = parse_check_catalog(
+            raw_text,
+            filename=clean_filename,
+            slug=slug,
+            name=name,
+            version=version,
+        )
+        result = apply_check_catalog(
+            parsed,
+            source_type="FILE",
+            source_path=clean_filename,
+            dry_run=dry_run,
+        )
+    except CatalogImportError as exc:
+        raise HttpError(400, str(exc)) from exc
+
+    return CheckCatalogImportOut(**result)
+
+
+@router.get("/check-catalogs/{catalog_id}", response=CheckCatalogOut)
+def get_check_catalog(request, catalog_id: UUID):
+    """Einzelnen Prüfkatalog inkl. Kapitel, Prüfpunkte und MUSS-Regeln abrufen."""
+    catalog = get_object_or_404(CheckCatalog, id=catalog_id)
+    return _serialize_check_catalog(catalog, include_content=True)
+
+
+@router.delete("/check-catalogs/{catalog_id}")
+def delete_check_catalog(request, catalog_id: UUID):
+    """Importierten Prüfkatalog löschen."""
+    catalog = get_object_or_404(CheckCatalog, id=catalog_id)
+    catalog.delete()
+    return {"deleted": True, "id": str(catalog_id)}

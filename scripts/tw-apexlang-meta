@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""TW-199: APEXlang-Metadaten für KI-Läufe abfragen (Komponenten, Eigenschaften, erlaubte Werte, Beispiele).
+
+Quelle ist die Metadaten-Datei im SQLcl-Paket (lib/ext/apexlang-compiler.jar → mmd/<version>/apexlang.zip).
+Sie wird beim ersten Aufruf nach ~/.cache/kikokon/apexlang entpackt (je SQLcl-Version).
+
+Aufrufe:
+  tw-apexlang-meta types [filter]            Komponententypen (Name, ID, Dateiablage)
+  tw-apexlang-meta props <typ|id> [filter]   Gruppen.Eigenschaften mit Typ, Pflicht, Vorgabe, erlaubten Werten
+  tw-apexlang-meta plugins [art]             Native Typen je Art (region, item, process, dynamic-action, ir-column …)
+  tw-apexlang-meta example [datei]           Dateien der Startanwendung (ohne Datei: Liste)
+"""
+import io
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+SQLCL = Path(os.getenv("TW_SQLCL_HOME", str(Path.home() / "opt" / "sqlcl")))
+CACHE = Path(os.getenv("TW_APEXLANG_CACHE", str(Path.home() / ".cache" / "kikokon" / "apexlang")))
+
+
+def _meta_dir() -> Path:
+    jar = SQLCL / "lib" / "ext" / "apexlang-compiler.jar"
+    if not jar.is_file():
+        sys.exit(f"SQLcl/APEXlang-Compiler nicht gefunden: {jar} (scripts/install-worker-sqlcl.sh)")
+    with zipfile.ZipFile(jar) as outer:
+        zips = sorted(n for n in outer.namelist() if n.startswith("mmd/") and n.endswith("/apexlang.zip"))
+        if not zips:
+            sys.exit("Keine APEXlang-Metadaten im SQLcl-Paket gefunden.")
+        latest = zips[-1]
+        target = CACHE / latest.split("/")[1]
+        if not (target / "apexlangmeta" / "apexlang_meta_data.json").is_file():
+            target.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(outer.read(latest))) as inner:
+                for name in inner.namelist():
+                    if name.startswith("/") or ".." in name.split("/"):
+                        continue
+                    inner.extract(name, target)
+    return target / "apexlangmeta"
+
+
+def _meta():
+    return json.loads((_meta_dir() / "apexlang_meta_data.json").read_text(encoding="utf-8"))
+
+
+def cmd_types(flt: str = "") -> None:
+    ct = _meta()["componentTypes"]
+    for cid, c in ct.items():
+        line = f"{c['name']['singular']:<28} id={cid:<6} {c.get('filePath') or ''}"
+        if flt.lower() in line.lower():
+            print(line)
+
+
+def cmd_props(typ: str, flt: str = "") -> None:
+    d = _meta()
+    ct, props = d["componentTypes"], d["properties"]
+    matches = [(cid, c) for cid, c in ct.items() if cid == typ or c["name"]["singular"] == typ]
+    if not matches:
+        sys.exit(f"Unbekannter Typ '{typ}'. Siehe: tw-apexlang-meta types")
+    for cid, c in matches:
+        parent = (c.get("parent") or {}).get("componentTypeId")
+        parent_name = ct.get(str(parent), {}).get("name", {}).get("singular", "") if parent else ""
+        print(f"== {c['name']['singular']} (id={cid}{', Eltern: ' + parent_name if parent_name else ''})")
+        seen = set()
+        for pid, p in sorted(c["properties"].items(), key=lambda kv: kv[1].get("displayOrder", 0)):
+            base = props.get(pid, {})
+            key = f"{p.get('groupName')}.{p.get('propertyName')}"
+            req = p.get("isRequired")
+            req_txt = "Pflicht" if req is True else ("bedingt" if isinstance(req, dict) else "")
+            values = [v.get("name") for v in (base.get("lov") or {}).get("values", []) if isinstance(v, dict)]
+            line = f"  {key} [{base.get('type')}]"
+            if req_txt:
+                line += f" {req_txt}"
+            if p.get("defaultValue") not in (None, ""):
+                line += f" Vorgabe={p.get('defaultValue')}"
+            if values:
+                line += " Werte=" + "|".join(values)[:400]
+            if line in seen or (flt and flt.lower() not in line.lower()):
+                continue
+            seen.add(line)
+            print(line)
+
+
+def cmd_plugins(kind: str = "") -> None:
+    root = _meta_dir() / "native-plugins" / "shared-components" / "plugins"
+    for folder in sorted(root.iterdir()):
+        if kind and folder.name != kind:
+            continue
+        print(f"{folder.name}: " + " ".join(sorted(p.name for p in folder.iterdir() if p.is_dir())))
+
+
+def cmd_example(path: str = "") -> None:
+    root = _meta_dir() / "starter-app"
+    if not path:
+        for f in sorted(root.rglob("*.apx")):
+            print(f.relative_to(root))
+        return
+    target = (root / path).resolve()
+    if root.resolve() not in target.parents or not target.is_file():
+        sys.exit(f"Datei nicht gefunden: {path}")
+    print(target.read_text(encoding="utf-8"))
+
+
+def main(argv) -> None:
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd, args = argv[1], argv[2:]
+    if cmd == "types":
+        cmd_types(*args[:1])
+    elif cmd == "props" and args:
+        cmd_props(args[0], *(args[1:2]))
+    elif cmd == "plugins":
+        cmd_plugins(*args[:1])
+    elif cmd == "example":
+        cmd_example(*args[:1])
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -1,0 +1,121 @@
+# TW-491: KIKokon-Namen; THREADWEAVER_IMAGE_* als Rückfall (TW-491-Übergang, entfernen ab 2027-03-31).
+# Das Daten-Volume behält seinen bisherigen Namen (keine Umbenennung ohne Datenübernahme).
+# KIKOKON_IMAGE_REGISTRY ist Pflicht (Vorlage deploy/compose.env.example). Der Rückfall ist bewusst nicht als
+# ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
+version: '3.8'
+
+services:
+  backend:
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    build:
+      context: ../backend
+      dockerfile: ../docker/backend.Dockerfile
+    container_name: kikokon-backend
+    restart: unless-stopped
+    environment:
+      - KIKOKON_INSTANCE_MODE=raspberry-pi
+      - KIKOKON_IMAGE_NAME_PREFIX=kikokon
+      - DJANGO_DEBUG=False
+      - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY:-}
+      - DJANGO_ALLOWED_HOSTS=*
+      # Betriebsprofil und private Konfigurationsdatei außerhalb des Repos (TW-438, Vorlage: deploy/config.example.yaml).
+      # Leere Werte gelten als nicht gesetzt; dann greift das Profil aus KIKOKON_INSTANCE_MODE.
+      - KIKOKON_PROFILE=${KIKOKON_PROFILE:-}
+      - KIKOKON_CONFIG_FILE=${KIKOKON_CONFIG_FILE:-}
+      - KIKOKON_SECRETS_KEY=${KIKOKON_SECRETS_KEY:-}
+      # Datenbank (TW-497): leer = SQLite im Daten-Volume. Mit --profile postgres auf den Dienst unten zeigen:
+      # postgresql://kikokon:<POSTGRES_PASSWORD>@postgres:5432/kikokon (Vorlage: deploy/compose.env.example).
+      - DATABASE_URL=${DATABASE_URL:-}
+      - FORGEJO_BASE_URL=${FORGEJO_BASE_URL:-}
+      - FORGEJO_API_TOKEN=${FORGEJO_API_TOKEN:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_DEFAULT_MODEL=llama3:latest
+      # Deploy-Knopf: Backend ruft die HTTP-API von Watchtower im selben Stack auf
+      - WATCHTOWER_API_URL=http://watchtower:8080
+      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+    volumes:
+      - kikokon_data:/app/data
+    depends_on:
+      # Nur mit --profile postgres aktiv; ohne Profil startet das Backend wie bisher allein (SQLite).
+      postgres:
+        condition: service_healthy
+        required: false
+    extra_hosts:
+      # Allows backend container on Raspberry Pi to communicate with Ollama running on host
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  frontend:
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    container_name: kikokon-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  # Optionale PostgreSQL-Datenbank (TW-497), nur mit `docker compose --profile postgres ...`.
+  # Kein Port nach außen: nur das Backend erreicht die Datenbank im Stack-Netz. Ohne Watchtower-Label,
+  # damit Major-Updates nie automatisch laufen. Digest = Multi-Arch-Index (linux/amd64 und linux/arm64).
+  postgres:
+    image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+    container_name: kikokon-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    # POSTGRES_PASSWORD ist Pflicht und hat keinen Standardwert. Die Prüfung steht hier statt als ${...:?},
+    # weil Docker Compose Pflichtwerte auch in inaktiven Profilen prüft und sonst jede SQLite-Installation
+    # ohne diese Variable abbrechen würde.
+    entrypoint:
+      - sh
+      - -c
+      - '[ -n "$$POSTGRES_PASSWORD" ] || { echo "[KIKokon] POSTGRES_PASSWORD ist leer: Wert in der Stack-Umgebung setzen (deploy/compose.env.example)." >&2; exit 1; }; exec docker-entrypoint.sh postgres'
+    environment:
+      - POSTGRES_DB=kikokon
+      - POSTGRES_USER=kikokon
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
+    volumes:
+      - kikokon_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kikokon -d kikokon"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  # Watchtower: Image-Updates per Deploy-Knopf (HTTP-API). Ersatz für Stack-Webhooks aus Portainer BE.
+  watchtower:
+    image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
+    container_name: kikokon-watchtower
+    restart: unless-stopped
+    command: --http-api-update
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_LABEL_ENABLE=true
+
+volumes:
+  kikokon_data:
+    # Neuinstallationen: kikokon_data. Bestehende Installationen mit einem anders benannten Volume setzen
+    # KIKOKON_DATA_VOLUME auf dessen Namen und behalten so ihre Daten.
+    name: ${KIKOKON_DATA_VOLUME:-kikokon_data}
+  kikokon_pgdata:
+    # Nur mit --profile postgres in Gebrauch. Name per KIKOKON_PGDATA_VOLUME änderbar.
+    name: ${KIKOKON_PGDATA_VOLUME:-kikokon_pgdata}

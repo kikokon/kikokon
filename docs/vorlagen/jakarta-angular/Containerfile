@@ -1,0 +1,49 @@
+# Anwendungsimage auf WildFly 42 (Jakarta EE 11, JDK 21). Kontext: ./gradlew containerContext
+#
+# Eigene Basis statt quay.io/wildfly/wildfly: Dessen Images ab 42.0.1 bauen auf UBI 10 / RHEL 10, die
+# x86-64-v3 voraussetzen ("Fatal glibc error: CPU does not support x86-64-v3") – auf dem Worker
+# (Beispiel Heimaufbau: Core i5-750, nur x86-64-v2) bricht damit schon jboss-cli.sh ab. Eclipse Temurin auf Ubuntu 24.04
+# läuft auf x86-64-v1/v2 und arm64 (Raspberry Pi, Ampere A1) und liefert dieselben Pfade
+# (/opt/java/openjdk, /__cacert_entrypoint.sh) wie das bisherige WildFly-Image.
+# Basis per Digest der Multi-Arch-Liste festgelegt; Podman zieht daraus die native Architektur des
+# Build-Hosts. Aktualisieren: Tag und Digest bzw. WildFly-Version und SHA-256 jeweils gemeinsam ändern.
+FROM docker.io/library/eclipse-temurin:21-jre-noble@sha256:d8c4be3c3bfbb003cf84ce7ad32dd73533cee8f21bd8a0a1f9a38eaddcdfd443 AS wildfly
+ADD --checksum=sha256:c481c58b9e090fa34e3e06ebe5fea56b8dd2793fc7afc76757818b5e01a6cdc5 \
+    https://github.com/wildfly/wildfly/releases/download/42.0.1.Final/wildfly-42.0.1.Final.tar.gz /tmp/wildfly.tar.gz
+RUN mkdir -p /opt/jboss \
+ && tar -xzf /tmp/wildfly.tar.gz -C /opt/jboss \
+ && mv /opt/jboss/wildfly-42.0.1.Final /opt/jboss/wildfly
+
+FROM docker.io/library/eclipse-temurin:21-jre-noble@sha256:d8c4be3c3bfbb003cf84ce7ad32dd73533cee8f21bd8a0a1f9a38eaddcdfd443
+
+# Benutzer wie im offiziellen WildFly-Image: jboss (UID 1000), Gruppe 0 schreibberechtigt (OpenShift)
+RUN userdel --remove ubuntu \
+ && groupadd --system --gid 1000 jboss \
+ && useradd --system --uid 1000 --gid jboss --create-home --home-dir /opt/jboss --shell /usr/sbin/nologin jboss
+COPY --from=wildfly --chown=jboss:0 /opt/jboss/wildfly /opt/jboss/wildfly
+RUN chown jboss:0 /opt/jboss && chmod -R g+rwX /opt/jboss
+
+ENV JBOSS_HOME=/opt/jboss/wildfly \
+    WILDFLY_VERSION=42.0.1.Final \
+    LAUNCH_JBOSS_IN_BACKGROUND=true \
+    PATH=/opt/jboss/wildfly/bin:/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WORKDIR /opt/jboss
+USER jboss
+CMD ["/opt/jboss/wildfly/bin/standalone.sh", "-b", "0.0.0.0"]
+
+ARG GIT_COMMIT=unbekannt
+LABEL org.opencontainers.image.title="jakarta-pilot" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.base.name="docker.io/library/eclipse-temurin:21-jre-noble" \
+      org.wildfly.version="42.0.1.Final"
+
+COPY --chown=jboss:root build/container/modules/ /opt/jboss/wildfly/modules/
+COPY --chown=jboss:root build/container/configure.cli /tmp/configure.cli
+RUN /opt/jboss/wildfly/bin/jboss-cli.sh --file=/tmp/configure.cli \
+ && rm -rf /tmp/configure.cli /opt/jboss/wildfly/standalone/configuration/standalone_xml_history \
+           /opt/jboss/wildfly/standalone/data /opt/jboss/wildfly/standalone/log /opt/jboss/wildfly/standalone/tmp
+
+COPY --chown=jboss:root build/container/ROOT.war /opt/jboss/wildfly/standalone/deployments/ROOT.war
+
+# Stage-Umgebung: APP_DB_URL (jdbc:oracle:thin:@//host:1521/service), APP_DB_USER, APP_DB_PASSWORD
+EXPOSE 8080

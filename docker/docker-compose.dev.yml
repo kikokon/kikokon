@@ -1,0 +1,41 @@
+version: '3.8'
+
+# Stufe 1: Lokaler PC Development & Testing Stack
+services:
+  backend-dev:
+    build:
+      context: ../backend
+      dockerfile: ../docker/backend.Dockerfile
+    container_name: kikokon-pc-backend
+    restart: unless-stopped
+    environment:
+      - KIKOKON_INSTANCE_MODE=local-pc
+      - DJANGO_DEBUG=True
+      - DJANGO_SECRET_KEY=dev-key-for-local-pc
+      - DJANGO_ALLOWED_HOSTS=*
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_DEFAULT_MODEL=llama3:latest
+    volumes:
+      - ../backend:/app
+      - kikokon_dev_data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8000:8000"
+
+  frontend-dev:
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    container_name: kikokon-pc-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend-dev
+
+volumes:
+  kikokon_dev_data:
+    # Neue Umgebungen: kikokon_dev_data. Wer ein anders benanntes lokales Volume weiter nutzen will, setzt
+    # KIKOKON_DEV_DATA_VOLUME auf dessen Namen.
+    name: ${KIKOKON_DEV_DATA_VOLUME:-kikokon_dev_data}

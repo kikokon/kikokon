@@ -1,0 +1,30 @@
+name: Funktion wünschen
+description: Idee oder Verbesserungsvorschlag für KIKokon.
+title: "[Wunsch] "
+labels: ["wunsch"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem oder Anlass
+      description: Welches Problem soll gelöst werden? Wer ist betroffen?
+    validations:
+      required: true
+  - type: textarea
+    id: vorschlag
+    attributes:
+      label: Vorschlag
+      description: Wie könnte die Lösung aussehen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternativen
+    attributes:
+      label: Alternativen
+      description: Welche anderen Wege hast du erwogen?
+  - type: checkboxes
+    id: mithilfe
+    attributes:
+      label: Mithilfe
+      options:
+        - label: Ich würde einen Pull-Request dazu beitragen.

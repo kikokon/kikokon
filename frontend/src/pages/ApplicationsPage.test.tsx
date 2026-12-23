@@ -1,0 +1,588 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { PrimeReactProvider } from 'primereact/api';
+import { MemoryRouter } from 'react-router-dom';
+import type { Application } from '../types';
+
+const SAMPLE_APPS: Application[] = [
+  {
+    id: 'app-1',
+    name: 'Login-Modul',
+    description: 'Wiederverwendbares OIDC-Login-Modul',
+    dummy_profile: 'WEB_MOCK',
+    service_type: 'MODULE',
+    lifecycle_status: 'IN_OPERATION',
+    criticality: 'HIGH',
+    business_owner: 'IAM-Team',
+    technical_owner: 'morgan',
+    git_url: '',
+    repo_path: '',
+    handbook_url: '',
+    external_id: 'MOD-01',
+    origin: 'MANUAL',
+    project_count: 2,
+    created_at: '2026-12-02T10:00:00Z',
+    updated_at: '2026-12-02T10:00:00Z',
+  },
+  {
+    id: 'app-2',
+    name: 'Bürgerportal',
+    description: 'Web-Portal',
+    service_type: 'APPLICATION',
+    lifecycle_status: 'IN_DEVELOPMENT',
+    criticality: 'CRITICAL',
+    business_owner: '',
+    technical_owner: 'alex',
+    git_url: '',
+    repo_path: '',
+    handbook_url: '',
+    external_id: '',
+    origin: 'IMPORT',
+    project_count: 1,
+    created_at: '2026-12-02T10:00:00Z',
+    updated_at: '2026-12-02T10:00:00Z',
+  },
+];
+
+const apiMock = vi.hoisted(() => ({
+  getApplications: vi.fn(),
+  getAllApplicationDependencies: vi.fn(),
+  createTask: vi.fn(),
+  createApplication: vi.fn(),
+  updateApplication: vi.fn(),
+  getApplicationDependencies: vi.fn(),
+  createApplicationDependency: vi.fn(),
+  setApplicationDependencyStatus: vi.fn(),
+  importInventoryMarkdown: vi.fn(),
+  syncForgejoInventory: vi.fn(),
+  getApplicationStages: vi.fn(),
+  createApplicationStage: vi.fn(),
+  updateApplicationStage: vi.fn(),
+  deployApplicationStage: vi.fn(),
+  getApplicationReleases: vi.fn(),
+  getTasks: vi.fn(),
+  createApplicationRelease: vi.fn(),
+  assignApplicationReleaseTasks: vi.fn(),
+  generateApplicationReleaseNotesDraft: vi.fn(),
+  deployApplicationRelease: vi.fn(),
+  getApplicationUsage: vi.fn(),
+  getDesignGuides: vi.fn(),
+  getImplementationTemplates: vi.fn(),
+  suggestImplementationTemplates: vi.fn(),
+  getSuperpowersSkills: vi.fn(),
+  getPipelineStatus: vi.fn(),
+}));
+
+const notifyMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+}));
+
+vi.mock('../api/client', () => ({ api: apiMock }));
+vi.mock('../context/ToastContext', () => ({ useNotify: () => notifyMock }));
+
+import { ApplicationsPage } from './ApplicationsPage';
+
+describe('ApplicationsPage (/applications)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.getApplications.mockResolvedValue(SAMPLE_APPS);
+    apiMock.getApplicationDependencies.mockResolvedValue({
+      outgoing: [],
+      incoming: [
+        {
+          id: 'dep-1',
+          source_id: 'app-2',
+          source_name: 'Bürgerportal',
+          target_id: 'app-1',
+          target_name: 'Login-Modul',
+          kind: 'EMBEDS',
+          embedded_version: '2.3.1',
+          description: '',
+          status: 'PROPOSED',
+          origin: 'THREAD',
+          evidence: [],
+          last_seen_at: null,
+          created_at: '2026-12-02T10:00:00Z',
+          updated_at: '2026-12-02T10:00:00Z',
+        },
+      ],
+    });
+    apiMock.setApplicationDependencyStatus.mockResolvedValue({});
+    apiMock.getApplicationStages.mockResolvedValue([
+      {
+        id: 'stage-prod',
+        name: 'Produktion Pi',
+        stage_type: 'production',
+        target_url: 'http://192.0.2.221:8008',
+        docker_image: '',
+        portainer_webhook_url: 'https://portainer.local/webhook/1',
+        current_release_version: '2.3.0',
+        is_active: true,
+        is_current: true,
+        order: 1,
+      },
+    ]);
+    apiMock.getApplicationReleases.mockResolvedValue([
+      {
+        id: 'rel-1',
+        project_id: null,
+        application_id: 'app-1',
+        release_kind: 'PATCH',
+        version: '2.3.1',
+        title: 'Security-Patch Token-Refresh',
+        order: 1,
+        target_date: '2026-12-10',
+        status: 'READY',
+        release_notes_user: 'Fehler beim Refresh behoben.',
+        git_tag: 'v2.3.1',
+        tasks_total: 1,
+        tasks_merged: 1,
+        tasks_done: 1,
+        tasks: [],
+        created_at: '2026-12-02T10:00:00Z',
+        updated_at: '2026-12-02T10:00:00Z',
+      },
+    ]);
+    apiMock.getApplicationUsage.mockResolvedValue({
+      application_id: 'app-1',
+      application_name: 'Login-Modul',
+      from_date: null,
+      to_date: null,
+      total_prompts: 12,
+      total_runs: 4,
+      total_tasks_with_ai: 3,
+      total_tokens: 48500,
+      total_duration_ms: 12000,
+      avg_duration_ms: 3000,
+      estimated_cost_eur: 1.45,
+      last_activity_at: '2026-12-02T11:00:00Z',
+      total_story_points: 21,
+      completed_story_points: 13,
+      releases_count: 2,
+      patch_releases_count: 1,
+      backend_tests_total: 40,
+      backend_tests_passed: 40,
+      backend_coverage_percent: 88.5,
+      frontend_tests_total: 15,
+      frontend_tests_passed: 15,
+      frontend_coverage_percent: 84.0,
+      sbom_components_total: 120,
+      sbom_vuln_critical: 0,
+      sbom_vuln_high: 1,
+      sbom_vuln_medium: 2,
+      sbom_vuln_low: 0,
+      sbom_scanner: 'trivy',
+      by_person: [],
+      by_model: [],
+      by_purpose: [],
+      by_project: [
+        {
+          project_id: 'proj-1',
+          project_name: 'IAM-Modernisierung',
+          prompts_count: 10,
+          runs_count: 3,
+          tokens: 40000,
+          duration_ms: 9000,
+          estimated_cost_eur: 1.2,
+          story_points_total: 21,
+          story_points_done: 13,
+        },
+      ],
+      involved_projects: [
+        {
+          project_id: 'proj-2',
+          project_name: 'Bürgerportal-Relaunch',
+          status: 'ACTIVE',
+        },
+      ],
+    });
+    apiMock.getDesignGuides.mockResolvedValue([
+      {
+        id: 'dg-1',
+        name: 'Landesdesign Musterland',
+        description: '',
+        penpot_ref: 'http://192.0.2.183:9001',
+        tokens_version: '1.0',
+        tokens_json: {},
+        tokens_filename: '',
+        tokens_updated_at: null,
+        created_at: '2026-12-16T12:00:00Z',
+        updated_at: '2026-12-16T12:00:00Z',
+      },
+    ]);
+    apiMock.getImplementationTemplates.mockResolvedValue([
+      {
+        id: 'tpl-1',
+        name: 'Landesdesign mit Angular Material/CDK',
+        description: '',
+        design_guide_id: 'dg-1',
+        design_guide_name: 'Landesdesign Musterland',
+        dummy_profile: 'WEB_MOCK',
+        technology: 'jakarta-angular',
+        git_url: 'http://192.0.2.221:3030/team/demo-verzeichnis-jakarta.git',
+        repo_path: '/home/runner/repos/demo-verzeichnis-jakarta',
+        template_path: 'docs/landesdesign',
+        skill_id: 'jakarta-angular',
+        component_library: 'Angular Material / CDK',
+        pinned_commit: 'ede0f177a3b2d481a0f4f1e063194f07af6e94ec',
+        status: 'APPROVED',
+        created_at: '2026-12-16T12:00:00Z',
+        updated_at: '2026-12-16T12:00:00Z',
+      },
+    ]);
+    apiMock.suggestImplementationTemplates.mockResolvedValue([]);
+    apiMock.getPipelineStatus.mockResolvedValue({
+      latest_build: {
+        id: 'b1', commit_sha: 'abcdef1234', commit_message: 'fix', branch: 'main',
+        workflow_name: 'CI', status: 'FAILURE', deployed_to_pi: false, image_tag: '',
+        duration_seconds: 10, task_count: 0, created_at: '2026-12-18T10:00:00Z', updated_at: '2026-12-18T10:00:00Z',
+      },
+      total_builds: 4,
+      success_rate_percent: 75,
+      current_commit_sha: 'abcdef1234',
+      is_deployed: false,
+    });
+    apiMock.getSuperpowersSkills.mockResolvedValue([]);
+    apiMock.updateApplication.mockResolvedValue(SAMPLE_APPS[0]);
+    apiMock.deployApplicationStage.mockResolvedValue({
+      success: true,
+      message: 'Webhook ausgelöst',
+      stage_name: 'Produktion Pi',
+      project_name: 'Login-Modul',
+    });
+    apiMock.createApplicationRelease.mockResolvedValue({
+      id: 'rel-2',
+      project_id: null,
+      application_id: 'app-1',
+      release_kind: 'PATCH',
+      version: '2.3.2',
+      title: 'Hotfix Header-Validierung',
+      order: null,
+      target_date: null,
+      status: 'PLANNED',
+      release_notes_user: '',
+      git_tag: '2.3.2',
+      tasks_total: 0,
+      tasks_merged: 0,
+      tasks_done: 0,
+      tasks: [],
+      created_at: '2026-12-02T12:00:00Z',
+      updated_at: '2026-12-02T12:00:00Z',
+    });
+  });
+
+  it('zeigt Anwendungen mit deutschen Lifecycle-Tags und lädt beim Aufklappen Abhängigkeiten inkl. Bestätigen-Button', async () => {
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    expect(screen.getByText('Bürgerportal')).toBeTruthy();
+    expect(screen.getByText('In Betrieb')).toBeTruthy();
+    expect(screen.getByText('In Entwicklung')).toBeTruthy();
+
+    // Erste Zeile aufklappen -> zeigt Modul-Einbindung mit Version + Bestätigen-Button
+    const expandButtons = document.querySelectorAll('.p-row-toggler');
+    expect(expandButtons.length).toBeGreaterThan(0);
+    fireEvent.click(expandButtons[0]);
+
+    expect(await screen.findByText('Bürgerportal (2.3.1)')).toBeTruthy();
+    const confirmBtn = await screen.findByRole('button', { name: 'Bestätigen' });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(apiMock.setApplicationDependencyStatus).toHaveBeenCalledWith('dep-1', 'CONFIRMED');
+    });
+  });
+
+  it('öffnet den Releaseplan direkt für das ausgewählte Patch-Release', async () => {
+    apiMock.getTasks.mockResolvedValue([]);
+    render(<PrimeReactProvider><MemoryRouter><ApplicationsPage /></MemoryRouter></PrimeReactProvider>);
+    await screen.findByText('Login-Modul');
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: /Releaseplan.*2.3.1/ }));
+    expect(await screen.findByRole('dialog', { name: /Releaseplan.*Login-Modul/ })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Release bearbeiten' })).toBeVisible();
+    expect(await screen.findByTestId('release-process-diagram')).toBeVisible();
+    expect(apiMock.getTasks).toHaveBeenCalledWith({ application_id: 'app-1' });
+  });
+
+  it('zeigt im Detailbereich Stages, Releases und Lebenszyklus-Statistiken und legt ein Patch-Release mit Typ PATCH vorausgewählt an', async () => {
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    const expandButtons = document.querySelectorAll('.p-row-toggler');
+    fireEvent.click(expandButtons[0]);
+
+    // Stages, bestehendes Patch-Release und Lifecycle-Kennzahlen sichtbar
+    expect((await screen.findAllByText('Produktion Pi')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('Security-Patch Token-Refresh')).toBeTruthy();
+    expect(await screen.findByText('13 / 21 SP')).toBeTruthy();
+
+    // Pipeline-Status der aufgeklappten Anwendung (TW-384)
+    const pipeline = await screen.findByTestId('pipeline-status-app-1');
+    expect(apiMock.getPipelineStatus).toHaveBeenCalledWith({ applicationId: 'app-1', projectId: undefined });
+    await waitFor(() => expect(pipeline.textContent).toContain('Letzter Build: Fehlgeschlagen'));
+    expect(pipeline.textContent).toContain('Erfolgsquote 75% (4 Builds)');
+    expect(await screen.findByText('Bürgerportal-Relaunch')).toBeTruthy();
+
+    // Stage-Deploy direkt an der Anwendung auslösen
+    const deployStageBtn = screen.getByRole('button', { name: 'Stage Produktion Pi deployen' });
+    fireEvent.click(deployStageBtn);
+    await waitFor(() => {
+      expect(apiMock.deployApplicationStage).toHaveBeenCalledWith('app-1', 'stage-prod');
+    });
+
+    // Patch-Release-Dialog öffnen -> Typ PATCH ist vorausgewählt
+    const openPatchBtn = screen.getByRole('button', { name: 'Patch-Release anlegen' });
+    fireEvent.click(openPatchBtn);
+
+    expect((await screen.findAllByText('Patch-Release (Wartung)')).length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText('Version (optional, leer = Entwurf)'), {
+      target: { value: '2.3.2' },
+    });
+    fireEvent.change(screen.getByLabelText('Titel *'), {
+      target: { value: 'Hotfix Header-Validierung' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Release anlegen' }));
+
+    await waitFor(() => {
+      expect(apiMock.createApplicationRelease).toHaveBeenCalledWith('app-1', {
+        version: '2.3.2',
+        title: 'Hotfix Header-Validierung',
+        release_kind: 'PATCH',
+        target_date: null,
+        project_id: null,
+        release_notes_user: '',
+      });
+    });
+  });
+
+  it('legt über „Reparatur“ einen Bugfix-Task direkt an der Anwendung an (ohne Projekt)', async () => {
+    apiMock.createTask.mockResolvedValue({ id: 't-1', task_key: 'TW-200', title: '[Login-Modul] Login 500' });
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('Login-Modul reparieren'));
+    fireEvent.change(await screen.findByLabelText('Was ist kaputt?'), { target: { value: 'Login 500' } });
+    fireEvent.click(screen.getByText('Task anlegen & öffnen'));
+    await waitFor(() => expect(apiMock.createTask).toHaveBeenCalled());
+    const payload = apiMock.createTask.mock.calls[0][0];
+    expect(payload.application_id).toBe('app-1');
+    expect(payload.project_id).toBeNull();
+    expect(payload.title).toBe('[Login-Modul] Login 500');
+  });
+
+  it('synchronisiert INVENTAR.md per 1-Klick direkt aus Forgejo', async () => {
+    apiMock.syncForgejoInventory.mockResolvedValue({
+      created: 2,
+      updated: 38,
+      dependencies: 1,
+      applications_found: 40,
+      dry_run: false,
+      source_git_url: 'http://192.0.2.221:3030/team/hof-notfall.git',
+      source_file: 'INVENTAR.md',
+    });
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Aus Forgejo synchronisieren' }));
+    await waitFor(() => {
+      expect(apiMock.syncForgejoInventory).toHaveBeenCalledWith({ dry_run: false });
+    });
+  });
+
+  it('öffnet die Abhängigkeitskarte und springt von dort zur Anwendung im Katalog', async () => {
+    apiMock.getAllApplicationDependencies.mockResolvedValue([
+      { id: 'd1', source_id: 'app-2', target_id: 'app-1', kind: 'EMBEDS', status: 'CONFIRMED', embedded_version: '1.2' },
+    ]);
+    render(
+      <MemoryRouter>
+        <ApplicationsPage />
+      </MemoryRouter>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Abhängigkeitskarte' }));
+    expect(await screen.findByText(/2 Anwendungen, 1 Abhängigkeit\./)).toBeInTheDocument();
+    expect(apiMock.getAllApplicationDependencies).toHaveBeenCalledTimes(1);
+
+    // Mittelpunkt wählen, dann in den Katalog springen
+    fireEvent.click(document.getElementById('map-focus')!.closest('.p-dropdown')!);
+    fireEvent.click(await screen.findByRole('option', { name: 'Bürgerportal' }));
+    fireEvent.click(await screen.findByRole('button', { name: '„Bürgerportal“ im Katalog öffnen' }));
+    await waitFor(() => expect(apiMock.getApplications).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Bürgerportal' })));
+    await waitFor(() => expect(apiMock.getApplicationDependencies).toHaveBeenCalledWith('app-2'));
+    await waitFor(() => expect(screen.queryByText(/2 Anwendungen, 1 Abhängigkeit\./)).not.toBeInTheDocument());
+  });
+
+  it('lädt Vorschläge nach Design Guide und Profil im Anwendungsdialog und übernimmt die Empfehlung', async () => {
+    apiMock.suggestImplementationTemplates.mockResolvedValue([
+      {
+        template: {
+          id: 'tpl-1',
+          name: 'Landesdesign mit Angular Material/CDK',
+          description: '',
+          design_guide_id: 'dg-1',
+          design_guide_name: 'Landesdesign Musterland',
+          dummy_profile: 'WEB_MOCK',
+          technology: 'jakarta-angular',
+          git_url: 'http://192.0.2.221:3030/team/demo-verzeichnis-jakarta.git',
+          repo_path: '/home/runner/repos/demo-verzeichnis-jakarta',
+          template_path: 'docs/landesdesign',
+          skill_id: 'jakarta-angular',
+          component_library: 'Angular Material / CDK',
+          pinned_commit: 'ede0f177a3b2d481a0f4f1e063194f07af6e94ec',
+          status: 'APPROVED',
+          created_at: '2026-12-16T12:00:00Z',
+          updated_at: '2026-12-16T12:00:00Z',
+        },
+        score: 6,
+        match_reasons: ['Design Guide passt', 'Klick-Dummy-Profil passt'],
+        is_recommended: true,
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Login-Modul bearbeiten' }));
+
+    await waitFor(() => expect(document.getElementById('app-design-guide')).toBeTruthy());
+    fireEvent.click(document.getElementById('app-design-guide')!.closest('.p-dropdown')!);
+    fireEvent.click(await screen.findByRole('option', { name: 'Landesdesign Musterland', hidden: true }));
+
+    await waitFor(() => {
+      expect(apiMock.suggestImplementationTemplates).toHaveBeenCalledWith(
+        expect.objectContaining({ design_guide_id: 'dg-1' })
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Vorschlag übernehmen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    await waitFor(() => {
+      expect(apiMock.updateApplication).toHaveBeenCalledWith(
+        'app-1',
+        expect.objectContaining({
+          design_guide_id: 'dg-1',
+          implementation_template_id: 'tpl-1',
+        })
+      );
+    });
+  });
+
+  it('zeigt das Klick-Dummy-Profil in der Übersicht und erlaubt Dummy-Modus an Anwendungs-Stages', async () => {
+    apiMock.getApplicationStages.mockResolvedValue([
+      {
+        id: 'stage-test',
+        name: 'Teststage',
+        stage_type: 'staging',
+        role: 'TEST',
+        dummy_mode: 'list',
+        dummy_task_numbers: [306],
+        deployed_image: '',
+        target_url: 'http://192.0.2.183:3088',
+        docker_image: '',
+        portainer_webhook_url: '',
+        is_active: true,
+        is_current: false,
+        order: 1,
+      },
+    ]);
+    apiMock.updateApplicationStage.mockResolvedValue({});
+
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    expect(screen.getByText('Web-Mock')).toBeInTheDocument();
+
+    const expandButtons = document.querySelectorAll('.p-row-toggler');
+    fireEvent.click(expandButtons[0]);
+
+    expect(await screen.findByText('Dummy: TW-306')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stage Teststage bearbeiten' }));
+    const modeDropdown = document.getElementById('stage-dummy-mode')!.closest('.p-dropdown')!;
+    fireEvent.click(modeDropdown);
+    fireEvent.click(await screen.findByRole('option', { name: 'Alle Tasks (auf Test-Stage aktiv)', hidden: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stage speichern' }));
+
+    await waitFor(() => {
+      expect(apiMock.updateApplicationStage).toHaveBeenCalledWith(
+        'app-1',
+        'stage-test',
+        expect.objectContaining({ dummy_mode: 'all', dummy_task_numbers: [] })
+      );
+    });
+  });
+
+  it('erlaubt die Angabe einer Home-Assistant-Testinstanz beim Klick-Dummy-Profil Gerätesimulation', async () => {
+    apiMock.updateApplication.mockResolvedValue({});
+
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Login-Modul bearbeiten' }));
+
+    expect(screen.queryByLabelText('Home-Assistant-Testinstanz (optional)')).not.toBeInTheDocument();
+
+    const profileDropdown = document.getElementById('app-dummy-profile')!.closest('.p-dropdown')!;
+    fireEvent.click(profileDropdown);
+    fireEvent.click(await screen.findByRole('option', { name: 'Gerätesimulation', hidden: true }));
+
+    const haInput = await screen.findByLabelText('Home-Assistant-Testinstanz (optional)');
+    fireEvent.change(haInput, { target: { value: 'http://192.0.2.221:8123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+
+    await waitFor(() => {
+      expect(apiMock.updateApplication).toHaveBeenCalledWith(
+        'app-1',
+        expect.objectContaining({
+          dummy_profile: 'DEVICE_SIM',
+          simulator_ha_url: 'http://192.0.2.221:8123',
+        })
+      );
+    });
+  });
+});

@@ -1,0 +1,13 @@
+KIKokon – Lizenz- und Markenhinweise
+
+Der Quellcode ist unter der European Union Public Licence, Version 1.2
+(EUPL-1.2), lizenziert. Der vollständige Lizenztext steht in LICENSE.
+
+Der Name KIKokon, die Logos, die Wort-Bild-Marke, das Kokon-Symbol und die
+übrigen Markenassets sind von der EUPL ausgenommen. Das betrifft insbesondere
+die Markenassets in docs/brand/ und frontend/public/brand/ sowie die zugehörigen
+App-Icons und Favicons. Für ihre Verwendung gilt TRADEMARKS.md.
+
+Für Drittanbieterbestandteile, einschließlich der Schrift DM Sans, gelten die
+jeweiligen eigenen Lizenzen. Das Verzeichnis THIRD_PARTY_LICENSES.md und die
+mitgelieferten Lizenztexte enthalten die zugehörigen Hinweise.
