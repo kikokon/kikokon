@@ -14,15 +14,16 @@
 # Der laufende Stack wird erst nach PO-Freigabe umgestellt (docs/TW-491_TECHNISCHE_BEZEICHNER.md,
 # Schritt P). TW-491-Übergang (entfernen ab 2027-03-31): Stack-Variablen THREADWEAVER_* werden als
 # Rückfall weiter gelesen. Stack-Name und Volume-Namen bleiben unverändert (Daten!).
-# KIKOKON_IMAGE_REGISTRY ist Pflicht. Der Rückfall ist bewusst nicht als ${...:?} verschachtelt: Docker Compose
-# prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
+# Ohne KIKOKON_IMAGE_REGISTRY kommen die öffentlichen Images aus ghcr.io/kikokon (TW-500, Standard für
+# Fremdinstallationen). Eigene Registry: KIKOKON_IMAGE_REGISTRY setzen. Der Rückfall ist bewusst nicht als
+# ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
 
 version: '3.8'
 
 services:
   # ─── 1. KIKokon Core Backend ───────────────────────────────────────────
   backend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
     container_name: kikokon-backend
     restart: unless-stopped
     # Host-Netzwerk nötig, damit Wake-on-LAN-Broadcasts über die Netzwerkkarte des Hosts ins LAN gehen
@@ -70,7 +71,7 @@ services:
 
   # ─── 2. KIKokon Web UI ─────────────────────────────────────────────────
   frontend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
     container_name: kikokon-frontend
     restart: unless-stopped
     ports:

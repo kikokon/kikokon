@@ -60,6 +60,7 @@ LEGACY_PROFILE_IDS: dict[str, str] = {
     "imac-gemini": "worker-gemini",
     "imac-codex": "worker-codex",
 }
+_REMOVAL_DATES.update({new: WORKER_LEGACY_REMOVAL_DATE for new in LEGACY_PROFILE_IDS.values()})
 
 HEADER_PREFIX = "X-KIKokon-"
 # TW-491-Übergang (entfernen ab 2027-03-31): alter Header wird angenommen, nie mehr gesendet

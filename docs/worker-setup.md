@@ -51,7 +51,7 @@ leer lassen und die Units `imac-autosuspend.*` nicht installieren.
 
 ## TEIL 1 (optional): Beispiel „Worker auf eigener Hardware mit Energiesparen“
 
-> **Beispiel aus dem Heimaufbau des Projekts:** Ein iMac (Late 2009) mit Debian als stromsparender
+> **Beispiel aus dem Heimaufbau des Projekts:** Ein Mac (Late 2009) mit Debian als stromsparender
 > Worker, den das Backend per Wake-on-LAN weckt und der sich nach Leerlauf schlafen legt. Die
 > Schritte sind hardwarespezifisch (Apple-EFI, Display-Abschaltung) und nur als Vorlage gedacht.
 > Für andere Hardware gelten sinngemäß: WoL im BIOS/UEFI und am Netzwerkadapter aktivieren,
@@ -61,7 +61,7 @@ leer lassen und die Units `imac-autosuspend.*` nicht installieren.
 
 Damit dein bestehendes macOS mit allen Daten erhalten bleibt:
 
-1. Starte den iMac normal in **macOS**.
+1. Starte den Mac normal in **macOS**.
 2. Öffne das **Festplattendienstprogramm** (`Programme > Dienstprogramme > Festplattendienstprogramm`).
 3. Wähle links deine interne Festplatte aus (die oberste Ebene).
 4. Klicke auf **"Partitionieren"** und dann auf das **`+`** (Plus-Symbol), um eine neue Partition anzulegen:
@@ -76,7 +76,7 @@ Damit dein bestehendes macOS mit allen Daten erhalten bleibt:
 
 1. Lade das **Debian 12 "Netinst" ISO** (amd64) herunter: [debian.org/distrib/netinst](https://www.debian.org/distrib/netinst).
 2. Erstelle einen bootfähigen USB-Stick (z. B. mit BalenaEtcher oder Rufus im DD-Modus).
-3. Stecke den Stick in den iMac, schalte ihn ein und halte die **`Option (Alt)`-Taste** gedrückt, bis das Bootmenü ("EFI Boot") erscheint.
+3. Stecke den Stick in den Mac, schalte ihn ein und halte die **`Option (Alt)`-Taste** gedrückt, bis das Bootmenü ("EFI Boot") erscheint.
 4. Starte den Debian-Installer und folge den Anweisungen:
    - **Festplatten partitionieren (WICHTIG):**
      - Wähle **"Manuell"** (NIEMALS *"Ganze Festplatte verwenden"*!).
@@ -96,19 +96,19 @@ Damit dein bestehendes macOS mit allen Daten erhalten bleibt:
 
 Nach der Installation installiert Debian den Bootloader GRUB in die EFI-Partition:
 
-1. Schalte den iMac ein und halte die **`Option (Alt)`-Taste** gedrückt.
+1. Schalte den Mac ein und halte die **`Option (Alt)`-Taste** gedrückt.
 2. Fahre mit den Pfeiltasten auf das **Debian-Laufwerk** (oft als *"EFI Boot"* dargestellt).
 3. Halte die **`Control (Strg)`-Taste** gedrückt – der Pfeil unter dem Symbol verwandelt sich in ein **Kreis-Symbol (Dauerhafter Standard-Boot)**.
 4. Drücke **Enter**.
 
 > **Wie du jederzeit wieder in macOS kommst:**
-> Schalte den iMac ein und halte einfach die **`Option (Alt)`-Taste** gedrückt. Wähle **"Macintosh HD"** aus – macOS startet wie gewohnt mit allen alten Programmen und Daten!
+> Schalte den Mac ein und halte einfach die **`Option (Alt)`-Taste** gedrückt. Wähle **"Macintosh HD"** aus – macOS startet wie gewohnt mit allen alten Programmen und Daten!
 
 ---
 
 ### 1.4 Bildschirm & Hintergrundbeleuchtung komplett ausschalten
 
-Damit der iMac ohne Display läuft und nicht 80–100 Watt für den Bildschirm verbraucht:
+Damit der Mac ohne Display läuft und nicht 80–100 Watt für den Bildschirm verbraucht:
 
 1. **GRUB-Konfiguration anpassen:**
    ```bash
@@ -131,7 +131,7 @@ Damit der iMac ohne Display läuft und nicht 80–100 Watt für den Bildschirm v
    Inhalt:
    ```ini
    [Unit]
-   Description=Turn off iMac Display and Backlight
+   Description=Turn off Mac Display and Backlight
    After=multi-user.target
 
    [Service]
@@ -150,7 +150,7 @@ Damit der iMac ohne Display läuft und nicht 80–100 Watt für den Bildschirm v
 
 ---
 
-### 1.5 Wake-on-LAN (WoL) auf dem iMac aktivieren
+### 1.5 Wake-on-LAN (WoL) auf dem Mac aktivieren
 
 1. Installiere `ethtool`:
    ```bash
@@ -185,7 +185,7 @@ Damit der iMac ohne Display läuft und nicht 80–100 Watt für den Bildschirm v
 
 Erstelle ein Skript, das prüft, ob der Server noch gebraucht wird:
 
-> **Aktueller Stand:** Live läuft statt des Beispiels unten `scripts/imac-worker/auto-suspend-watchdog.sh` (als `/usr/local/bin/auto-suspend-watchdog.sh`, jede Minute über `imac-autosuspend.timer`, S3-Suspend nach 15 min). Als Aktivität zählen: SSH-Verbindungen, Load ≥ 1, Build-/KI-Prozesse, Forgejo-Runner-Jobs, laufende KI-CLI-Aufträge und offene Browser-Verbindungen zu Penpot (`:9001`, seit 15.12.2026). Die Penpot-Container selbst halten den iMac nicht wach.
+> **Aktueller Stand:** Live läuft statt des Beispiels unten `scripts/imac-worker/auto-suspend-watchdog.sh` (als `/usr/local/bin/auto-suspend-watchdog.sh`, jede Minute über `imac-autosuspend.timer`, S3-Suspend nach 15 min). Als Aktivität zählen: SSH-Verbindungen, Load ≥ 1, Build-/KI-Prozesse, Forgejo-Runner-Jobs, laufende KI-CLI-Aufträge und offene Browser-Verbindungen zu Penpot (`:9001`, seit 15.12.2026). Die Penpot-Container selbst halten den Mac nicht wach.
 
 1. Datei anlegen:
    ```bash
@@ -246,11 +246,11 @@ Erstelle ein Skript, das prüft, ob der Server noch gebraucht wird:
 sudo apt update
 sudo apt install -y wakeonlan
 ```
-Testen (ersetze die MAC mit der deines iMacs):
+Testen (ersetze die MAC mit der deines Macs):
 ```bash
 wakeonlan 00:26:bb:12:34:56
 ```
-*Der iMac sollte nun anlaufen.*
+*Der Mac sollte nun anlaufen.*
 
 
 ---
@@ -322,11 +322,11 @@ docker compose -f docker-compose.yml up -d
 ## Beispiel: Täglicher Ablauf mit Energiesparen (Heimaufbau)
 
 1. Du erstellst in **KIKokon** ein Ticket mit einem Ziel und wählst z. B. den Skill `test-driven-development`.
-2. KIKokon oder Claude Code auf dem Pi weckt den iMac bei Bedarf per `wakeonlan`.
-3. Der iMac bootet lautlos und mit pechschwarzem Bildschirm.
-4. Claude Code führt den Test/Build isoliert via SSH auf dem iMac aus.
+2. KIKokon oder Claude Code auf dem Pi weckt den Mac bei Bedarf per `wakeonlan`.
+3. Der Mac bootet lautlos und mit pechschwarzem Bildschirm.
+4. Claude Code führt den Test/Build isoliert via SSH auf dem Mac aus.
 5. Das Ergebnis wird im Ticket protokolliert und nach GitHub synchronisiert.
-6. Nach 15 Minuten Inaktivität schaltet sich der iMac automatisch aus (Stromverbrauch im Standby < 1 W).
+6. Nach 15 Minuten Inaktivität schaltet sich der Mac automatisch aus (Stromverbrauch im Standby < 1 W).
 
 ---
 
@@ -493,7 +493,7 @@ Netzkonfiguration.
 > **TW-491 (neue Pfade):** Diese Anleitung nennt die KIKokon-Pfade (`~/.config/kikokon/`,
 > `~/.local/state/kikokon/`, `/usr/local/lib/kikokon/`, `/var/lib/kikokon-worker-install`,
 > `/usr/local/sbin/kikokon-install-worker`). Bestehende Installationen mit den bisherigen
-> `threadweaver`-Pfaden laufen unverändert weiter: Agent und Skripte nehmen den neuen Pfad,
+> Pfaden aus der Zeit vor TW-491 laufen unverändert weiter: Agent und Skripte nehmen den neuen Pfad,
 > sobald es ihn gibt, sonst den alten. Umzug und Rückweg: `docs/TW-491_TECHNISCHE_BEZEICHNER.md`
 > (Schritte W1–W4).
 

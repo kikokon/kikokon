@@ -18,7 +18,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 CI_WORKFLOW_PATH = REPO_ROOT / ".forgejo" / "workflows" / "ci-cd.yml"
 FRONTEND_METRICS_SCRIPT = REPO_ROOT / "frontend" / "scripts" / "ci-test-metrics.mjs"
 SECURITY_AUDIT_SCRIPT = REPO_ROOT / "scripts" / "ci_security_audit.py"
-README_PATH = REPO_ROOT / "README.md"
+# TW-499: Die Betriebshinweise (Portainer, Forgejo) stehen in der deutschen Fassung.
+README_PATH = REPO_ROOT / "README.de.md"
 
 
 class WebhookSecretEnforcementTests(TestCase):

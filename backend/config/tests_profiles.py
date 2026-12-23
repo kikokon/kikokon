@@ -717,7 +717,8 @@ class NeutralBackendDefaultsTests(SimpleTestCase):
                 head.assert_not_called()
 
     def test_readme_documents_pi_config_step_before_update(self):
-        readme = (self.REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        # TW-499: Der Betriebsteil steht in der deutschen Fassung des README.
+        readme = (self.REPO_ROOT / "README.de.md").read_text(encoding="utf-8")
         self.assertIn("Konfiguration auf den Pi legen", readme)
         self.assertIn("deploy/config.example.yaml", readme)
         self.assertIn("KIKOKON_CONFIG_FILE", readme)

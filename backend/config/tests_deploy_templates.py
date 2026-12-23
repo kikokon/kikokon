@@ -37,6 +37,8 @@ FORBIDDEN_FRAGMENTS: tuple[str, ...] = (
     "ghcr.io/",
     "company.internal",
 )
+# Einzige erlaubte Registry-Angabe: die öffentlichen Projekt-Images (TW-500), Standard für Fremdinstallationen.
+OFFICIAL_IMAGE_NAMESPACE = re.compile(r"ghcr\.io/kikokon(?![\w.-])")
 # Erlaubte Adressen: Loopback, "alle Schnittstellen" und Broadcast.
 ALLOWED_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255"}
 IPV4_PATTERN = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?:/\d{1,2})?(?![\d.])")
@@ -75,7 +77,7 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
 
     def test_templates_contain_no_account_or_registry_names(self):
         for path in ALL_TEMPLATES:
-            source = path.read_text(encoding="utf-8").lower()
+            source = OFFICIAL_IMAGE_NAMESPACE.sub("", path.read_text(encoding="utf-8").lower())
             for fragment in FORBIDDEN_FRAGMENTS:
                 with self.subTest(path=path.name, fragment=fragment):
                     self.assertNotIn(fragment, source)
@@ -143,7 +145,10 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
                     continue
                 with self.subTest(path=path.name, service=name):
                     # TW-491-Übergang (entfernen ab 2027-03-31): alte Stack-Variablen als Rückfall
-                    self.assertTrue(image.startswith("${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/"))
+                    # TW-500: ohne eigene Registry die öffentlichen Images aus ghcr.io/kikokon
+                    self.assertTrue(
+                        image.startswith("${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/")
+                    )
                     self.assertIn("${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}", image)
                     self.assertNotIn("ai-taskmanager", image)
 
@@ -170,6 +175,19 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
         required.add("KIKOKON_IMAGE_REGISTRY")
         self.assertTrue(required)
         self.assertLessEqual(required, keys)
+
+    def test_official_namespace_is_the_only_allowed_registry(self):
+        self.assertEqual(OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/kikokon}}/kikokon-backend"), "}}/kikokon-backend")
+        self.assertIn("ghcr.io/", OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/kikokon-fork/kikokon-backend"))
+        self.assertIn("ghcr.io/", OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/example/backend"))
+        self.assertEqual(_env_template_values()["KIKOKON_IMAGE_REGISTRY"], "ghcr.io/kikokon")
+
+    def test_install_guide_names_public_images_as_default(self):
+        guide = INSTALL_GUIDE.read_text(encoding="utf-8")
+        for image in ("ghcr.io/kikokon/kikokon-backend", "ghcr.io/kikokon/kikokon-frontend"):
+            self.assertIn(image, guide)
+        self.assertIn("linux/arm64", guide)
+        self.assertIn(".github/workflows/release-images.yml", guide)
 
     def test_openshift_readme_explains_where_own_values_live(self):
         readme = (OPENSHIFT_DIR / "README.md").read_text(encoding="utf-8")
@@ -215,7 +233,7 @@ class InstallationGuideTests(SimpleTestCase):
         self.assertIn("docs/INSTALLATION.md", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
 
     def test_guide_uses_only_neutral_hosts_and_addresses(self):
-        lowered = self.source.lower()
+        lowered = OFFICIAL_IMAGE_NAMESPACE.sub("", self.source.lower())
         for fragment in FORBIDDEN_FRAGMENTS:
             with self.subTest(fragment=fragment):
                 self.assertNotIn(fragment, lowered)

@@ -39,7 +39,7 @@ REPO_ROOT = PATTERNS_FILE.parents[1]
 def private_only(*relative_paths: str):
     """Überspringt Tests, deren Dateien nur im privaten Repository liegen (TW-439).
 
-    Live-Pipeline und Pi-/iMac-Worker-Skripte stehen in `scripts/public-exclude.txt`
+    Live-Pipeline und Pi- und Worker-Skripte stehen in `scripts/public-exclude.txt`
     und fehlen deshalb im öffentlichen Export.
     """
     missing = [path for path in relative_paths if not (REPO_ROOT / path).exists()]

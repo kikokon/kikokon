@@ -1,0 +1,268 @@
+# Öffentliche Multi-Arch-Images für Fremdinstallationen (TW-500).
+#
+# Ergebnis: ghcr.io/kikokon/kikokon-backend und ghcr.io/kikokon/kikokon-frontend für
+# linux/amd64 und linux/arm64, mit SBOM- und Provenance-Attestierung am Image-Index.
+#
+# Sicherheitsregeln (nicht aufweichen):
+# - Trigger nur Versions-Tags (v*) und manuell (workflow_dispatch). Nie `pull_request` oder
+#   `pull_request_target`: Fremdcode aus Forks baut und veröffentlicht hier nie etwas.
+# - Läuft nur im öffentlichen Repository (Bedingung auf `github.repository`). Im privaten Repo
+#   liegt die Datei nur, damit der Export sie mitnimmt; Forgejo liest `.github/workflows` nicht,
+#   solange `.forgejo/workflows` existiert.
+# - Keine Secrets außer dem automatischen GITHUB_TOKEN. Rechte je Job minimal:
+#   `packages: write` nur im Build-Job, `security-events: write` nur im SARIF-Job.
+# - Nur von GitHub gehostete Runner (`ubuntu-latest`), Actions und Images per Commit-SHA bzw.
+#   SHA256-Digest gepinnt (TW-467, Prüfung: scripts/ci_build_pins.py).
+# - Trivy prüft jede Architektur vor dem Push: Secret-Fund oder CRITICAL mit verfügbarem Fix
+#   bricht ab, es wird dann nichts veröffentlicht. Bericht als Artefakt und SARIF.
+name: Release-Images (GitHub Container Registry)
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAMESPACE: ghcr.io/kikokon
+  # Trivy 0.76.2, Manifest-Index (amd64/arm64); neuer Stand: docker buildx imagetools inspect.
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+jobs:
+  build:
+    name: Bauen, scannen & veröffentlichen (${{ matrix.component }})
+    if: >-
+      github.repository == 'kikokon/kikokon'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: backend
+            context: backend
+            dockerfile: docker/backend.Dockerfile
+            commit_arg: CI_COMMIT_SHA
+          - component: frontend
+            context: .
+            dockerfile: docker/frontend.Dockerfile
+            commit_arg: VITE_APP_COMMIT
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Image-Name und Tags bestimmen
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE_NAMESPACE}/kikokon-${COMPONENT}"
+          tags="${image}:sha-${GITHUB_SHA::12}"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              echo "Tag ${GITHUB_REF_NAME} ist keine Version vX.Y.Z[-suffix]." >&2
+              exit 1
+            fi
+            tags="${tags},${image}:${version}"
+            # Vorabversionen (mit Bindestrich) bekommen kein latest.
+            case "$version" in *-*) ;; *) tags="${tags},${image}:latest" ;; esac
+          fi
+          {
+            echo "IMAGE=${image}"
+            echo "IMAGE_TAGS=${tags}"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up QEMU (ARM64)
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: |
+            image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Dockerignore mit .env-Proben prüfen (TW-442)
+        run: |
+          # Die Dockerfiles prüfen nach COPY, dass keine Probe im Image liegt.
+          set -C
+          printf "TW_DOCKERIGNORE_PROBE=1\n" > backend/.env
+          printf "TW_DOCKERIGNORE_PROBE=1\n" > frontend/.env
+
+      # Erst je Architektur lokal bauen und scannen; der Push unten nutzt denselben Build-Cache.
+      - name: Image linux/amd64 für den Scan bauen
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            ${{ matrix.commit_arg }}=${{ github.sha }}
+          tags: kikokon-scan/${{ matrix.component }}:amd64
+
+      - name: Image linux/arm64 für den Scan bauen
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          load: true
+          push: false
+          provenance: false
+          build-args: |
+            ${{ matrix.commit_arg }}=${{ github.sha }}
+          tags: kikokon-scan/${{ matrix.component }}:arm64
+
+      - name: Trivy-Scan (Schwachstellen HIGH/CRITICAL und Secrets)
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/trivy-${COMPONENT}"
+          cache="$RUNNER_TEMP/trivy-cache"
+          mkdir -p "$reports" "$cache"
+          trivy() {
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$cache:/root/.cache/trivy" \
+              -v "$reports:/reports" \
+              "$TRIVY_IMAGE" "$@"
+          }
+          trivy image --download-db-only --skip-version-check --no-progress
+          status=0
+          for arch in amd64 arm64; do
+            ref="kikokon-scan/${COMPONENT}:${arch}"
+            common=(image --image-src docker --skip-db-update --skip-version-check --no-progress --scanners vuln,secret --severity HIGH,CRITICAL)
+            # Vollständiger Bericht (bricht nie ab): Tabelle, JSON und SARIF je Architektur
+            trivy "${common[@]}" --format table --output "/reports/${COMPONENT}-${arch}.txt" "$ref"
+            trivy "${common[@]}" --format json --output "/reports/${COMPONENT}-${arch}.json" "$ref"
+            trivy "${common[@]}" --format sarif --output "/reports/${COMPONENT}-${arch}.sarif" "$ref"
+            cat "$reports/${COMPONENT}-${arch}.txt"
+            # Abbruch 1: jeder Secret-Fund, unabhängig von der Schwere
+            if ! trivy image --image-src docker --skip-db-update --skip-version-check --no-progress --scanners secret \
+                --exit-code 1 "$ref"; then
+              echo "::error::Trivy: Secret im Image ${COMPONENT} (${arch}) gefunden."
+              status=1
+            fi
+            # Abbruch 2: CRITICAL-Schwachstellen, für die ein Fix verfügbar ist
+            if ! trivy image --image-src docker --skip-db-update --skip-version-check --no-progress --scanners vuln \
+                --severity CRITICAL --ignore-unfixed --exit-code 1 "$ref"; then
+              echo "::error::Trivy: CRITICAL-Schwachstelle mit verfügbarem Fix in ${COMPONENT} (${arch})."
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Trivy-Bericht als Artefakt ablegen
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-${{ matrix.component }}
+          path: ${{ runner.temp }}/trivy-${{ matrix.component }}/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Push Multi-Arch Image mit SBOM
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          # SBOM (SPDX) und Provenance hängen als Attestierung am Image-Index.
+          sbom: true
+          provenance: mode=min
+          build-args: |
+            ${{ matrix.commit_arg }}=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=EUPL-1.2
+          tags: ${{ env.IMAGE_TAGS }}
+
+      - name: Ergebnis zusammenfassen
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### ${IMAGE}"
+            echo ""
+            echo "- Digest: \`${IMAGE}@${DIGEST}\`"
+            echo "- Tags: \`${IMAGE_TAGS}\`"
+            echo "- Plattformen: linux/amd64, linux/arm64 (SBOM als Attestierung)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sarif:
+    name: Trivy-SARIF hochladen
+    needs: [ build ]
+    if: >-
+      always()
+      && github.repository == 'kikokon/kikokon'
+      && needs.build.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Trivy-Berichte holen
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: trivy-*
+          path: trivy
+          merge-multiple: true
+
+      - name: SARIF hochladen (backend, amd64)
+        if: hashFiles('trivy/backend-amd64.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy/backend-amd64.sarif
+          category: trivy-backend-amd64
+
+      - name: SARIF hochladen (backend, arm64)
+        if: hashFiles('trivy/backend-arm64.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy/backend-arm64.sarif
+          category: trivy-backend-arm64
+
+      - name: SARIF hochladen (frontend, amd64)
+        if: hashFiles('trivy/frontend-amd64.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy/frontend-amd64.sarif
+          category: trivy-frontend-amd64
+
+      - name: SARIF hochladen (frontend, arm64)
+        if: hashFiles('trivy/frontend-arm64.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: trivy/frontend-arm64.sarif
+          category: trivy-frontend-arm64

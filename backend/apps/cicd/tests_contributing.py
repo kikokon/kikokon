@@ -214,13 +214,15 @@ class ContributionFilesTests(SimpleTestCase):
                 yaml.safe_load(path.read_text(encoding="utf-8"))
 
     def test_readme_links_and_contents(self):
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        for target in ("CONTRIBUTING.md", "SECURITY.md", ".github/ISSUE_TEMPLATE/",
-                       ".github/pull_request_template.md", ".github/CODEOWNERS",
-                       "docs/CONTRIBUTING-manuell.md", "docs/BEITRAEGE_UEBERNEHMEN.md"):
-            self.assertIn(f"]({target})", readme, target)
-        self.assertIn("## KIKokon unterstützen", readme)
-        self.assertNotRegex(readme.lower(), r"steuerlich|absetzbar")
+        # TW-499: README.md ist englisch, README.de.md die deutsche Fassung; beide verlinken die Beitragsdateien.
+        for name, support in (("README.md", "## Support KIKokon"), ("README.de.md", "## KIKokon unterstützen")):
+            readme = (REPO_ROOT / name).read_text(encoding="utf-8")
+            for target in ("CONTRIBUTING.md", "SECURITY.md", ".github/ISSUE_TEMPLATE/",
+                           ".github/pull_request_template.md", ".github/CODEOWNERS",
+                           "docs/CONTRIBUTING-manuell.md", "docs/BEITRAEGE_UEBERNEHMEN.md"):
+                self.assertIn(f"]({target})", readme, f"{name}: {target}")
+            self.assertIn(support, readme, name)
+            self.assertNotRegex(readme.lower(), r"steuerlich|absetzbar|tax[- ]deductible")
         contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
         for needle in ("Signed-off-by:", "developercertificate.org", "EUPL 1.2", "npm run verify",
                        "manage.py test", "git fetch github pull/<N>/head:pr-<N>", "Merge-Commit",

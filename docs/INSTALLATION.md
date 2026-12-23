@@ -131,10 +131,23 @@ Danach das Backend neu starten. Tokens (`FORGEJO_API_TOKEN` usw.) nur als Umgebu
 Der Stack besteht aus Backend (Django/Gunicorn), Frontend (nginx) und Watchtower. Die Images laufen
 auf `linux/arm64` (Raspberry Pi 4/5 mit 64-Bit-Betriebssystem) und `linux/amd64`.
 
-Es gibt zwei Wege:
+**Standard für Fremdinstallationen sind die fertigen öffentlichen Images** aus der GitHub Container Registry:
 
-- **Weg A – Images direkt auf dem Server bauen** (empfohlen für die Erstinstallation, keine Registry nötig).
-- **Weg B – Portainer mit eigener Container-Registry** (Images kommen aus der CI, Updates per Watchtower).
+- `ghcr.io/kikokon/kikokon-backend`
+- `ghcr.io/kikokon/kikokon-frontend`
+
+Beide gibt es für `linux/amd64` und `linux/arm64`. Sie entstehen bei jedem Versions-Tag im öffentlichen
+Repository (`.github/workflows/release-images.yml`), sind vor der Veröffentlichung mit Trivy auf
+Schwachstellen und Secrets geprüft und tragen eine SBOM als Attestierung
+(`docker buildx imagetools inspect ghcr.io/kikokon/kikokon-backend:latest --format '{{ json .SBOM }}'`).
+Die Compose-Vorlagen verwenden sie, solange `KIKOKON_IMAGE_REGISTRY` leer ist oder auf `ghcr.io/kikokon`
+steht. `KIKOKON_IMAGE_TAG` ist `latest` (letzte Version) oder eine feste Version wie `1.2.3`.
+
+Es gibt drei Wege:
+
+- **Weg 0 – Fertige Images von ghcr.io** (empfohlen, kein Build und keine eigene Registry nötig, Updates per Watchtower).
+- **Weg A – Images direkt auf dem Server bauen** (eigene Änderungen am Quellcode, keine Registry nötig).
+- **Weg B – Portainer mit eigener Container-Registry** (Images kommen aus der eigenen CI, Updates per Watchtower).
 
 ### 3.1 Voraussetzungen
 
@@ -166,8 +179,9 @@ python3 -c "import secrets; print(secrets.token_urlsafe(50))"   # DJANGO_SECRET_
 **Beispiel `kikokon.env` (Weg A):**
 
 ```dotenv
-# Für den lokalen Build ein beliebiger Name ohne abschließenden Schrägstrich
-KIKOKON_IMAGE_REGISTRY=local/kikokon
+# Weg 0: öffentliche Images; für den lokalen Build (Weg A) ein beliebiger Name ohne abschließenden
+# Schrägstrich, z. B. local/kikokon
+KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon
 KIKOKON_IMAGE_TAG=latest
 
 KIKOKON_PROFILE=heimserver
@@ -255,7 +269,27 @@ die Datenbank bereit ist, und legt beim ersten Start alle Tabellen an. Das Passw
 das leere Volume übernommen; eine spätere Änderung in `kikokon.env` allein ändert es nicht.
 Danach weiter mit Abschnitt 3.4 – die Befehle sind für beide Datenbanken gleich.
 
-### 3.4 Weg A: Bauen und starten mit Docker Compose
+### 3.4 Weg 0: Fertige Images von ghcr.io
+
+In `kikokon.env` `KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon` eintragen (Vorgabe der Vorlage) und aus dem
+Wurzelverzeichnis des Klons:
+
+```bash
+export KIKOKON_COMPOSE="docker compose --env-file /opt/kikokon-config/kikokon.env -f docker/docker-compose.yml"
+
+# 1. Images laden statt bauen
+$KIKOKON_COMPOSE pull backend frontend watchtower
+
+# 2.–4. wie in Weg A: Container anlegen, config.yaml kopieren, starten
+$KIKOKON_COMPOSE up --no-start
+docker cp /opt/kikokon-config/config.yaml kikokon-backend:/app/data/config.yaml
+$KIKOKON_COMPOSE up -d
+```
+
+Für Portainer gilt Abschnitt 3.5 ohne den Build-Schritt: `KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon` setzen.
+Watchtower lädt neue Versionen unter dem gewählten Tag selbst nach. Prüfen und Hinweise wie in Weg A.
+
+### 3.4a Weg A: Bauen und starten mit Docker Compose
 
 Aus dem Wurzelverzeichnis des Klons:
 
@@ -491,9 +525,10 @@ fehlende Werte vollständig.
 | `pip install` bricht mit `No matching distribution` oder Hash-Fehlern ab | Falsche Python-Version. Python 3.12 verwenden (`python --version` im aktivierten venv). |
 | `ensurepip is not available` beim Anlegen des venv | Paket `python3.12-venv` (Debian/Ubuntu) installieren. |
 | `npm ci` meldet Peer-Konflikte | `--legacy-peer-deps` mitgeben. |
-| `Konfigurationsdatei KIKOKON_CONFIG_FILE nicht gefunden` | Pfad in `KIKOKON_CONFIG_FILE` prüfen; im Container muss die Datei unter diesem Pfad liegen (Abschnitt 3.4, Schritt 3). |
+| `Konfigurationsdatei KIKOKON_CONFIG_FILE nicht gefunden` | Pfad in `KIKOKON_CONFIG_FILE` prüfen; im Container muss die Datei unter diesem Pfad liegen (Abschnitt 3.4a, Schritt 3). |
 | `required variable WATCHTOWER_API_TOKEN is missing a value` | `--env-file` fehlt oder Wert in `kikokon.env` leer. |
-| `No such image: kikokon-backend:latest` oder `invalid reference format` beim Compose-Start | `KIKOKON_IMAGE_REGISTRY` ist leer oder `--env-file` fehlt. |
+| `No such image: kikokon-backend:latest` oder `invalid reference format` beim Compose-Start | `KIKOKON_IMAGE_REGISTRY` endet auf `/` oder `--env-file` fehlt. |
+| `manifest unknown` beim `pull` von `ghcr.io/kikokon/…` | `KIKOKON_IMAGE_TAG` nennt keine veröffentlichte Version; `latest` oder eine Version ohne führendes `v` (z. B. `1.2.3`) verwenden. |
 | `Bad Request (400)` im Browser | Hostname fehlt in `DJANGO_ALLOWED_HOSTS` (Profil `organisation`; die Compose-Vorlagen erlauben alle Hosts). |
 | Webhooks antworten mit `401` | `WEBHOOK_SECRET` fehlt oder stimmt nicht mit Forgejo überein. |
 | Backend startet nach Update nicht, Log zeigt `Django-Migration fehlgeschlagen` | SQLite: Das Backend hat das letzte Backup bereits zurückgespielt. PostgreSQL: Die fehlgeschlagene Migration ist zurückgerollt; bei Bedarf die letzte `pg_dump`-Sicherung einspielen (Abschnitt 3.7). In beiden Fällen den vorherigen Image-Stand starten und den Fehler melden. |

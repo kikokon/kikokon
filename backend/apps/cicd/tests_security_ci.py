@@ -501,6 +501,7 @@ class PublicExportScanTests(SimpleTestCase):
                 "SECURITY.md",
                 "NOTICE",
                 "README.md",
+                "README.de.md",
                 "TRADEMARKS.md",
                 "scripts/generate_third_party_licenses.py",
                 "scripts/third-party-backend.cdx.json",
@@ -586,7 +587,7 @@ class PublicExportScanTests(SimpleTestCase):
             self.assertFalse((export / "scripts" / patterns.name).exists())
             self.assertFalse((export / "private-dir").exists())
             self.assertFalse((export / "untracked.txt").exists())
-            for path in ("LICENSE", "SECURITY.md", "NOTICE", "README.md", "TRADEMARKS.md"):
+            for path in ("LICENSE", "SECURITY.md", "NOTICE", "README.md", "README.de.md", "TRADEMARKS.md"):
                 self.assertEqual((export / path).read_bytes(), (REPO_ROOT / path).read_bytes())
             readme = (export / "README.md").read_text(encoding="utf-8")
             for path in ("LICENSE", "SECURITY.md", "NOTICE"):

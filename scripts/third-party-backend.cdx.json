@@ -551,7 +551,7 @@
   "metadata": {
     "properties": [
       {
-        "name": "threadweaver:source",
+        "name": "kikokon:source",
         "value": "backend/requirements.lock + backend/requirements-organisation.lock; Lizenzangaben aus Wheel-METADATA und LICENSE, für nicht lokal installierte Pakete aus Upstream-Quellen."
       }
     ]

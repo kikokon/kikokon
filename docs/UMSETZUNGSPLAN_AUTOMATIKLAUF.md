@@ -6,9 +6,9 @@ Stand: 7. Dezember 2026, Quellstand `main` = `d3c539e`.
 
 Der Plan fasst drei Quellen zusammen:
 
-- **A** – „Auffälligkeiten beim Abarbeiten von TH-29“ (Antigravity-Lauf, 28 Punkte, im Plan als `A1`–`A28`).
+- **A** – „Auffälligkeiten beim Abarbeiten von TH-29“ (Lauf mit der Google Antigravity CLI, 28 Punkte, im Plan als `A1`–`A28`).
 - **C** – TH-30-Laufprotokoll und Übergabe (Codex-Lauf, unvollständig; Befunde im Plan als `C1`–`C7`, siehe Tabelle unten).
-- **M** – Konzept TW-151 „Modellauswahl je Zweck für alle CLIs am iMac“.
+- **M** – Konzept TW-151 „Modellauswahl je Zweck für alle CLIs am Worker“.
 
 Befunde aus dem Codex-Lauf, wie sie hier nummeriert sind:
 
@@ -36,7 +36,7 @@ Befunde aus dem Codex-Lauf, wie sie hier nummeriert sind:
 ## Leitlinien
 
 1. **Erst messen, dann automatisieren.** Solange ein Lauf fälschlich `FAILED` oder `SUCCESS` meldet, kann kein Automatiklauf darauf aufbauen. Deshalb kommen die Lauf-Ergebnisse (Phase 1) vor der Pipeline (Phase 5).
-2. **Agent-Code einmal anfassen.** Modellauswahl (M), Leerlauf-Abbruch (A14, A21) und Fortschritt (A11) ändern dieselbe Stelle im iMac-Agenten. Sie werden gemeinsam umgebaut.
+2. **Agent-Code einmal anfassen.** Modellauswahl (M), Leerlauf-Abbruch (A14, A21) und Fortschritt (A11) ändern dieselbe Stelle im Worker-Agenten. Sie werden gemeinsam umgebaut.
 3. **Human-in-the-Loop bleibt.** Kein automatischer Merge und keine automatische Prod-Promotion. Ein vom PO gestarteter Automatiklauf legt bei grünem Ergebnis den PR selbst an und hält vor „PR mergen“. Außerhalb eines Automatiklaufs pusht KIKokon weiterhin nur über „Freigeben“.
 4. **Projektregeln:** Migrationen nur `AddField` mit Default, neue Schwellenwerte in `SystemSettings` und auf der Einstellungsseite, KI-Läufe asynchron, keine nativen Browser-Dialoge.
 5. **Nicht in den TH-30-Lauf hineinarbeiten.** `ai_assistant/router.py` und `tasks/overlap.py` sind dort die heißen Dateien. Jedes Paket hier ist ein eigener kleiner PR auf aktuellem `main`.
@@ -61,15 +61,15 @@ Schnelle Einzelkorrekturen, die sofort und unabhängig gehen (je ein kleiner PR)
 ## Phase 0 – Fundament
 
 ### 0.1 Agent und Watchdog versionieren
-- `imac-worker-agent.py` (liegt nur unter `/usr/local/bin/` auf dem iMac) und das Watchdog-Skript nach `scripts/imac-worker/` übernehmen, mit Installationsskript nach dem Muster von `install-imac-worker-preview-routes.sh`.
+- `imac-worker-agent.py` (liegt nur unter `/usr/local/bin/` auf dem Worker-Host) und das Watchdog-Skript nach `scripts/imac-worker/` übernehmen, mit Installationsskript nach dem Muster von `install-imac-worker-preview-routes.sh`.
 - `/status` meldet echte CLI-Versionen (heute fest „2.1.197“, installiert ist 2.1.332) und eine Fähigkeitsliste (`capabilities: ["jobs", "model", "idle_exit"]`). Das Backend richtet sich danach und bleibt mit einem alten Agenten lauffähig.
-- **Fertig, wenn:** Agent auf dem iMac aus dem Repo installiert ist, `/status` unter 0,8 s antwortet und Schlafen/Aufwecken wie in der INVENTAR-Checkliste geprüft sind.
+- **Fertig, wenn:** Agent auf dem Worker-Host aus dem Repo installiert ist, `/status` unter 0,8 s antwortet und Schlafen/Aufwecken wie in der INVENTAR-Checkliste geprüft sind.
 
 ## Phase 1 – Verlässliche Läufe
 
 ### 1.1 Agent-Jobs statt langer HTTP-Antwort
 - Heute wartet das Backend bis zu 20 Minuten auf eine einzige HTTP-Antwort. Daher kommen „Read timed out“ (A14) und „Antwort nach 550 s nicht eingegangen“ (TH-30).
-- Neu: `POST /execute` startet einen Job und antwortet sofort mit einer Job-ID. `GET /jobs/{id}` liefert Zustand, letzte Ausgabezeilen, geänderte Dateien und am Ende das Ergebnis. Der Job-Zustand liegt auf dem iMac in einer Datei und übersteht einen Agent-Neustart.
+- Neu: `POST /execute` startet einen Job und antwortet sofort mit einer Job-ID. `GET /jobs/{id}` liefert Zustand, letzte Ausgabezeilen, geänderte Dateien und am Ende das Ergebnis. Der Job-Zustand liegt auf dem Worker-Host in einer Datei und übersteht einen Agent-Neustart.
 - Das Backend fragt im Hintergrund-Worker ab. Nach einem Backend-Neustart nimmt es offene Jobs anhand der gespeicherten Job-ID wieder auf, statt sie nach der Frist als fehlgeschlagen zu werten.
 - **Fertig, wenn:** ein Lauf einen Backend-Neustart übersteht und kein Lauf mehr an einem HTTP-Zeitlimit scheitert.
 
@@ -89,7 +89,7 @@ Schnelle Einzelkorrekturen, die sofort und unabhängig gehen (je ein kleiner PR)
 ### 1.4 „Wartet“ und „Läuft“ unterscheiden, Fortschritt zeigen (A10, A11, C2)
 - Neues Feld `phase` am Lauf: `WARTET` (Warteschlange), `LAEUFT`, `WARTET_AUF_ANTWORT`. Der Status `PENDING` bleibt für bestehende Abfragen erhalten.
 - Aus den Job-Daten entstehen Zwischenschritte („3 Dateien geändert“, „Tests laufen“), höchstens einer pro Minute.
-- Schläft der iMac, während ein Lauf `LAEUFT`: Hinweis im Lauf und automatisches Aufwecken.
+- Schläft der Worker, während ein Lauf `LAEUFT`: Hinweis im Lauf und automatisches Aufwecken.
 - **Fertig, wenn:** Board und Run-Log „wartet“, „läuft seit …“ und den letzten Zwischenstand zeigen.
 
 ## Phase 2 – Modellauswahl (TW-151) und fester Worker
@@ -216,7 +216,7 @@ Schnelle Einzelkorrekturen, die sofort und unabhängig gehen (je ein kleiner PR)
 ## Verhältnis zum laufenden TH-30
 
 - TH-30 steht nach TW-119 an einer sauberen Grenze (TW-120 nicht gestartet). Offen dort: TW-120 bis TW-127, die Prod-Promotion von TW-119, außerdem TW-128 und TW-129.
-- Phase 0 bis 2 ändern vor allem den Agenten, `imac_worker_service.py` und das Lauf-Modell. Sie berühren die TH-30-Tasks kaum und machen deren weitere Läufe verlässlicher. Empfehlung: **Phase 0–2 vor TW-120**.
+- Phase 0 bis 2 ändern vor allem den Agenten, `worker_service.py` und das Lauf-Modell. Sie berühren die TH-30-Tasks kaum und machen deren weitere Läufe verlässlicher. Empfehlung: **Phase 0–2 vor TW-120**.
 - Paket 3.1 (Zielbranch) sollte vor TW-125 bis TW-127 fertig sein.
 - TW-128 und TW-129 (KI-Start nach Status) gehen in Paket 6.1 auf: Die Pipeline braucht dieselbe Regel im Backend.
 

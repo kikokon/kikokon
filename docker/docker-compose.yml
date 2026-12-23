@@ -1,12 +1,13 @@
 # TW-491: KIKokon-Namen; THREADWEAVER_IMAGE_* als Rückfall (TW-491-Übergang, entfernen ab 2027-03-31).
 # Das Daten-Volume behält seinen bisherigen Namen (keine Umbenennung ohne Datenübernahme).
-# KIKOKON_IMAGE_REGISTRY ist Pflicht (Vorlage deploy/compose.env.example). Der Rückfall ist bewusst nicht als
+# Ohne KIKOKON_IMAGE_REGISTRY kommen die öffentlichen Images aus ghcr.io/kikokon (TW-500, Standard für
+# Fremdinstallationen; Vorlage deploy/compose.env.example). Der Rückfall ist bewusst nicht als
 # ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
 version: '3.8'
 
 services:
   backend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
     build:
       context: ../backend
       dockerfile: ../docker/backend.Dockerfile
@@ -56,7 +57,7 @@ services:
       - "com.centurylinklabs.watchtower.enable=true"
 
   frontend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
     build:
       context: ..
       dockerfile: docker/frontend.Dockerfile
