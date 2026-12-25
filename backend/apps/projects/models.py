@@ -311,6 +311,13 @@ class ProjectThread(models.Model):
         verbose_name="Ziel-Struktur (Konzept)",
         help_text="Ordner, App-Grenzen, Wiederverwenden oder Kopieren. Geht in den Prompt jedes Tasks, der aus diesem Konzept stammt.",
     )
+    # TW-510: Optionaler Text für den Roadmap-Entwurf (docs/ROADMAP.md). Die Beschreibung geht nie in den Entwurf.
+    public_summary = models.TextField(
+        blank=True,
+        default="",
+        verbose_name="Öffentliche Kurzbeschreibung",
+        help_text="1–2 Sätze zum Nutzen für die öffentliche Roadmap; leer = nur der Titel erscheint.",
+    )
     source_concept = models.ForeignKey(
         'self',
         null=True,
@@ -569,6 +576,14 @@ class ProjectRelease(models.Model):
         verbose_name="Enduser-Änderungsbericht",
         help_text="Leicht lesbarer Änderungsbericht für Fachabteilung und Anwender."
     )
+    # TW-418: wer den Bericht zuletzt wann geändert hat (von Hand oder per KI-Erzeugung)
+    release_notes_updated_by = models.CharField(max_length=150, blank=True, default="", verbose_name="Bericht geändert von")
+    release_notes_updated_at = models.DateTimeField(null=True, blank=True, verbose_name="Bericht geändert am")
+    # TW-418: Prozessdiagramm (Mermaid), wie es beim Prod-Promote galt, oder nachträglich per KI erzeugt
+    history_diagram = models.TextField(blank=True, default="", verbose_name="Prozessdiagramm zum Release")
+    history_captured_at = models.DateTimeField(null=True, blank=True, verbose_name="Artefakte beim Promote gesichert")
+    # TW-418: nachträgliche KI-Erzeugung von Bericht und Diagramm (Verweis auf den KI-Lauf, später Ergebnis oder Fehler)
+    history_generation = models.JSONField(default=dict, blank=True, verbose_name="KI-Erzeugung Release-Artefakte")
     git_tag = models.CharField(max_length=100, blank=True, default="", verbose_name="Git-Tag")
     forgejo_milestone_id = models.PositiveIntegerField(null=True, blank=True, verbose_name="Forgejo Milestone-ID")
     deployed_test_at = models.DateTimeField(null=True, blank=True)
@@ -647,5 +662,6 @@ from .models_applications import (  # noqa: E402,F401
     ProjectApplication,
 )
 from .models_planning import ReleasePlanningSession  # noqa: E402,F401
+from .models_sbom import SbomSnapshot  # noqa: E402,F401
 from .models_apex import ApexJob, ApexPreview  # noqa: E402,F401
 from .models_container import ContainerJob, ContainerStageConfig, MigrationLock  # noqa: E402,F401

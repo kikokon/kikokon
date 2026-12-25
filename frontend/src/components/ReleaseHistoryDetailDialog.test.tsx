@@ -40,7 +40,7 @@ const RELEASE: ProjectRelease = {
   tasks_merged: 1,
   tasks_done: 1,
   tasks: [
-    { id: 't1', title: 'Login fixen', status: 'DONE', category: 'BUGFIX', forgejo_pr_number: 7, forgejo_pr_url: 'http://forgejo/pr/7', forgejo_pr_merged: true },
+    { id: 't1', task_key: 'TW-7', title: 'Login fixen', status: 'DONE', category: 'BUGFIX', forgejo_pr_number: 7, forgejo_pr_url: 'http://forgejo/pr/7', forgejo_pr_merged: true },
     { id: 't2', title: 'Doku nachziehen', status: 'REVIEW', category: 'BUGFIX', forgejo_pr_number: 8, forgejo_pr_merged: false },
   ],
   created_at: '2026-11-30T08:00:00Z',
@@ -66,6 +66,8 @@ describe('ReleaseHistoryDetailDialog (TW-193)', () => {
 
     const tasks = screen.getAllByTestId('history-task');
     expect(within(tasks[0]).getByText('gemergt')).toBeInTheDocument();
+    expect(within(tasks[0]).getByTestId('history-task-key')).toHaveTextContent('TW-7');
+    expect(within(tasks[1]).queryByTestId('history-task-key')).toBeNull();
     expect(within(tasks[0]).getByRole('link', { name: 'PR #7' })).toHaveAttribute('href', 'http://forgejo/pr/7');
     expect(within(tasks[1]).getByText('nicht gemergt')).toBeInTheDocument();
 
@@ -81,13 +83,14 @@ describe('ReleaseHistoryDetailDialog (TW-193)', () => {
     expect(screen.getByTestId('history-backmerge')).toHaveTextContent('gemergt');
   });
 
-  it('bietet keine Aktionen an (nur lesend)', () => {
+  it('bietet ohne Projekt/Anwendung nur Kopieren an (nur lesend, TW-418)', () => {
     renderDialog();
     const dialog = screen.getByRole('dialog');
     const actionButtons = within(dialog)
       .queryAllByRole('button')
       .filter((b) => !/close|schließen/i.test(b.getAttribute('aria-label') || ''));
-    expect(actionButtons).toHaveLength(0);
+    expect(actionButtons.map((b) => b.textContent)).toEqual(['Bericht kopieren']);
+    expect(within(dialog).queryByRole('button', { name: 'Per KI erzeugen' })).not.toBeInTheDocument();
   });
 
   it('lässt den Rückweg-Abschnitt weg, wenn es keinen gab', () => {

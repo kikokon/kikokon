@@ -144,12 +144,10 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
                 if not image or "/kikokon-" not in image:
                     continue
                 with self.subTest(path=path.name, service=name):
-                    # TW-491-Übergang (entfernen ab 2027-03-31): alte Stack-Variablen als Rückfall
                     # TW-500: ohne eigene Registry die öffentlichen Images aus ghcr.io/kikokon
-                    self.assertTrue(
-                        image.startswith("${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/")
-                    )
-                    self.assertIn("${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}", image)
+                    # TW-505: keine Rückfälle auf frühere Stack-Variablen mehr
+                    self.assertTrue(image.startswith("${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/"))
+                    self.assertIn("${KIKOKON_IMAGE_TAG:-latest}", image)
                     self.assertNotIn("ai-taskmanager", image)
 
     def test_compose_templates_have_no_nested_required_fallback(self):
@@ -169,8 +167,6 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
         required = set()
         for path in COMPOSE_TEMPLATES:
             required.update(re.findall(r"\$\{([A-Z0-9_]+):\?", path.read_text(encoding="utf-8")))
-        # TW-491: Pflichtwert ist der neue Name; der alte steht nur noch als Rückfall in der Vorlage.
-        required = {name.replace("THREADWEAVER_", "KIKOKON_", 1) for name in required}
         # Registry ist Pflicht, auch wenn sie wegen des Rückfalls nicht als ${...:?} markiert ist (TW-438).
         required.add("KIKOKON_IMAGE_REGISTRY")
         self.assertTrue(required)

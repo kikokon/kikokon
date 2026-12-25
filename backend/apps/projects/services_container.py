@@ -1004,6 +1004,10 @@ def _record_release(job: ContainerJob) -> None:
                 from .services_release_deploy import mark_release_tasks_done
 
                 done_count = mark_release_tasks_done(rel, now, is_prod=False)
+    if stage.role == "PROD":
+        from .release_artifacts import capture_on_promote
+
+        capture_on_promote(rel.pk)  # TW-418
     task_note = closed_note
     if not task_note and done_count:
         from .services_release_deploy import format_tasks_done_note
@@ -1074,7 +1078,8 @@ def _feedback_text(job: ContainerJob) -> str:
 def report_failure_to_tasks(job: ContainerJob) -> int:
     """Fehlerdiagnose als Kommentar an die Tasks, deren gemergter PR genau diesen Commit geliefert hat.
 
-    Die Kommentare stehen in den nächsten KI-Läufen dieser Tasks im Prompt (task_comments). Je Auftrag und Task
+    Die Kommentare stehen in den nächsten KI-Läufen dieser Tasks im Prompt, wenn der PO beim Start Kommentare
+    mitgibt (task_comments, TW-513). Je Auftrag und Task
     höchstens ein Kommentar. Secrets sind bereits beim Protokollieren geschwärzt.
     """
     from apps.collaboration.models import Comment

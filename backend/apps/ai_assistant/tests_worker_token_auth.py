@@ -180,7 +180,8 @@ class BackendWorkerTokenHeaderTests(SimpleTestCase):
         with mock.patch.dict(os.environ, {"WORKER_TOKEN": ""}, clear=False):
             worker = WorkerService()
             self.assertNotIn("Authorization", worker.auth_headers())
-            self.assertEqual(worker.auth_headers()["X-ThreadWeaver-Worker-Protocol"], "1")
+            # TW-505: nur noch der KIKokon-Header, kein alter Header mehr parallel.
+            self.assertEqual(worker.auth_headers(), {"X-KIKokon-Worker-Protocol": "1"})
 
     @override_settings(
         WORKER_TOKEN=TOKEN,

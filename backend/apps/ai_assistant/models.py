@@ -100,12 +100,22 @@ class AgentExecutionRun(models.Model):
     cli_outcome = models.CharField(max_length=24, blank=True, default="", verbose_name="Ausgang der CLI")
     cli_exit_code = models.IntegerField(null=True, blank=True, verbose_name="Exit-Code der CLI")
     worktree_has_changes = models.BooleanField(null=True, blank=True, verbose_name="Änderungen im Worktree")
+    # TW-513: Kommentare des Tasks gingen als Prompt-Kontext mit (None: Lauf von vor TW-513, unbekannt)
+    include_comments = models.BooleanField(null=True, blank=True, default=False, verbose_name="Kommentare mitgegeben")
     changed_files_count = models.IntegerField(null=True, blank=True, verbose_name="Geänderte Dateien")
     test_evidence = models.CharField(max_length=300, blank=True, default="", verbose_name="Testnachweis")
     # Job auf dem Worker; damit nimmt das Backend einen Lauf nach einem Neustart wieder auf
     worker_job_id = models.CharField(max_length=64, blank=True, default="", db_index=True, verbose_name="Worker-Job")
     resume_context = models.JSONField(default=dict, blank=True, verbose_name="Angaben zur Wiederaufnahme")
     poll_heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name="Letzte Abfrage des Workers")
+    # TW-507: Zwischenfälle (Abschnitt „Zwischenfälle“ im Ergebnis und Treffer des Schutzgeländers), gekürzt/maskiert
+    incidents = models.JSONField(default=list, blank=True, verbose_name="Zwischenfälle")
+    incidents_acknowledged_at = models.DateTimeField(null=True, blank=True, verbose_name="Zwischenfälle bestätigt am")
+    incidents_acknowledged_by = models.CharField(max_length=150, blank=True, default="", verbose_name="Zwischenfälle bestätigt von")
+    incident_followup_task = models.ForeignKey(
+        'tasks.Task', related_name='+', null=True, blank=True, on_delete=models.SET_NULL,
+        verbose_name="Folgetask zum Zwischenfall",
+    )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

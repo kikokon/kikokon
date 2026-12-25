@@ -15,7 +15,7 @@ Ausnahme mit Begründung ergänzt.
 
 ## Umgestellt
 
-- `docs/roadmap-threadweaver-2.0.md` → `docs/roadmap-kikokon-2.0.md` (nirgends verlinkt).
+- `docs/roadmap-threadweaver-2.0.md` → `docs/roadmap-kikokon-2.0.md` (nirgends verlinkt; seit TW-510 ersetzt durch `docs/ROADMAP.md` und `docs/ROADMAP.de.md`).
 - Reviewte Backend-SBOM: Eigenschaft `threadweaver:source` → `kikokon:source`
   (`scripts/third-party-backend.cdx.json`; wird von keinem Werkzeug ausgewertet).
 - Kommentar in `backend/config/private_markers.py`, Hardware-Beispiel in `README.md` und

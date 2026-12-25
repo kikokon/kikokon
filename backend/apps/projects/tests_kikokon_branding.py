@@ -24,7 +24,7 @@ class KikokonBrandingMigrationTests(TestCase):
         comment = Comment.objects.create(task=task, author_name="ThreadWeaver Guard", content="Historischer Hinweis")
 
         migration = import_module("apps.projects.migrations.0061_kikokon_display_names")
-        own.description = migration.OLD_SEED_DESCRIPTION
+        own.description = migration.OLD_SEED_PREFIX + "Ticketsystem" + migration.OLD_SEED_SUFFIX
         own.architectural_rules = migration.OLD_SEED_RULES
         own.save(update_fields=["description", "architectural_rules"])
         app.description = "Bearbeitete Beschreibung mit ThreadWeaver"

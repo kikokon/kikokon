@@ -37,7 +37,7 @@ from config.legacy_names import canonical_profile_id, request_header
 
 router = Router(tags=["Konzept-Threads (Brainstorming)"])
 
-AI_TOKEN_HEADER_NAME = "AI-Token"  # X-KIKokon-AI-Token (TW-491: X-ThreadWeaver-AI-Token als Rückfall)
+AI_TOKEN_HEADER_NAME = "AI-Token"  # Header X-KIKokon-AI-Token
 
 # Eine KI-Runde läuft im Hintergrund, damit weder Gunicorn-Timeout (120 s) noch ein geschlossener
 # Browser sie abbrechen. Gilt eine Runde nach dieser Zeit noch als laufend, war der Prozess weg

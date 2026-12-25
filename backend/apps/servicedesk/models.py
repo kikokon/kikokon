@@ -47,7 +47,7 @@ class ServiceDeskTicketQuerySet(models.QuerySet):
 class ServiceDeskTicket(models.Model):
     """
     F-16 & F-18: Allgemeine Ticketsystem-Integration & Deep-Linking (TW-426).
-    Empfängt Vorfälle / Incidents aus externen Ticketsystemen (z. B. BMC Helix oder
+    Empfängt Vorfälle / Incidents aus beliebigen externen Ticketsystemen (Standard:
     generisches JSON) über Adapter per Webhook/REST, leitet automatisch Bug-Tasks,
     FAQs oder Change Requests ab und speichert Navigationspfad + Formularstate.
     """

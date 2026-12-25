@@ -12,12 +12,14 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Verwendung: export-public.sh [--ref REF] [--archive DATEI | --no-archive] [--run-tests] LEERES_ZIELVERZEICHNIS
+Verwendung: export-public.sh [--ref REF] [--archive DATEI | --no-archive] [--run-tests] [--roadmap-veraltet-ok] LEERES_ZIELVERZEICHNIS
 
   --ref REF        Zu exportierender Commit (Standard: main)
   --archive DATEI  Archiv (.tar.gz) für den ersten Commit (Standard: ZIEL.tar.gz)
   --no-archive     Kein Archiv anlegen (z. B. in der CI)
   --run-tests      Zusätzlich Backend-Tests und `npm run verify` im Exportbaum ausführen
+  --roadmap-veraltet-ok
+                   Veraltete docs/ROADMAP.md nur melden statt abbrechen (bewusste Ausnahme)
 EOF
   exit 2
 }
@@ -26,6 +28,7 @@ ref="main"
 archive=""
 make_archive=1
 run_tests=0
+roadmap_stale_ok=0
 target=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -33,6 +36,7 @@ while [ "$#" -gt 0 ]; do
     --archive) [ "$#" -ge 2 ] || usage; archive="$2"; shift 2 ;;
     --no-archive) make_archive=0; shift ;;
     --run-tests) run_tests=1; shift ;;
+    --roadmap-veraltet-ok) roadmap_stale_ok=1; shift ;;
     -h|--help) usage ;;
     --) shift; [ "$#" -eq 1 ] || usage; target="$1"; shift ;;
     -*) usage ;;
@@ -81,9 +85,73 @@ trap 'rm -rf "$work"' EXIT
 git -C "$repo" show "$commit:scripts/public-exclude.txt" > "$work/exclude.txt"
 git -C "$repo" show "$commit:scripts/public-private-patterns.txt" > "$work/patterns.txt"
 
+# Aktualität der Themen-Roadmap (TW-510). Geprüft wird nur der Git-Stand, ohne Daten aus einer
+# laufenden Instanz: Das Stand-Datum in docs/ROADMAP.md und docs/ROADMAP.de.md darf nicht älter sein als
+# das letzte Release-Tag (vX.Y.Z) im exportierten Stand und nicht älter als 60 Tage vor dessen Commit-Datum.
+for name in ROADMAP.md ROADMAP.de.md; do
+  git -C "$repo" show "$commit:docs/$name" > "$work/$name" 2>/dev/null || rm -f -- "$work/$name"
+done
+export_date="$(git -C "$repo" show -s --format=%cs "$commit")"
+last_release="$(git -C "$repo" for-each-ref --merged "$commit" --sort=-creatordate --count=1 \
+  --format='%(creatordate:short) %(refname:short)' 'refs/tags/v[0-9]*')"
+if ! roadmap_report="$(python3 - "$work" "$export_date" "$last_release" <<'PY'
+import re
+import sys
+from datetime import date
+from pathlib import Path
+
+work, export_date, last_release = Path(sys.argv[1]), date.fromisoformat(sys.argv[2]), sys.argv[3].split()
+MAX_DAYS = 60
+markers = {"ROADMAP.md": "Last updated", "ROADMAP.de.md": "Stand"}
+dates = {}
+for name, label in markers.items():
+    path = work / name
+    if not path.is_file():
+        print(f"docs/{name} fehlt im exportierten Stand.")
+        sys.exit(1)
+    m = re.search(r"^\**" + label + r":?\**:?\s*(\d{4}-\d{2}-\d{2})", path.read_text(encoding="utf-8"), re.M)
+    if not m:
+        print(f"docs/{name} hat kein Stand-Datum (erwartet: „**{label}:** JJJJ-MM-TT“).")
+        sys.exit(1)
+    try:
+        dates[name] = date.fromisoformat(m.group(1))
+    except ValueError:
+        print(f"docs/{name}: ungültiges Stand-Datum {m.group(1)}.")
+        sys.exit(1)
+stand = dates["ROADMAP.md"]
+if dates["ROADMAP.de.md"] != stand:
+    print(f"Stand-Datum von docs/ROADMAP.de.md ({dates['ROADMAP.de.md']}) weicht von docs/ROADMAP.md ({stand}) ab.")
+    sys.exit(1)
+if len(last_release) == 2 and date.fromisoformat(last_release[0]) > stand:
+    print(f"Roadmap veraltet: Stand {stand} ist älter als das letzte Release {last_release[1]} ({last_release[0]}).")
+    sys.exit(1)
+if (export_date - stand).days > MAX_DAYS:
+    print(f"Roadmap veraltet: Stand {stand} ist älter als {MAX_DAYS} Tage (Export-Stand vom {export_date}).")
+    sys.exit(1)
+release = f"letztes Release {last_release[1]} vom {last_release[0]}" if len(last_release) == 2 else "kein Release-Tag"
+print(f"Roadmap-Stand {stand} geprüft ({release}).")
+PY
+)"; then
+  if [ "$roadmap_stale_ok" -eq 1 ]; then
+    echo "Warnung: $roadmap_report Export läuft wegen --roadmap-veraltet-ok weiter." >&2
+  else
+    echo "Export abgebrochen: $roadmap_report" >&2
+    echo "Roadmap prüfen und Stand-Datum in beiden Sprachfassungen aktualisieren (Entwurf: python manage.py roadmap_entwurf)" >&2
+    echo "oder den Export bewusst mit --roadmap-veraltet-ok ausführen." >&2
+    exit 1
+  fi
+else
+  echo "$roadmap_report"
+fi
+
 # Literal behandelt auch Pfade mit Sonderzeichen, Verzeichnisse schliessen
 # ihren gesamten Unterbaum aus.
 paths=(.)
+# Fest ausgeschlossen, unabhängig von der Ausschlussliste (TW-512): Die Screenshots der UI-Prüfung
+# kann der Text-Scan nicht prüfen, deshalb verlässt docs/ui-audit/ das private Repository nie.
+for always in docs/ui-audit; do
+  paths+=(":(exclude,literal)$always")
+done
 while IFS= read -r entry || [ -n "$entry" ]; do
   entry="${entry#"${entry%%[![:space:]]*}"}"
   entry="${entry%"${entry##*[![:space:]]}"}"

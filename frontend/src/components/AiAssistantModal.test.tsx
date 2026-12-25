@@ -272,3 +272,44 @@ describe('Merge-Prüfung im KI-Dialog', () => {
     expect(document.body.textContent).not.toContain('192.168.');
   });
 });
+
+describe('Kommentare als Prompt-Kontext (TW-513)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('ist bei jedem Öffnen abgewählt, auch nach einem Lauf mit Haken, und geht als include_comments mit', async () => {
+    vi.spyOn(api, 'searchPromptLogs').mockResolvedValue({
+      items: [], total: 0, limit: 20, offset: 0, available_models: [], available_purposes: [],
+    });
+    vi.spyOn(api, 'getSuperpowersSkills').mockResolvedValue([]);
+    vi.spyOn(api, 'getTaskWorktree').mockRejectedValue(new Error('Kein Worktree'));
+    vi.spyOn(api, 'getTaskWorktreePreview').mockRejectedValue(new Error('Keine Vorschau'));
+    vi.spyOn(api, 'getExecutionRuns').mockResolvedValue([]);
+    vi.spyOn(api, 'getTaskFreshness').mockRejectedValue(new Error('Kein Abgleich'));
+    vi.spyOn(api, 'getTaskMergeCheck').mockRejectedValue(new Error('Kein Merge-Check'));
+    vi.spyOn(api, 'getTaskPullRequest').mockRejectedValue(new Error('Kein PR'));
+    const execute = vi.spyOn(api, 'executeWorkerCli').mockResolvedValue({
+      success: false, cli: 'agy', model: '', output: '', duration_ms: 0, error: 'Stopp im Test',
+    });
+    const dialog = (visible: boolean) => (
+      <MemoryRouter>
+        <AiAssistantModal visible={visible} taskId="t1" taskTitle="Story" onHide={vi.fn()} onSnippetAppended={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const { rerender } = render(dialog(true));
+    const box = await screen.findByLabelText('Kommentare als Prompt-Kontext mitgeben');
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    expect(screen.getByLabelText('Kommentare als Prompt-Kontext mitgeben')).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'KI-Umsetzung starten' }));
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+    expect(execute.mock.calls[0][0]).toMatchObject({ include_comments: true });
+
+    rerender(dialog(false));
+    rerender(dialog(true));
+    expect(await screen.findByLabelText('Kommentare als Prompt-Kontext mitgeben')).not.toBeChecked();
+    fireEvent.click(await screen.findByRole('button', { name: 'KI-Umsetzung starten' }));
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+    expect(execute.mock.calls[1][0]).toMatchObject({ include_comments: false });
+  });
+});

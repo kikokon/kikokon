@@ -12,11 +12,26 @@ def data_block(text: str) -> str:
     return f"{DATA_HEADER}:\n<fremddaten>\n{escape(text, quote=False)}\n</fremddaten>"
 
 
+def external_task_tags() -> set[str]:
+    """Tags, mit denen Ticketsystem-Adapter und Vorschau-Feedback Tasks anlegen (TW-508).
+
+    Kennungen und Aliase aller registrierten Adapter zählen mit, damit auch Altbestand
+    optionaler Adapter ohne verknüpftes Ticket als externer Inhalt geschützt bleibt.
+    """
+    from apps.servicedesk.adapters import list_ticket_adapters
+
+    tags = {"service-desk", "vorschau-feedback"}
+    for adapter in list_ticket_adapters():
+        tags.add(adapter.adapter_id.lower())
+        tags.update(alias.lower() for alias in adapter.aliases)
+    return tags
+
+
 def is_external_task(task) -> bool:
     if task is None:
         return False
     return (
-        bool(set(task.tags or []) & {"service-desk", "bmc-helix", "generic", "vorschau-feedback"})
+        bool({str(tag).lower() for tag in (task.tags or [])} & external_task_tags())
         or task.origin_tickets.exists()
         or task.preview_feedback.filter(status="task_created").exists()
     )

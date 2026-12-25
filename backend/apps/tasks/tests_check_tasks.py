@@ -10,7 +10,7 @@ from apps.ai_assistant import router as ai_router
 from apps.ai_assistant.blocker_context import build_blocker_section
 from apps.ai_assistant.check_tasks import INSTRUCTION_MARKER, RESULT_AUTHOR, add_check_instruction
 from apps.ai_assistant.models import AgentExecutionRun
-from apps.ai_assistant.task_comments import PRECHECK_MARKER, add_task_comments
+from apps.ai_assistant.task_comments import SECTION_MARKER, add_task_comments
 from apps.collaboration.models import Comment
 from apps.projects.models import Project, ProjectRelease
 from apps.projects.tests_concepts import PLAN
@@ -168,8 +168,10 @@ class CheckTaskRunTests(TestCase):
         self.assertTrue(comment.is_ai_agent)
         self.assertIn("Befund: Tabelle fehlt.", comment.content)
         self.assertIn("claude-sonnet-5-5", comment.content)
-        # beim nächsten Lauf desselben Tasks ist der Bericht Kontext, kein Auftrag
-        self.assertIn(PRECHECK_MARKER, add_task_comments("Auftrag", self.check))
+        # mit Kommentaren als Prompt-Kontext (TW-513) ist der Bericht im nächsten Lauf Kontext, kein Auftrag
+        prompt = add_task_comments("Auftrag", self.check)
+        self.assertIn(SECTION_MARKER, prompt)
+        self.assertIn("<fremddaten>\n- " + RESULT_AUTHOR, prompt)
 
     def test_failed_run_leaves_no_comment(self):
         run = self._finish(self.check, {"success": False, "output": "", "error": "Timeout", "cli_outcome": "FEHLER"})

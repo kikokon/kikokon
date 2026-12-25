@@ -862,8 +862,11 @@ class PromptLogFullPromptTests(TestCase):
              patch("apps.ai_assistant.worker_service.requests.post", return_value=resp):
             svc.execute_cli(cli="claude", prompt=self.LONG, purpose="CUSTOM")
 
+        from apps.ai_assistant.worker_service import with_worker_shell_rule
+
         log = PromptLog.objects.latest("created_at")
-        self.assertEqual(len(log.user_prompt), len(self.LONG))
+        # Gespeichert wird der tatsächlich gesendete Prompt (inkl. Shell-Regel aus TW-506), ungekürzt.
+        self.assertEqual(log.user_prompt, with_worker_shell_rule(self.LONG))
         self.assertEqual(len(log.response_text), len(self.LONG))
 
     def test_claude_audit_stores_full_user_prompt(self):

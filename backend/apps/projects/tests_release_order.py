@@ -45,6 +45,9 @@ class ReleaseOrderApiMixin:
         rel = self.load()
         self.assertEqual([t["id"] for t in rel["tasks"]], [str(self.a.id), str(self.b.id), str(self.c.id)])
         self.assertEqual([t["release_position"] for t in rel["tasks"]], [1, 2, 3])
+        # TW-258: TW-Schlüssel für Historie und Gesamt-Changelog
+        self.assertEqual([t["task_key"] for t in rel["tasks"]], [self.a.task_key, self.b.task_key, self.c.task_key])
+        self.assertTrue(all(t["task_key"] for t in rel["tasks"]))
         self.assertTrue(rel["order_version"])
         self.assertEqual(rel["order_warnings"], [])
 

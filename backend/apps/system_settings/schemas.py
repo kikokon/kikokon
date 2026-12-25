@@ -65,10 +65,12 @@ class SystemSettingsOut(Schema):
     overlap_rework_skip_enabled: bool = True
     overlap_partner_sync_enabled: bool = True
     pi_diagnose_max_chars: int = 6000
+    sbom_max_upload_kb: int = 10240
     automation_run_timeout_minutes: int = 20
     automation_timeout_completion_enabled: bool = True
     automation_ci_wait_minutes: int = 30
     automation_require_test_evidence: bool = True
+    automation_default_skill: str = "test-driven-development"
     release_auto_merge_enabled: bool = True
     merge_require_verify_evidence: bool = True
     verify_run_timeout_minutes: int = 20
@@ -81,6 +83,12 @@ class SystemSettingsOut(Schema):
     public_roadmap_blocklist: str = ''
     public_roadmap_intro: str = ''
     public_text_timeout_minutes: int = 10
+    notify_enabled: bool = False
+    notify_base_url: str = ''
+    notify_instance_name: str = ''
+    notify_webhook_allowed_hosts: str = ''
+    notify_webpush_contact: str = ''
+    notify_webpush_allowed_hosts: str = ''
     skill_instruction_max_chars: int = 6000
     grooming_max_tasks: int = 80
     grooming_description_chars: int = 400
@@ -97,6 +105,9 @@ class SystemSettingsOut(Schema):
     preview_static_ttl_hours: int = 48
     preview_backend_max_slots: int = 1
     preview_backend_ttl_hours: int = 4
+    worker_command_guard_enabled: bool = True
+    worker_command_guard_allowed_containers: str = ""
+    worker_command_guard_write_paths: str = ""
     worker_host: str
     forgejo_base_url: str
     litellm_base_url: str
@@ -153,10 +164,12 @@ class SystemSettingsIn(Schema):
     overlap_rework_skip_enabled: Optional[bool] = None
     overlap_partner_sync_enabled: Optional[bool] = None
     pi_diagnose_max_chars: Optional[int] = Field(None, ge=0, le=40000)
+    sbom_max_upload_kb: Optional[int] = Field(None, ge=64, le=102400)
     automation_run_timeout_minutes: Optional[int] = Field(None, ge=5, le=120)
     automation_timeout_completion_enabled: Optional[bool] = None
     automation_ci_wait_minutes: Optional[int] = Field(None, ge=1, le=240)
     automation_require_test_evidence: Optional[bool] = None
+    automation_default_skill: Optional[str] = Field(None, max_length=50)
     release_auto_merge_enabled: Optional[bool] = None
     merge_require_verify_evidence: Optional[bool] = None
     verify_run_timeout_minutes: Optional[int] = Field(None, ge=2, le=120)
@@ -169,6 +182,12 @@ class SystemSettingsIn(Schema):
     public_roadmap_blocklist: Optional[str] = Field(None, max_length=20000)
     public_roadmap_intro: Optional[str] = Field(None, max_length=2000)
     public_text_timeout_minutes: Optional[int] = Field(None, ge=2, le=60)
+    notify_enabled: Optional[bool] = None
+    notify_base_url: Optional[str] = Field(None, max_length=300, pattern=r'^(https?://[^\s]+)?$')
+    notify_instance_name: Optional[str] = Field(None, max_length=80)
+    notify_webhook_allowed_hosts: Optional[str] = Field(None, max_length=4000)
+    notify_webpush_contact: Optional[str] = Field(None, max_length=200, pattern=r'^(mailto:[^\s@]+@[^\s@]+\.[^\s@]+|https://[^\s/]+(/\S*)?)?$')
+    notify_webpush_allowed_hosts: Optional[str] = Field(None, max_length=4000)
     skill_instruction_max_chars: Optional[int] = Field(None, ge=200, le=40000)
     grooming_max_tasks: Optional[int] = Field(None, ge=5, le=300)
     grooming_description_chars: Optional[int] = Field(None, ge=0, le=4000)
@@ -189,6 +208,9 @@ class SystemSettingsIn(Schema):
     preview_static_ttl_hours: Optional[int] = Field(None, ge=1, le=720)
     preview_backend_max_slots: Optional[int] = Field(None, ge=0, le=5)
     preview_backend_ttl_hours: Optional[int] = Field(None, ge=1, le=168)
+    worker_command_guard_enabled: Optional[bool] = None
+    worker_command_guard_allowed_containers: Optional[str] = Field(None, max_length=4000)
+    worker_command_guard_write_paths: Optional[str] = Field(None, max_length=4000)
     # TW-493-Übergang (entfernen ab 2027-06-30): alter Feldname imac_worker_host wird angenommen.
     worker_host: Optional[str] = Field(
         None, max_length=255, validation_alias=AliasChoices("worker_host", "imac_worker_host"),

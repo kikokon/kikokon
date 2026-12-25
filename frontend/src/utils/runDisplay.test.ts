@@ -41,6 +41,16 @@ describe('formatDuration', () => {
 });
 
 describe('runFacts', () => {
+  it('nennt, ob Kommentare als Prompt-Kontext mitgingen (TW-513)', () => {
+    expect(runFacts({ ...base, status: 'SUCCESS', include_comments: true })).toEqual([
+      { label: 'Kommentare', value: 'als Prompt-Kontext mitgegeben' },
+    ]);
+    expect(runFacts({ ...base, status: 'SUCCESS', include_comments: false })).toEqual([
+      { label: 'Kommentare', value: 'nicht mitgegeben' },
+    ]);
+    expect(runFacts({ ...base, status: 'SUCCESS', include_comments: null })).toEqual([]);
+  });
+
   it('zeigt Ausgang der CLI, Worktree und Testnachweis getrennt', () => {
     expect(
       runFacts({

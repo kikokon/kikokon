@@ -13,7 +13,10 @@ import { Message } from 'primereact/message';
 import { MultiSelect } from 'primereact/multiselect';
 import { Tag } from 'primereact/tag';
 import { WriteProtectionSettings } from '../components/WriteProtectionSettings';
+import { NotificationChannelsSettings } from '../components/NotificationChannelsSettings';
+import { WebPushDeviceSettings } from '../components/WebPushDeviceSettings';
 import { RoadmapPreviewPanel } from '../components/RoadmapPreviewPanel';
+import { RoadmapDraftPanel } from '../components/RoadmapDraftPanel';
 import { api } from '../api/client';
 import { NAV_GROUPS } from '../components/navigation';
 import { useActiveProject } from '../context/ProjectContext';
@@ -107,7 +110,7 @@ const stageSeverity = (stage: OperatingStageName): 'info' | 'secondary' | 'warni
 
 export const SettingsPage: React.FC = () => {
   const { settings, loading, saveSettings, resetSettings } = useSettings();
-  const { projects, refreshProjects } = useActiveProject();
+  const { projects, refreshProjects, activeProjectId, activeProject } = useActiveProject();
   const notify = useNotify();
   const [form, setForm] = useState<SystemSettingsUpdate>({});
   const [saving, setSaving] = useState(false);
@@ -115,6 +118,7 @@ export const SettingsPage: React.FC = () => {
   const [togglingSelfPause, setTogglingSelfPause] = useState(false);
   const [feedback, setFeedback] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
   const [litellmModelOptions, setLitellmModelOptions] = useState<string[]>([]);
+  const [implementationSkills, setImplementationSkills] = useState<{ label: string; value: string }[]>([]);
   const [healthFallback, setHealthFallback] = useState<{
     profile: OperatingProfileName;
     stage: OperatingStageName;
@@ -124,6 +128,27 @@ export const SettingsPage: React.FC = () => {
     if (typeof api.getLiteLLMModels !== 'function') return;
     api.getLiteLLMModels().then((result) => setLitellmModelOptions(result.models || [])).catch(() => setLitellmModelOptions([]));
   }, []);
+
+  useEffect(() => {
+    if (typeof api.getSuperpowersSkills !== 'function') return;
+    api
+      .getSuperpowersSkills()
+      .then((skills) =>
+        setImplementationSkills(
+          skills
+            .filter((skill) => skill.phase === 'IMPLEMENTATION' || skill.phase === 'ANY')
+            .map((skill) => ({ label: skill.name, value: skill.id })),
+        ),
+      )
+      .catch(() => setImplementationSkills([]));
+  }, []);
+
+  const defaultSkillOptions = useMemo(() => {
+    const current = form.automation_default_skill || 'test-driven-development';
+    const options = [{ label: 'Kein Skill', value: 'none' }, ...implementationSkills];
+    if (!options.some((o) => o.value === current)) options.push({ label: current, value: current });
+    return options;
+  }, [implementationSkills, form.automation_default_skill]);
 
   useEffect(() => {
     if (settings.operating_profile || typeof api.getHealth !== 'function') return;
@@ -319,8 +344,10 @@ export const SettingsPage: React.FC = () => {
       automation_run_timeout_minutes: settings.automation_run_timeout_minutes ?? 20,
       automation_timeout_completion_enabled: settings.automation_timeout_completion_enabled ?? true,
       pi_diagnose_max_chars: settings.pi_diagnose_max_chars ?? 6000,
+      sbom_max_upload_kb: settings.sbom_max_upload_kb ?? 10240,
       automation_ci_wait_minutes: settings.automation_ci_wait_minutes ?? 30,
       automation_require_test_evidence: settings.automation_require_test_evidence ?? true,
+      automation_default_skill: settings.automation_default_skill || 'test-driven-development',
       release_auto_merge_enabled: settings.release_auto_merge_enabled ?? true,
       merge_require_verify_evidence: settings.merge_require_verify_evidence ?? true,
       verify_run_timeout_minutes: settings.verify_run_timeout_minutes ?? 20,
@@ -332,6 +359,12 @@ export const SettingsPage: React.FC = () => {
       public_roadmap_blocklist: settings.public_roadmap_blocklist ?? '',
       public_roadmap_intro: settings.public_roadmap_intro ?? '',
       public_text_timeout_minutes: settings.public_text_timeout_minutes ?? 10,
+      notify_enabled: settings.notify_enabled ?? false,
+      notify_base_url: settings.notify_base_url ?? '',
+      notify_instance_name: settings.notify_instance_name ?? '',
+      notify_webhook_allowed_hosts: settings.notify_webhook_allowed_hosts ?? '',
+      notify_webpush_contact: settings.notify_webpush_contact ?? '',
+      notify_webpush_allowed_hosts: settings.notify_webpush_allowed_hosts ?? '',
       speech_input_enabled: settings.speech_input_enabled ?? false,
       speech_input_language: settings.speech_input_language ?? 'de-DE',
       grooming_max_tasks: settings.grooming_max_tasks ?? 80,
@@ -349,6 +382,9 @@ export const SettingsPage: React.FC = () => {
       preview_static_ttl_hours: settings.preview_static_ttl_hours ?? 48,
       preview_backend_max_slots: settings.preview_backend_max_slots ?? 1,
       preview_backend_ttl_hours: settings.preview_backend_ttl_hours ?? 4,
+      worker_command_guard_enabled: settings.worker_command_guard_enabled ?? true,
+      worker_command_guard_allowed_containers: settings.worker_command_guard_allowed_containers ?? '',
+      worker_command_guard_write_paths: settings.worker_command_guard_write_paths ?? '',
       worker_host: settings.worker_host,
       forgejo_base_url: settings.forgejo_base_url,
       litellm_base_url: settings.litellm_base_url,
@@ -914,23 +950,6 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div>
-              <label htmlFor="ai_prompt_task_comments_max" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-                KI-Läufe: Task-Kommentare im Prompt (neueste, 0 = aus)
-              </label>
-              <InputNumber
-                inputId="ai_prompt_task_comments_max"
-                value={form.ai_prompt_task_comments_max ?? 10}
-                onValueChange={(e) => setForm((prev) => ({ ...prev, ai_prompt_task_comments_max: e.value ?? 10 }))}
-                min={0}
-                max={30}
-                step={1}
-                style={{ width: '100%' }}
-                inputStyle={{ width: '100%' }}
-              />
-              <small className="text-600">Kommentare von Menschen am Task gehen als verbindliche Hinweise mit in jeden KI-Lauf.</small>
-            </div>
-
-            <div>
               <label htmlFor="ai_prompt_blocker_results_max" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
                 KI-Läufe: Ergebnisse erledigter Vorgänger-Tasks im Prompt (Anzahl, 0 = aus)
               </label>
@@ -1142,6 +1161,26 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div>
+              <label htmlFor="sbom_max_upload_kb" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                SBOM aus der CI: Höchstgröße (KB)
+              </label>
+              <InputNumber
+                inputId="sbom_max_upload_kb"
+                value={form.sbom_max_upload_kb ?? 10240}
+                onValueChange={(e) => setForm((prev) => ({ ...prev, sbom_max_upload_kb: e.value ?? 10240 }))}
+                min={64}
+                max={102400}
+                step={1024}
+                style={{ width: '100%' }}
+                inputStyle={{ width: '100%' }}
+              />
+              <small className="text-600">
+                Größere Komponentenlisten oder SBOM-Dateien lehnt KIKokon mit HTTP 413 ab. Die Komponentenliste im
+                Kennzahlen-Aufruf ist zusätzlich durch das Django-Limit für Anfragen (2,5 MB) begrenzt.
+              </small>
+            </div>
+
+            <div>
               <label htmlFor="automation_run_timeout_minutes" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
                 Automatiklauf: Zeitlimit der Umsetzung (Minuten)
               </label>
@@ -1186,6 +1225,22 @@ export const SettingsPage: React.FC = () => {
                 inputStyle={{ width: '100%' }}
               />
               <small className="text-600">Ist die CI-Prüfung des Pull-Requests danach noch nicht fertig, hält der Automatiklauf an und nennt den Grund.</small>
+            </div>
+
+            <div data-testid="automation-default-skill">
+              <label htmlFor="automation_default_skill" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Standard-Skill für Automatikläufe
+              </label>
+              <Dropdown
+                inputId="automation_default_skill"
+                value={form.automation_default_skill || 'test-driven-development'}
+                options={defaultSkillOptions}
+                optionLabel="label"
+                optionValue="value"
+                onChange={(e) => setForm((prev) => ({ ...prev, automation_default_skill: String(e.value || 'none') }))}
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">Gilt, wenn am Task kein Skill gesetzt ist (nicht für Prüfaufgaben). Der Task selbst bleibt unverändert.</small>
             </div>
 
             <div className="flex align-items-start gap-2">
@@ -1510,6 +1565,113 @@ export const SettingsPage: React.FC = () => {
         </Card>
 
         <Card
+          title="Benachrichtigungen"
+          subTitle="Meldungen, wenn ein Automatik- oder KI-Lauf ohne Menschen nicht weiterkommt"
+          style={{ borderRadius: '10px', border: '1px solid var(--surface-border)' }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div className="flex align-items-start gap-2">
+              <Checkbox
+                inputId="notify_enabled"
+                checked={form.notify_enabled ?? false}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_enabled: Boolean(e.checked) }))}
+              />
+              <label htmlFor="notify_enabled" style={{ fontSize: '0.85rem' }}>
+                <strong>Benachrichtigungen senden (Hauptschalter)</strong>
+                <br />
+                Halts, Rückfragen und das Ende eines Halts gehen im Hintergrund an die aktiven Kanäle.
+                Ein Versandfehler hält keinen Lauf auf.
+              </label>
+            </div>
+            <div>
+              <label htmlFor="notify_base_url" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Basis-URL für Links in Meldungen
+              </label>
+              <InputText
+                id="notify_base_url"
+                value={form.notify_base_url ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_base_url: e.target.value }))}
+                maxLength={300}
+                placeholder="z. B. https://kikokon.example.org"
+                style={{ width: '100%' }}
+              />
+            </div>
+            <div>
+              <label htmlFor="notify_instance_name" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Name dieser Installation (optional)
+              </label>
+              <InputText
+                id="notify_instance_name"
+                value={form.notify_instance_name ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_instance_name: e.target.value }))}
+                maxLength={80}
+                placeholder="z. B. Heimserver"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">Leer = Produktname. Steht in jeder Meldung, damit mehrere Installationen unterscheidbar sind.</small>
+            </div>
+            <div>
+              <label htmlFor="notify_webhook_allowed_hosts" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Erlaubte Webhook-Hosts (einer je Zeile)
+              </label>
+              <InputTextarea
+                id="notify_webhook_allowed_hosts"
+                value={form.notify_webhook_allowed_hosts ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_webhook_allowed_hosts: e.target.value }))}
+                rows={3}
+                maxLength={4000}
+                placeholder="z. B. ntfy.example.org"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">
+                Webhook-Kanäle senden nur an diese Hosts, nur per https und ohne Weiterleitungen. Leer = Webhook-Kanäle sind nicht nutzbar.
+                Nur ein Eintrag mit http:// davor (z. B. http://nodered.example.org) erlaubt für diesen Host auch http.
+              </small>
+            </div>
+            <div>
+              <label htmlFor="notify_webpush_contact" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Kontakt für Web-Push (mailto: oder https://)
+              </label>
+              <InputText
+                id="notify_webpush_contact"
+                value={form.notify_webpush_contact ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_webpush_contact: e.target.value }))}
+                maxLength={200}
+                placeholder="z. B. mailto:betrieb@example.org"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">
+                Pflicht für Web-Push: Die Push-Dienste der Browser (Google, Apple, Mozilla, Microsoft) melden sich hier bei Problemen.
+              </small>
+            </div>
+            <div>
+              <label htmlFor="notify_webpush_allowed_hosts" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Erlaubte Push-Dienste für Web-Push (einer je Zeile)
+              </label>
+              <InputTextarea
+                id="notify_webpush_allowed_hosts"
+                value={form.notify_webpush_allowed_hosts ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, notify_webpush_allowed_hosts: e.target.value }))}
+                rows={4}
+                maxLength={4000}
+                placeholder="z. B. fcm.googleapis.com"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">
+                Geräte lassen sich nur mit Push-Adressen dieser Hosts anmelden, gesendet wird nur per https. *.domain erlaubt alle Unterdomains
+                (z. B. *.notify.windows.com). Ab Werk: Chrome/Android, Safari/iPhone, Firefox und Edge/Windows.
+              </small>
+            </div>
+            <small className="text-600">
+              Hauptschalter, Basis-URL, Name, Webhook-Hosts und Web-Push-Angaben werden mit „Änderungen speichern“ übernommen; Kanäle und Geräte speichern sofort.
+              Die Testnachricht nutzt den gespeicherten Stand.
+            </small>
+            <NotificationChannelsSettings />
+            <WebPushDeviceSettings />
+          </div>
+        </Card>
+
+        <Card
           title="Öffentliche Roadmap"
           subTitle="ROADMAP.md aus freigegebenen Tasks und Releases (nur Anwendungen mit Freigabe)"
           style={{ borderRadius: '10px', border: '1px solid var(--surface-border)' }}
@@ -1564,6 +1726,8 @@ export const SettingsPage: React.FC = () => {
             <small className="text-600">
               Die Vorschau nutzt den gespeicherten Stand der Einstellungen. Für den öffentlichen Export siehe README (export_roadmap).
             </small>
+            <h4 className="m-0 mt-3">Roadmap-Entwurf (docs/ROADMAP.md)</h4>
+            <RoadmapDraftPanel projectId={activeProjectId} projectName={activeProject?.name} />
           </div>
         </Card>
 
@@ -1685,6 +1849,60 @@ export const SettingsPage: React.FC = () => {
                 style={{ width: '100%' }}
                 inputStyle={{ width: '100%' }}
               />
+            </div>
+          </div>
+        </Card>
+
+        <Card
+          title="Schutzgeländer für KI-Läufe"
+          subTitle="Sperrt Befehle der Worker-CLIs gegen fremde Container, Datenbanken und Dateien außerhalb des Task-Worktrees"
+          style={{ borderRadius: '10px', border: '1px solid var(--surface-border)' }}
+        >
+          <div className="flex flex-column gap-3">
+            <div className="flex align-items-start gap-2">
+              <Checkbox
+                inputId="worker_command_guard_enabled"
+                checked={form.worker_command_guard_enabled ?? true}
+                onChange={(e) => setForm((prev) => ({ ...prev, worker_command_guard_enabled: Boolean(e.checked) }))}
+              />
+              <label htmlFor="worker_command_guard_enabled" style={{ fontSize: '0.85rem' }}>
+                <strong>Schutzgeländer aktiv</strong>
+                <br />
+                Ein gesperrter Befehl bricht nur diesen Befehl ab, nicht den Lauf, und erscheint im Lauf als Zwischenfall.
+                Eigene Container und Compose-Projekte sind erlaubt, wenn ihr Name den Worktree-Namen enthält.
+              </label>
+            </div>
+            <div>
+              <label htmlFor="worker_command_guard_allowed_containers" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Zusätzlich erlaubte Container/Compose-Projekte (Muster je Zeile)
+              </label>
+              <InputTextarea
+                id="worker_command_guard_allowed_containers"
+                value={form.worker_command_guard_allowed_containers ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, worker_command_guard_allowed_containers: e.target.value }))}
+                rows={3}
+                maxLength={4000}
+                disabled={!(form.worker_command_guard_enabled ?? true)}
+                placeholder="z. B. testdb-{slug}"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">Platzhalter * und {'{slug}'} (Name des Task-Worktrees). Leer = nur eigene Task-Container.</small>
+            </div>
+            <div>
+              <label htmlFor="worker_command_guard_write_paths" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+                Zusätzlich beschreibbare Pfade außerhalb des Worktrees (einer je Zeile)
+              </label>
+              <InputTextarea
+                id="worker_command_guard_write_paths"
+                value={form.worker_command_guard_write_paths ?? ''}
+                onChange={(e) => setForm((prev) => ({ ...prev, worker_command_guard_write_paths: e.target.value }))}
+                rows={2}
+                maxLength={4000}
+                disabled={!(form.worker_command_guard_enabled ?? true)}
+                placeholder="z. B. /opt/build-cache"
+                style={{ width: '100%' }}
+              />
+              <small className="text-600">Temp-Verzeichnisse und übliche Caches (~/.cache, ~/.npm) sind immer erlaubt.</small>
             </div>
           </div>
         </Card>

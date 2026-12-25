@@ -106,6 +106,11 @@ class SecurityAlert(models.Model):
         ('DISMISSED', 'Ignoriert / Fehlalarm'),
     ]
 
+    SOURCE_CHOICES = [
+        ('MANUAL', 'Manuell / Webhook'),
+        ('CI_AUDIT', 'CI-Audit (npm & pip-audit)'),
+    ]
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     project = models.ForeignKey(
         'projects.Project',
@@ -121,6 +126,10 @@ class SecurityAlert(models.Model):
     patched_version = models.CharField(max_length=100, blank=True, default="", verbose_name="Gepatchte Version")
     severity = models.CharField(max_length=20, choices=SEVERITY_CHOICES, default='HIGH', db_index=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='OPEN', db_index=True)
+    # TW-504: Nur vom CI-Audit gemeldete Einträge werden bei späteren Läufen automatisch aufgelöst.
+    source = models.CharField(
+        max_length=20, choices=SOURCE_CHOICES, default='MANUAL', db_index=True, verbose_name="Quelle"
+    )
     summary = models.TextField(verbose_name="Schwachstellen-Beschreibung")
     created_task = models.ForeignKey(
         'tasks.Task',

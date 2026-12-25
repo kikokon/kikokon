@@ -71,6 +71,8 @@ const apiMock = vi.hoisted(() => ({
   suggestImplementationTemplates: vi.fn(),
   getSuperpowersSkills: vi.fn(),
   getPipelineStatus: vi.fn(),
+  getSbomComponents: vi.fn(),
+  downloadSbom: vi.fn(),
 }));
 
 const notifyMock = vi.hoisted(() => ({
@@ -369,6 +371,56 @@ describe('ApplicationsPage (/applications)', () => {
         release_notes_user: '',
       });
     });
+  });
+
+  it('zeigt ohne gespeicherte Liste nur die SBOM-Kennzahl und öffnet mit Liste die Komponenten (TW-470)', async () => {
+    const view = render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    expect(await screen.findByText('120 Komp.')).toBeTruthy();
+    expect(screen.queryByTestId('sbom-components-link-app-1')).toBeNull();
+    view.unmount();
+
+    apiMock.getApplicationUsage.mockResolvedValue({
+      ...(await apiMock.getApplicationUsage()),
+      sbom_has_components: true,
+      sbom_source_kind: 'project',
+      sbom_source_id: 'proj-1',
+    });
+    apiMock.getSbomComponents.mockResolvedValue({
+      owner_kind: 'project',
+      owner_id: 'proj-1',
+      owner_name: 'IAM-Modernisierung',
+      commit_sha: 'feedbee',
+      scanner: 'trivy',
+      sbom_format: 'CycloneDX 1.5',
+      updated_at: null,
+      has_document: true,
+      components: [
+        { name: 'keycloak-js', version: '26.0.0', type: 'library', license: 'Apache-2.0', purl: 'pkg:npm/keycloak-js@26.0.0',
+          vulnerabilities: [{ id: 'CVE-2026-7777', severity: 'CRITICAL' }] },
+      ],
+    });
+    render(
+      <MemoryRouter>
+        <PrimeReactProvider>
+          <ApplicationsPage />
+        </PrimeReactProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Login-Modul')).toBeTruthy();
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByTestId('sbom-components-link-app-1'));
+    await waitFor(() => expect(apiMock.getSbomComponents).toHaveBeenCalledWith('project', 'proj-1'));
+    expect(await screen.findByText('keycloak-js')).toBeTruthy();
+    expect(screen.getByText('Apache-2.0')).toBeTruthy();
+    expect(screen.getByText('CVE-2026-7777 · Kritisch')).toBeTruthy();
   });
 
   it('legt über „Reparatur“ einen Bugfix-Task direkt an der Anwendung an (ohne Projekt)', async () => {

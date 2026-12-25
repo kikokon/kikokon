@@ -16,7 +16,7 @@ _worker_dirs = []
 
 def _init_worker(*args, **kwargs):
     django_runner._init_worker(*args, **kwargs)
-    tmp = TemporaryDirectory(prefix=f"threadweaver-test-w{django_runner._worker_id}-")
+    tmp = TemporaryDirectory(prefix=f"kikokon-test-w{django_runner._worker_id}-")
     _worker_dirs.append(tmp)
     atexit.register(tmp.cleanup)
     settings.DATA_DIR = Path(tmp.name)

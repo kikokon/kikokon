@@ -11,8 +11,8 @@ from apps.tasks.models import Task
 from config.auth import require_roles
 from config.legacy_names import request_header
 
-from . import roadmap
-from .models import Application, ProjectRelease
+from . import roadmap, roadmap_draft
+from .models import Application, Project, ProjectRelease
 
 roadmap_router = Router(tags=["Öffentliche Roadmap"])
 
@@ -29,6 +29,10 @@ class PublicFieldsIn(Schema):
 
 class ApplicationRoadmapIn(Schema):
     public_roadmap: bool
+
+
+class RoadmapDraftIn(Schema):
+    project_id: UUID
 
 
 def _object(kind: str, object_id: UUID):
@@ -59,6 +63,23 @@ def download_roadmap(request):
     response = HttpResponse(markdown, content_type="text/markdown; charset=utf-8")
     response["Content-Disposition"] = 'attachment; filename="ROADMAP.md"'
     return response
+
+
+@roadmap_router.get("/draft", response=dict)
+def preview_roadmap_draft(request, project_id: UUID):
+    """TW-510: Entwurf für docs/ROADMAP.md und docs/ROADMAP.de.md mit Filter-Treffern (schreibt nichts)."""
+    require_roles(request, PO_ROLES, PO_REQUIRED)
+    project = get_object_or_404(Project, pk=project_id)
+    return roadmap_draft.build_draft(project).as_dict()
+
+
+@roadmap_router.post("/draft/pull-request", response=dict)
+def propose_roadmap_draft(request, payload: RoadmapDraftIn):
+    """TW-510: Schlägt den Entwurf als Commit auf einem eigenen Zweig mit Pull-Request vor (gemergt wird von Hand)."""
+    require_roles(request, PO_ROLES, PO_REQUIRED)
+    project = get_object_or_404(Project, pk=payload.project_id)
+    actor = (request_header(request, "User") or "").strip()[:150]
+    return _guard(lambda: roadmap_draft.propose_pull_request(project, actor=actor))
 
 
 @roadmap_router.put("/applications/{application_id}", response=dict)

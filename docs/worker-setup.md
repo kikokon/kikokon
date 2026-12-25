@@ -366,7 +366,7 @@ installierten Versionen als `jdk_version` und `node_version` in `/status`.
 [Angular-Kompatibilität](https://angular.dev/reference/versions)
 [Node.js-Release mit Prüfsummen](https://nodejs.org/en/blog/release/v22.24.0)
 
-Das Repository aktiviert das Profil mit der versionierten Datei `.threadweaver/build-profile` (TW-491: `.kikokon/build-profile` wird ebenfalls erkannt und hat Vorrang)
+Das Repository aktiviert das Profil mit der versionierten Datei `.kikokon/build-profile` (ältere Repos mit dem Ordner aus der Zeit vor TW-491 werden weiter erkannt; der neue Ordner hat Vorrang)
 und dem Inhalt `jakarta-angular` auf dem Zielbranch. Das Profil muss auch im freizugebenden
 Commit vorliegen. Die Vorlage aus TW-206 versioniert im Repository-Stamm
 `gradlew` (ausführbar), `gradle/wrapper/gradle-wrapper.jar` und
@@ -672,6 +672,66 @@ für `/sleep` auf `NOPASSWD: /usr/local/bin/imac-trigger-suspend.sh ""` begrenze
   ebenfalls auf den bestätigten Commit gesetzt werden (für `runner` lesbar). Der Installer, sein Mindest-Commit und
   die sudoers-Regel bleiben dabei unverändert; der Release-Rollback löst keinen solchen Schritt aus.
 
+### Schutzgeländer gegen Befehle außerhalb des eigenen Tasks (TW-506)
+
+Anlass: In einem KI-Lauf hat ein kaputter Shell-Heredoc Zeilen eines README-Textes als Befehle
+ausgeführt, darunter `docker exec <fremder Container> python manage.py seed_demo` und `docker compose up`.
+Seitdem prüft der Worker-Agent in jedem schreibenden KI-Lauf jede Tool-Anfrage, bevor sie ausgeführt wird.
+
+**Bestandteile**
+
+- `scripts/imac-worker/command-guard.py`, installiert als root-eigenes `/usr/local/bin/tw-command-guard.py`
+  durch den Worker-Installer (TW-451). Der Guard liest die Tool-Anfrage (JSON auf stdin) und sperrt:
+  - `docker`/`podman`/`nerdctl` `exec`, `run`, `create`, `start`, `stop`, `restart`, `kill`, `rm`, `cp` …
+    gegen Container, deren Name den Worktree-Namen (z. B. `kikokon-tw-506`) nicht enthält,
+  - `docker compose` / `docker-compose` / `podman-compose` `up`, `down`, `restart`, `run` … ohne eigenen
+    Projektnamen (`-p <worktree>-…` bzw. `COMPOSE_PROJECT_NAME`) oder gegen fremde Projekte,
+  - globale Eingriffe (`docker system prune`, `docker volume rm`, fremde Daemons per `-H`/`DOCKER_HOST`,
+    `--privileged`, Host-Namensräume, eingebundener Container-Socket, fremde Volumes und Bind-Mounts),
+  - `manage.py` außerhalb des eigenen Worktrees oder mit eigener Datenbank-Verbindung (`DATABASE_URL`, `PGHOST` …),
+  - Schreiben außerhalb des Worktrees (Umleitungen, `rm`, `cp`, `mv`, `tee`, `sed -i`, `git -C <fremd>` …
+    sowie Write/Edit-Werkzeuge der CLIs). Temp-Verzeichnisse (`/tmp`, `$TMPDIR`) und übliche Caches
+    (`~/.cache`, `~/.npm` …) bleiben beschreibbar.
+  - Befehlstext mit unvollständigem Quoting (kaputter Heredoc) wird zeilenweise geprüft.
+- Einbindung je CLI (setzt der Agent pro Lauf, keine Handarbeit):
+  - **Claude Code:** PreToolUse-Hook per `--settings` (Matcher `*`).
+  - **Codex:** `-c features.hooks=true -c hooks.PreToolUse=… --dangerously-bypass-hook-trust`
+    (der Hook stammt aus dem root-geschützten Installationspfad).
+  - **agy:** Eintrag `kikokon-command-guard` in `~/.gemini/config/hooks.json` (schreibt
+    `scripts/install-worker-agent.sh`); er greift nur bei `TW_GUARD=1`, interaktive Sitzungen bleiben unberührt.
+  - Zusätzlich legt der Agent PATH-Shims für `docker`, `podman`, `nerdctl`, `docker-compose`, `podman-compose`
+    unter `~/.local/state/kikokon/guard-bin` an; sie prüfen auch Aufrufe aus Skripten und rufen danach das echte Programm.
+- Ein Treffer sperrt nur diesen einen Befehl. Die CLI erhält eine verständliche Meldung und arbeitet weiter.
+  Der Treffer landet in `incidents.jsonl` im Job-Verzeichnis und als Feld `incidents` im Job-Ergebnis.
+  KIKokon zeigt ihn im Lauf als Schritt „Zwischenfall: Befehl vom Schutzgeländer gesperrt“ an
+  (`type=WARNING`, `code=COMMAND_BLOCKED`, `incident={kind, rule, reason, tool, command, at}`).
+- Alle schreibenden Worker-Profile erhalten die Prompt-Regel, Dateiinhalte nur mit dem Editier-/Schreibwerkzeug
+  zu erzeugen, nie per Heredoc, `echo` oder `cat <<`.
+
+**Konfiguration** (Einstellungen → „Schutzgeländer für KI-Läufe“, gespeichert in `SystemSettings`):
+
+- *Schutzgeländer aktiv* (Standard an). Nur bei ausdrücklichem Abschalten läuft der Worker ohne Guard.
+- *Zusätzlich erlaubte Container/Compose-Projekte*: ein Glob-Muster je Zeile, `{slug}` steht für den
+  Worktree-Namen (z. B. `testdb-{slug}`).
+- *Zusätzlich beschreibbare Pfade*: ein Pfad je Zeile (z. B. ein gemeinsamer Build-Cache).
+
+**Freigabe/Installation:** Der Guard wird mit dem nächsten Worker-Update aus einem geprüften main-Commit
+installiert (`kikokon-install-worker`). Einmalig danach `scripts/install-worker-agent.sh` ausführen, damit der
+agy-Hook eingetragen wird. Fehlt `/usr/local/bin/tw-command-guard.py`, meldet der Agent das einmalig im Log und
+lässt den Lauf ohne Guard laufen. `GET /status` nennt dann die Fähigkeit `command_guard`; ältere Agenten erhalten
+keine Guard-Konfiguration.
+
+**Grenzen:** Der Guard liest den Befehlstext. Er ersetzt keine Sandbox, fängt aber versehentliche Befehle
+zuverlässig ab. Unklare Fälle werden gesperrt.
+
+**Zwischenfälle sichtbar machen (TW-507):** Jeder schreibende Worker-Lauf im Repository bekommt die Vorgabe, den
+Bericht mit dem Abschnitt `## Zwischenfälle` abzuschließen (`Was:`, `Befehl:`, `Betroffen:`, `Einschätzung:`;
+`Keine`, wenn nichts war). Das Backend liest diesen Abschnitt (auch mit leichten Formatabweichungen) und die
+Sperrtreffer des Guards und speichert sie gekürzt und maskiert am Lauf (`AgentExecutionRun.incidents`). Task-Dialog,
+KI-Ausführungsprotokoll und Automatiklauf zeigen eine deutliche Warnung mit „Folgetask anlegen“ und „Als gesehen
+bestätigen“. Der Automatiklauf hält mit dem Code `INCIDENT` (Benachrichtigungsgruppe „fehler“), bis der
+Zwischenfall bestätigt ist.
+
 ---
 
 ## TEIL 8: Erreichbarkeit des Workers eingrenzen (TW-393)
@@ -823,7 +883,7 @@ Die Anmelde-Smoke-Route prüft ebenfalls die übergebene Stage-URL vor dem Start
 projektspezifischen Testskripts.
 
 Vor dem ersten Update auf diese Version muss der Administrator wie in der
-Einrichtung zu TW-451 beschrieben den root-eigenen `threadweaver-install-worker` (seit TW-491 `kikokon-install-worker`)
+Einrichtung zu TW-451 beschrieben den root-eigenen `kikokon-install-worker`
 aus dem geprüften Commit aktualisieren, damit das neue gemeinsame Prüfmodul
 mit den Worker-Routen installiert wird. Der Browser-Installer aktualisiert
 auch den Docker-Wrapper und reicht ihm die lokale Smoke-Freigabe durch.

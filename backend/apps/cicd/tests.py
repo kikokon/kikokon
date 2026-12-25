@@ -311,4 +311,6 @@ class BackendBuildLabelTimezoneTests(TestCase):
              patch.dict(os.environ, {"CI_COMMIT_SHA": "2710427abc", "APP_BUILD_LABEL": ""}), \
              patch("apps.cicd.router.timezone.now", return_value=utc_now):
             label = cicd_router._resolve_backend_build_label()
-        self.assertEqual(label, "v1.0.0 · 2710427 (01.12. 16:59)")
+        from config.version import APP_VERSION
+
+        self.assertEqual(label, f"v{APP_VERSION} · 2710427 (01.12. 16:59)")

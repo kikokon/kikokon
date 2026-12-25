@@ -313,8 +313,11 @@ class AutomationRunTests(TestCase):
         args = cli_bg.call_args[0]
         self.assertEqual(args[3], SystemSettings.get_solo().ai_worker_routes["IMPLEMENTATION"])
         prompt = args[4]
-        for expected in ("Filter reparieren", "Migrationen nur abwärtskompatibel", "Mobilansicht", "Ran 12 tests"):
+        for expected in ("Filter reparieren", "Migrationen nur abwärtskompatibel", "Ran 12 tests"):
             self.assertIn(expected, prompt)
+        # TW-513: Automatikläufe haben keinen Start-Dialog und laufen ohne Kommentare
+        self.assertNotIn("Mobilansicht", prompt)
+        self.assertFalse(execution.include_comments)
         self.assertEqual(args[5], 20 * 60)  # Zeitlimit aus den Einstellungen
         self.assertTrue(any("Automatiklauf" in c.content for c in Comment.objects.filter(task=self.task)))
 
@@ -1078,3 +1081,79 @@ class AutomationSettingsTests(TestCase):
             "/api/v1/settings/", headers={"X-KIKokon-Role": "ADMIN"}, data=json.dumps({"automation_run_timeout_minutes": 1}), content_type="application/json"
         )
         self.assertEqual(bad.status_code, 422)
+
+
+@patch("apps.ai_assistant.router.enrich_task_prompt", side_effect=lambda task, prompt, skill, **kw: f"{skill}:{prompt}")
+@patch("apps.ai_assistant.router.start_background_cli_run")
+class AutomationDefaultSkillTests(TestCase):
+    """TW-511: Ohne Skill am Task nutzt der Automatiklauf den eingestellten Standard-Skill."""
+
+    def setUp(self):
+        self.project = Project.objects.create(name="TW", repo_path="/home/runner/tw", git_url=f"{FORGEJO}/team/tw.git")
+        self.task = Task.objects.create(title="Filter", project=self.project, status="IN_PROGRESS", required_skill="none")
+        self.run = AutomationRun.objects.create(task=self.task, state="ACTIVE", step="IMPLEMENT", triggered_by="morgan")
+
+    def _skill(self, cli, **kw):
+        automation._start_implementation(self.run, self.task, profile_id="claude", **kw)
+        return cli.call_args.kwargs["skill"]
+
+    def test_task_without_skill_uses_default_and_notes_it(self, cli, _enrich):
+        self.assertEqual(self._skill(cli), "test-driven-development")
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.required_skill, "none")  # der Task bleibt unverändert
+        notes = [h["note"] for h in self.run.history]
+        self.assertTrue(any("Standard für Automatikläufe" in n and "kein Skill" in n for n in notes), notes)
+
+    def test_empty_skill_also_uses_default(self, cli, _enrich):
+        Task.objects.filter(pk=self.task.pk).update(required_skill="")
+        self.task.refresh_from_db()
+        self.assertEqual(self._skill(cli), "test-driven-development")
+
+    def test_configured_default_skill_is_used(self, cli, _enrich):
+        SystemSettings.objects.update_or_create(pk=1, defaults={"automation_default_skill": "systematic-debugging"})
+        self.assertEqual(self._skill(cli), "systematic-debugging")
+
+    def test_setting_none_keeps_none(self, cli, _enrich):
+        SystemSettings.objects.update_or_create(pk=1, defaults={"automation_default_skill": "none"})
+        self.assertEqual(self._skill(cli), "none")
+
+    def test_check_task_stays_without_skill(self, cli, _enrich):
+        Task.objects.filter(pk=self.task.pk).update(task_kind="PRUEFUNG")
+        self.task.refresh_from_db()
+        self.assertEqual(self._skill(cli), "none")
+
+    def test_refinement_skill_is_replaced_by_implementation_default(self, cli, _enrich):
+        Task.objects.filter(pk=self.task.pk).update(required_skill="grill-me")
+        self.task.refresh_from_db()
+        self.assertEqual(self._skill(cli), "test-driven-development")
+
+    def test_explicit_task_skill_is_kept(self, cli, _enrich):
+        Task.objects.filter(pk=self.task.pk).update(required_skill="systematic-debugging")
+        self.task.refresh_from_db()
+        self.assertEqual(self._skill(cli), "systematic-debugging")
+
+    def test_timeout_completion_reuses_skill_of_previous_run(self, cli, _enrich):
+        prev = AgentExecutionRun.objects.create(task=self.task, status="TIMEOUT", skill_used="systematic-debugging")
+        self.run.execution_run = prev
+        self.assertEqual(self._skill(cli, timeout_completion=True), "systematic-debugging")
+
+
+class AutomationDefaultSkillSettingTests(TestCase):
+    def _put(self, value):
+        return self.client.put(
+            "/api/v1/settings/", headers={"X-KIKokon-Role": "ADMIN"},
+            data=json.dumps({"automation_default_skill": value}), content_type="application/json",
+        )
+
+    def test_setting_defaults_to_tdd_and_saves_valid_values(self):
+        self.assertEqual(self.client.get("/api/v1/settings/").json()["automation_default_skill"], "test-driven-development")
+        self.assertEqual(self._put("none").json()["automation_default_skill"], "none")
+        self.assertEqual(self._put("systematic-debugging").json()["automation_default_skill"], "systematic-debugging")
+        self.assertEqual(
+            self.client.post("/api/v1/settings/reset", headers={"X-KIKokon-Role": "ADMIN"}).json()["automation_default_skill"],
+            "test-driven-development",
+        )
+
+    def test_planning_or_unknown_skill_is_rejected(self):
+        self.assertEqual(self._put("grill-me").status_code, 400)
+        self.assertEqual(self._put("gibt-es-nicht").status_code, 400)

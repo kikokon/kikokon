@@ -38,7 +38,7 @@ const session = (over: Partial<GroomingSession> = {}): GroomingSession => ({
 });
 
 const mount = (onTasksChanged = vi.fn()) =>
-  render(<BacklogGroomingPanel projectId="p1" projectName="Threadweaver" onTasksChanged={onTasksChanged} />);
+  render(<BacklogGroomingPanel projectId="p1" projectName="KIKokon" onTasksChanged={onTasksChanged} />);
 
 describe('BacklogGroomingPanel (TW-165)', () => {
   beforeEach(() => vi.clearAllMocks());

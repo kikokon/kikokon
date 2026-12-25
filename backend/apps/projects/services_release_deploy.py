@@ -23,6 +23,7 @@ from .dummy_stage import (
 )
 from .models import ProjectRelease, ProjectStage, ReleaseStageDeployment
 from .models_applications import is_self_application
+from .release_artifacts import capture_on_promote
 from .schemas import ReleaseDeployOut, StageDeployOut
 from .services_release_staging import staging_build_check, staging_build_status
 from .services_worker_release import initial_worker_update, request_worker_update
@@ -423,6 +424,7 @@ def _record_transitional_prod(rel, stage, image: str, commit: str, *, close_task
         else:
             mark_release_tasks_done(rel, now, is_prod=True)
     rel.refresh_from_db(fields=["status", "deployed_prod_at", "prod_commit_sha"])
+    capture_on_promote(rel.pk)
     worker_note = request_worker_update(deployment)
     return " ".join(p for p in (closed_note, worker_note) if p)
 
@@ -621,6 +623,8 @@ def _record_confirmation(rel, stage, deployment, *, notes=None):
         elif deployment.mark_tasks_done or is_prod:
             mark_release_tasks_done(rel, now, is_prod=is_prod)
         rel.refresh_from_db(fields=["status", "deployed_prod_at", "deployed_test_at", "prod_commit_sha"])
+    if is_prod:
+        capture_on_promote(rel.pk)
     deployment.worker_update = worker_update
     worker_note = request_worker_update(deployment)
     if notes is not None and worker_note:

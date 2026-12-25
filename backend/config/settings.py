@@ -92,6 +92,7 @@ INSTALLED_APPS = [
     'apps.compliance',
     'apps.servicedesk',
     'apps.system_settings',
+    'apps.notifications',
 ]
 
 MIDDLEWARE = [
@@ -251,8 +252,7 @@ TEST_DEPLOY_TRIGGER_URLS = _config.get_list('TEST_DEPLOY_TRIGGER_URLS')
 # "angestoßen" meldet (das Backend wird beim Update meist selbst neu gestartet).
 DEPLOY_TRIGGER_WAIT_SECONDS = _config.get_float('DEPLOY_TRIGGER_WAIT_SECONDS')
 
-# TW-491: Namenspräfix der eigenen Images (Promotion, Rollback). Erlaubt: "kikokon" oder der alte
-# Name; erst zusammen mit der Umstellung des Portainer-Stacks auf die neuen Image-Namen ändern.
+# TW-491/TW-505: Namenspräfix der eigenen Images (Promotion, Rollback). Einziger Wert: "kikokon".
 SELF_IMAGE_NAME_PREFIX = _config.get_str('KIKOKON_IMAGE_NAME_PREFIX')
 
 # Forgejo Integration (Issue-/PR-Synchronisation & Container-Registry Promotion)
@@ -267,7 +267,6 @@ REGISTRY_TOKEN = _config.get_str('REGISTRY_TOKEN') or FORGEJO_API_TOKEN
 REGISTRY_ALLOWED_HOSTS = _config.get_list('REGISTRY_ALLOWED_HOSTS', lowercase=True)
 
 # Persistentes Fehler- & System-Logging in DATA_DIR/logs/kikokon.log
-# (TW-491: ältere Einträge bleiben in threadweaver.log liegen und werden nicht verschoben.)
 LOG_FILE_PATH = LOGS_DIR / 'kikokon.log'
 LOGGING = {
     'version': 1,

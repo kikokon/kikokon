@@ -41,8 +41,8 @@ die Image-Variablen `${KIKOKON_IMAGE_REGISTRY}` und `${KIKOKON_IMAGE_TAG}`.
 > die Images `kikokon-backend`/`kikokon-frontend`. Das Daten-PVC behält seinen Namen
 > `threadweaver-data-pvc`. Bestehende Installationen legen vor dem `oc apply` ConfigMap und Secrets
 > unter den neuen Namen an (gleiche Werte) und entfernen die alten Objekte erst nach erfolgreichem
-> Start; Ablauf und Rückweg in `docs/TW-491_TECHNISCHE_BEZEICHNER.md`. Variablen `THREADWEAVER_*`
-> werden bis zur Entfernung (frühestens 2027-03-31) als Rückfall gelesen.
+> Start; Ablauf und Rückweg in `docs/TW-491_TECHNISCHE_BEZEICHNER.md`. Seit TW-505 werden nur noch
+> Variablen `KIKOKON_*` gelesen.
 | `openshift/frontend-deployment.yaml` | Deployment, Service und Route des Frontends (Image über Variable) |
 
 ### 2.1 Eigene Werte: wo das Land bzw. die Organisation sie hält

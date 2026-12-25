@@ -97,6 +97,11 @@ async function request<T>(endpoint: string, options: RequestInit = {}, retried =
   return response.json();
 }
 
+function sbomBasePath(kind: 'project' | 'application', ownerId: string): string {
+  const id = encodeURIComponent(ownerId);
+  return kind === 'application' ? `/projects/applications/${id}` : `/projects/${id}`;
+}
+
 export interface WorktreePreviewSlot {
   slug: string;
   branch: string;
@@ -391,6 +396,8 @@ export const api = {
     use_isolated_worktree?: boolean;
     agent_skill?: string;
     allow_refinement_skill?: boolean;
+    /** TW-513: Kommentare des Tasks als Prompt-Kontext (fehlt → nein). */
+    include_comments?: boolean;
   }) =>
     request<{
       success: boolean;
@@ -420,6 +427,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  /** TW-411: Daten der Dashboard-Statuskarten; ohne Projekt gelten alle Projekte. */
+  getDashboardOverview: (projectId?: string | null) =>
+    request<import('../types').DashboardOverview>(
+      `/dashboard/overview${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ''}`,
+    ),
+  /** TW-496: Alle Automatikläufe projektübergreifend, mit Last-Sicht und Warteschlange. */
+  getAutomationOverview: (
+    params: { state?: string; kind?: string; project_id?: string; triggered_by?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+    });
+    const qs = query.toString();
+    return request<import('../types').AutomationOverview>(`/automation/overview${qs ? `?${qs}` : ''}`);
+  },
+  /** Pausieren (nur Release), Fortsetzen oder Abbrechen aus der Übersicht (nur ADMIN). */
+  actFromAutomationOverview: (kind: string, runId: string, action: string) =>
+    request<import('../types').AutomationOverviewItem>(`/automation/overview/${kind}/${runId}/action`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  /** Nimmt einen wartenden KI-Lauf aus der Warteschlange (nur ADMIN). */
+  cancelQueuedExecution: (runId: string) =>
+    request<import('../types').AutomationQueueEntry>(`/automation/overview/queue/${runId}/cancel`, { method: 'POST' }),
   /** Automatiklauf des Tasks (offener, sonst letzter) und ob ein neuer starten kann. */
   getTaskAutomation: (taskId: string) =>
     request<import('../types').AutomationTaskState>(`/automation/tasks/${taskId}`),
@@ -489,6 +521,41 @@ export const api = {
   createApiToken: (name: string, role: import('../types').ApiTokenRole = 'DEVELOPER') =>
     request<import('../types').ApiTokenInfo>('/auth/tokens', { method: 'POST', body: JSON.stringify({ name, role }) }),
   revokeApiToken: (tokenId: string) => request<{ success: boolean }>(`/auth/tokens/${tokenId}`, { method: 'DELETE' }),
+  // Benachrichtigungen (TW-416): Kanäle, Testnachricht (Hintergrund + Polling), Zustellprotokoll
+  listNotificationChannelTypes: () =>
+    request<import('../types').NotificationChannelType[]>('/settings/notifications/types'),
+  listNotificationChannels: () => request<import('../types').NotificationChannel[]>('/settings/notifications/'),
+  createNotificationChannel: (data: import('../types').NotificationChannelInput) =>
+    request<import('../types').NotificationChannel>('/settings/notifications/', { method: 'POST', body: JSON.stringify(data) }),
+  updateNotificationChannel: (id: string, data: import('../types').NotificationChannelInput) =>
+    request<import('../types').NotificationChannel>(`/settings/notifications/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteNotificationChannel: (id: string) =>
+    request<{ success: boolean }>(`/settings/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  startNotificationTest: (id: string) =>
+    request<import('../types').NotificationTestState>(`/settings/notifications/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  getNotificationTest: (id: string) =>
+    request<import('../types').NotificationTestState>(`/settings/notifications/${encodeURIComponent(id)}/test`),
+  listNotificationDeliveries: (id: string) =>
+    request<import('../types').NotificationDeliveryRow[]>(`/settings/notifications/${encodeURIComponent(id)}/deliveries`),
+  // Web-Push (TW-417): eigene Geräte des angemeldeten Benutzers
+  getWebPushConfig: () => request<import('../types').WebPushConfig>('/settings/notifications/webpush/config'),
+  listWebPushDevices: () => request<import('../types').WebPushDevice[]>('/settings/notifications/webpush/devices'),
+  subscribeWebPushDevice: (data: import('../types').WebPushSubscribeInput) =>
+    request<import('../types').WebPushDevice>('/settings/notifications/webpush/devices', { method: 'POST', body: JSON.stringify(data) }),
+  getWebPushDevice: (id: string) =>
+    request<import('../types').WebPushDevice>(`/settings/notifications/webpush/devices/${encodeURIComponent(id)}`),
+  updateWebPushDevice: (id: string, data: import('../types').WebPushDeviceInput) =>
+    request<import('../types').WebPushDevice>(`/settings/notifications/webpush/devices/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteWebPushDevice: (id: string) =>
+    request<{ success: boolean }>(`/settings/notifications/webpush/devices/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testWebPushDevice: (id: string) =>
+    request<import('../types').WebPushDevice>(`/settings/notifications/webpush/devices/${encodeURIComponent(id)}/test`, { method: 'POST' }),
   /** Auslieferung: gemergt, auf Test bestätigt, auf Prod bestätigt – aus Nachweisen. */
   getTaskDelivery: (taskId: string) => request<import('../types').TaskDelivery>(`/tasks/${taskId}/delivery`),
   getTaskOverlap: (taskId: string) => request<TaskOverlapState>(`/tasks/${taskId}/overlap`),
@@ -597,6 +664,23 @@ export const api = {
   closeGroomingSession: (id: string) =>
     request<import('../types').GroomingSession>(`/grooming/sessions/${id}/close`, { method: 'POST' }),
   // Prozessdiagramm am Release: Vorschlag der KI (läuft im Hintergrund, übernommen wird nichts von selbst)
+  /** TW-418: Bericht und Diagramm eines Releases nachträglich per KI erzeugen (Stand abfragen / starten) */
+  getReleaseHistoryArtifacts: (projectId: string, releaseId: string) =>
+    request<import('../types').ReleaseHistoryArtifacts>(`/projects/${projectId}/releases/${releaseId}/history-artifacts`),
+  generateReleaseHistoryArtifacts: (projectId: string, releaseId: string, overwrite = false) =>
+    request<import('../types').ReleaseHistoryArtifacts>(`/projects/${projectId}/releases/${releaseId}/history-artifacts`, {
+      method: 'POST',
+      body: JSON.stringify({ overwrite }),
+    }),
+  getApplicationReleaseHistoryArtifacts: (applicationId: string, releaseId: string) =>
+    request<import('../types').ReleaseHistoryArtifacts>(
+      `/projects/applications/${applicationId}/releases/${releaseId}/history-artifacts`,
+    ),
+  generateApplicationReleaseHistoryArtifacts: (applicationId: string, releaseId: string, overwrite = false) =>
+    request<import('../types').ReleaseHistoryArtifacts>(
+      `/projects/applications/${applicationId}/releases/${releaseId}/history-artifacts`,
+      { method: 'POST', body: JSON.stringify({ overwrite }) },
+    ),
   getReleaseDiagramSuggestion: (projectId: string, releaseId: string) =>
     request<import('../types').DiagramSuggestion>(`/projects/${projectId}/releases/${releaseId}/diagram-suggestion`),
   startReleaseDiagramSuggestion: (projectId: string, releaseId: string) =>
@@ -773,19 +857,28 @@ export const api = {
     request<{ deleted_count: number; retention_days: number }>('/ai/prompts/cleanup', {
       method: 'POST',
     }),
-  getExecutionRuns: (params?: string | { task_id?: string; project_id?: string }) => {
+  getExecutionRuns: (params?: string | { task_id?: string; project_id?: string; open_incidents?: boolean }) => {
     const clean: Record<string, string> = {};
     if (typeof params === 'string' && params) {
       clean.task_id = params;
     } else if (params && typeof params === 'object') {
       if (params.task_id) clean.task_id = params.task_id;
       if (params.project_id) clean.project_id = params.project_id;
+      if (params.open_incidents) clean.open_incidents = 'true';
     }
     const qs = new URLSearchParams(clean).toString();
     return request<import('../types').AgentExecutionRun[]>(`/ai/runs${qs ? `?${qs}` : ''}`);
   },
   getExecutionRun: (runId: string) =>
     request<import('../types').AgentExecutionRun>(`/ai/runs/${runId}`),
+  /** Zwischenfälle eines Laufs als gesehen bestätigen; ein daran haltender Automatiklauf geht weiter (TW-507). */
+  acknowledgeRunIncidents: (runId: string) =>
+    request<import('../types').AgentExecutionRun>(`/ai/runs/${runId}/incidents/acknowledge`, { method: 'POST' }),
+  createIncidentFollowup: (runId: string, data: { title: string; description: string }) =>
+    request<{ task_id: string; task_key: string; title: string }>(`/ai/runs/${runId}/incidents/followup`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   getProjectAiUsage: (projectId: string) =>
     request<import('../types').ProjectAiUsage>(`/ai/projects/${projectId}/usage`),
   runClaudeAudit: (data: { target_name: string; code_content: string; context_description?: string; task_id?: string; preferred_cli?: string }) =>
@@ -816,6 +909,8 @@ export const api = {
     stage?: 'test' | 'staging' | 'produktion';
     instance_mode?: string;
     gemini_configured?: boolean;
+    /** Zeitzone der Instanz (TIME_ZONE im Backend, TW-223). */
+    time_zone?: string;
   }>('/health'),
 
   // CI/CD & Deployment
@@ -1309,6 +1404,14 @@ export const api = {
       body: JSON.stringify({ public_roadmap: publicRoadmap }),
     }),
   getRoadmapPreview: () => request<import('../types').RoadmapPreview>('/roadmap/preview'),
+  // TW-510: Entwurf der Themen-Roadmap (docs/ROADMAP.md) – Vorschau und Vorschlag als Pull-Request
+  getRoadmapDraft: (projectId: string) =>
+    request<import('../types').RoadmapDraft>(`/roadmap/draft?project_id=${encodeURIComponent(projectId)}`),
+  proposeRoadmapDraft: (projectId: string) =>
+    request<import('../types').RoadmapDraftPullRequest>('/roadmap/draft/pull-request', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId }),
+    }),
   deployApplicationRelease: (
     applicationId: string,
     releaseId: string,
@@ -1331,6 +1434,12 @@ export const api = {
       }
     );
   },
+  /** TW-470: Gespeicherte SBOM-Komponentenliste eines Projekts oder einer Anwendung */
+  getSbomComponents: (kind: import('../types').SbomOwnerKind, ownerId: string) =>
+    request<import('../types').SbomComponentList>(`${sbomBasePath(kind, ownerId)}/sbom/components`),
+  /** TW-470: SBOM-Datei (CycloneDX-JSON) als Text für den Download */
+  downloadSbom: (kind: import('../types').SbomOwnerKind, ownerId: string) =>
+    request<unknown>(`${sbomBasePath(kind, ownerId)}/sbom/download`).then((doc) => JSON.stringify(doc, null, 2)),
   getApplicationUsage: (applicationId: string, params?: { from?: string; to?: string }) => {
     const clean: Record<string, string> = {};
     if (params?.from) clean.from = params.from;
@@ -1734,11 +1843,6 @@ export const api = {
   },
   sendTicketWebhook: (adapterId: string, payload: Record<string, unknown>) =>
     request<import('../types').ServiceDeskTicket>(`/servicedesk/webhook/${encodeURIComponent(adapterId)}`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  sendHelixWebhook: (payload: import('../types').HelixWebhookPayload) =>
-    request<import('../types').ServiceDeskTicket>('/servicedesk/webhook/helix', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

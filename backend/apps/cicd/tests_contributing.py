@@ -201,9 +201,10 @@ class ForkWebhookTests(TestCase):
 class ContributionFilesTests(SimpleTestCase):
     FILES = (
         "CONTRIBUTING.md", "SECURITY.md", ".github/CODEOWNERS", ".github/FUNDING.yml",
-        ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/fehler.yml",
-        ".github/ISSUE_TEMPLATE/wunsch.yml", ".github/ISSUE_TEMPLATE/config.yml",
+        ".github/pull_request_template.md", ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".github/ISSUE_TEMPLATE/feature_request.yml", ".github/ISSUE_TEMPLATE/config.yml",
         "docs/BEITRAEGE_UEBERNEHMEN.md", "docs/CONTRIBUTING-manuell.md",
+        "CODE_OF_CONDUCT.md", "CHANGELOG.md", "backend/VERSION",
     )
 
     def test_files_exist_and_yaml_is_valid(self):
@@ -217,7 +218,8 @@ class ContributionFilesTests(SimpleTestCase):
         # TW-499: README.md ist englisch, README.de.md die deutsche Fassung; beide verlinken die Beitragsdateien.
         for name, support in (("README.md", "## Support KIKokon"), ("README.de.md", "## KIKokon unterstützen")):
             readme = (REPO_ROOT / name).read_text(encoding="utf-8")
-            for target in ("CONTRIBUTING.md", "SECURITY.md", ".github/ISSUE_TEMPLATE/",
+            for target in ("CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "CHANGELOG.md",
+                           ".github/ISSUE_TEMPLATE/",
                            ".github/pull_request_template.md", ".github/CODEOWNERS",
                            "docs/CONTRIBUTING-manuell.md", "docs/BEITRAEGE_UEBERNEHMEN.md"):
                 self.assertIn(f"]({target})", readme, f"{name}: {target}")
@@ -231,4 +233,95 @@ class ContributionFilesTests(SimpleTestCase):
         self.assertRegex((REPO_ROOT / ".github/CODEOWNERS").read_text(), r"(?m)^\*\s+@\S+")
         template = (REPO_ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
         self.assertIn("Signed-off-by", template)
-        self.assertTrue(re.search(r"## Zweck[\s\S]*## Tests[\s\S]*## Checkliste", template))
+        self.assertTrue(re.search(r"## Purpose[\s\S]*## Tests[\s\S]*## Checklist", template))
+
+
+class CommunityFilesTests(SimpleTestCase):
+    """TW-503: Community-Dateien englisch zuerst, Links funktionieren, Version an einer Stelle."""
+
+    DISCUSSIONS = "https://github.com/kikokon/kikokon/discussions"
+
+    def _read(self, name):
+        return (REPO_ROOT / name).read_text(encoding="utf-8")
+
+    def test_english_comes_first_with_german_below(self):
+        for name, english, german in (
+            ("CONTRIBUTING.md", "# Contributing to KIKokon", "# Mitwirken an KIKokon"),
+            ("SECURITY.md", "# Security policy for KIKokon", "# Sicherheitsrichtlinie für KIKokon"),
+            ("CODE_OF_CONDUCT.md", "# Contributor Covenant Code of Conduct", "## Verhaltenskodex (Deutsch)"),
+        ):
+            text = self._read(name)
+            self.assertTrue(text.startswith(english), name)
+            self.assertGreater(text.index(german), text.index(english), name)
+
+    def test_code_of_conduct_is_covenant_2_1_with_confidential_github_reporting(self):
+        text = self._read("CODE_OF_CONDUCT.md")
+        self.assertIn("version 2.1", text)
+        self.assertIn("contributor-covenant.org/version/2/1/code_of_conduct.html", text)
+        self.assertIn("confidentially\nvia GitHub", text)
+        self.assertIn("(SECURITY.md)", text)
+        self.assertNotIn("[INSERT", text)
+        # Keine Mail-Adresse im Meldeweg (Platzhalter wie example.org ausgenommen)
+        self.assertEqual(re.findall(r"[\w.+-]+@(?!example\.org)[\w-]+\.[\w.]+", text), [])
+
+    def test_contributing_and_security_link_code_of_conduct_and_discussions(self):
+        for name in ("CONTRIBUTING.md", "SECURITY.md"):
+            text = self._read(name)
+            self.assertIn("](CODE_OF_CONDUCT.md)", text, name)
+            self.assertIn(f"]({self.DISCUSSIONS})", text, name)
+
+    def test_issue_templates_are_english_with_labels_and_discussions_link(self):
+        folder = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
+        self.assertFalse((folder / "fehler.yml").exists())
+        self.assertFalse((folder / "wunsch.yml").exists())
+        bug = yaml.safe_load((folder / "bug_report.yml").read_text(encoding="utf-8"))
+        feature = yaml.safe_load((folder / "feature_request.yml").read_text(encoding="utf-8"))
+        self.assertEqual((bug["name"], bug["labels"]), ("Bug report", ["bug"]))
+        self.assertEqual((feature["name"], feature["labels"]), ("Feature request", ["enhancement"]))
+        for template in (bug, feature):
+            intro = template["body"][0]["attributes"]["value"]
+            self.assertIn("German are welcome", intro)
+        config = yaml.safe_load((folder / "config.yml").read_text(encoding="utf-8"))
+        self.assertIs(config["blank_issues_enabled"], False)
+        urls = {link["url"] for link in config["contact_links"]}
+        self.assertIn(self.DISCUSSIONS, urls)
+        self.assertIn("https://github.com/kikokon/kikokon/security/policy", urls)
+
+    def test_changelog_follows_keep_a_changelog_with_first_release(self):
+        text = self._read("CHANGELOG.md")
+        self.assertIn("keepachangelog.com", text)
+        self.assertRegex(text, r"(?m)^## \[Unreleased\]$")
+        self.assertRegex(text, r"(?m)^## \[0\.1\.0\] - \d{4}-\d{2}-\d{2}$")
+        self.assertIn("[0.1.0]: https://github.com/kikokon/kikokon/releases/tag/v0.1.0", text)
+
+    def test_relative_links_in_community_files_resolve(self):
+        files = ("README.md", "README.de.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md",
+                 "CHANGELOG.md")
+        for name in files:
+            for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", self._read(name)):
+                if re.match(r"^[a-z]+:", target):
+                    continue
+                self.assertTrue((REPO_ROOT / target).exists(), f"{name}: {target}")
+
+    def test_version_is_defined_once_and_used_by_ui_and_images(self):
+        from config.version import APP_VERSION, VERSION_FILE, read_app_version
+        import json
+
+        self.assertEqual(VERSION_FILE, REPO_ROOT / "backend" / "VERSION")
+        self.assertEqual(APP_VERSION, "0.2.0")
+        package = json.loads(self._read("frontend/package.json"))
+        lock = json.loads(self._read("frontend/package-lock.json"))
+        self.assertEqual(package["version"], APP_VERSION)
+        self.assertEqual(lock["version"], APP_VERSION)
+        self.assertEqual(lock["packages"][""]["version"], APP_VERSION)
+        self.assertIn("../backend/VERSION", self._read("frontend/vite.config.ts"))
+        self.assertIn("COPY backend/VERSION /backend/VERSION", self._read("docker/frontend.Dockerfile"))
+        workflow = self._read(".github/workflows/release-images.yml")
+        self.assertIn("< backend/VERSION", workflow)
+        self.assertIn('[ "$version" != "$app_version" ]', workflow)
+        self.assertIn("org.opencontainers.image.version=${{ env.APP_VERSION }}", workflow)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(read_app_version(Path(tmp) / "missing"), "0.0.0")
+            broken = Path(tmp) / "VERSION"
+            broken.write_text("eins\n", encoding="utf-8")
+            self.assertEqual(read_app_version(broken), "0.0.0")

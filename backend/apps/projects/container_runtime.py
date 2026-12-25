@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
 SSH_BIN = os.getenv("TW_SSH_BIN", "ssh")
-# TW-491: Env-Dateien und Wallets entstehen bei jedem Deploy neu; der alte Ordner
-# ~/.cache/threadweaver/container wird nicht mehr beschrieben (Aufräumen siehe docs/TW-491_TECHNISCHE_BEZEICHNER.md).
+# TW-491: Env-Dateien und Wallets entstehen bei jedem Deploy neu (Aufräumen alter Ordner siehe
+# docs/TW-491_TECHNISCHE_BEZEICHNER.md, Schritt E).
 REMOTE_DIR = "$HOME/.cache/kikokon/container"
 HOST_KEY_FAILED = "Hostschlüssel des Ziels passt nicht zum hinterlegten Schlüssel (oder fehlt) – Verbindung abgebrochen."
 

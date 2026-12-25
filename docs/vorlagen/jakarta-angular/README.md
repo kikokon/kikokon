@@ -6,7 +6,7 @@ Den Inhalt dieses Verzeichnisses in den Stamm eines neuen Repositorys kopieren.
 
 | Pfad | Zweck |
 |---|---|
-| `.threadweaver/build-profile` | `jakarta-angular`: KIKokon prüft Freigaben mit `tw-verify-jakarta-angular` (TW-204). TW-491: `.kikokon/build-profile` wird ebenfalls erkannt; die Vorlage bleibt bis 2027-03-31 beim alten Ordner, damit ältere Worker das Profil finden. |
+| `.kikokon/build-profile` | `jakarta-angular`: KIKokon prüft Freigaben mit `tw-verify-jakarta-angular` (TW-204). Ältere Repos mit dem früheren Ordner werden weiter erkannt (TW-505). |
 | `.forgejo/workflows/build.yml` | Prüfen, Image bauen, starten, in die Forgejo-Registry pushen, Build-Info ablegen |
 | `frontend/` | Angular-App, `npm ci` aus `package-lock.json`, `npm test` läuft einmalig ohne Watch |
 | `build.gradle`, `gradlew`, `gradle/wrapper/` | Gradle 9.9.4 mit `distributionSha256Sum`, Tests, `ROOT.war` mit Angular-Build und API |

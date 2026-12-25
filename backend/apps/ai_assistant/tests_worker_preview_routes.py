@@ -172,7 +172,7 @@ class WorkerPreviewRoutesTests(SimpleTestCase):
             if cmd[:2] != ["docker", "inspect"]:
                 return 0, "Staging aktualisiert", ""
             role = cmd[-1].removeprefix("tw-staging-")
-            ref = f"{prefix}/ai-taskmanager-{role}:staging"
+            ref = f"{prefix}/kikokon-{role}:staging"
             template = cmd[3]
             if template == "{{.Config.Image}}":
                 return 0, ref, ""
@@ -378,6 +378,25 @@ def _sh(cwd, *args):
     subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True)
 
 
+def _sh_out(cwd, *args):
+    return subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _remote_heads(origin):
+    """Branches im Test-Origin, unabhängig vom Arbeitsverzeichnis des Testlaufs (TW-233).
+
+    Ohne eigenes ``cwd`` sucht Git das umgebende Repo und bricht ab, wenn dort eine
+    Worktree-``.git``-Datei mit ungültigem ``gitdir`` liegt (z. B. Kopie im Container).
+    """
+    origin = Path(origin)
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(origin.parent)}
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    res = subprocess.run(["git", "ls-remote", "--heads", str(origin)], cwd=str(origin), env=env,
+                         check=True, capture_output=True, text=True)
+    return res.stdout
+
+
 @skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
 class WorkerGitRoutesTests(SimpleTestCase):
     """Freigabe per Pull-Request: Worktrees immer auf origin/main, Push-Fehler = Misserfolg."""
@@ -451,12 +470,140 @@ class WorkerGitRoutesTests(SimpleTestCase):
         self.assertTrue(pub["pushed"])
         import subprocess
 
-        heads = subprocess.run(["git", "ls-remote", "--heads", str(self.origin)], capture_output=True, text=True).stdout
+        heads = _remote_heads(self.origin)
         self.assertIn("refs/heads/ai/tw-5", heads)
         main_sha = subprocess.run(["git", "rev-parse", "main"], cwd=str(self.origin), capture_output=True, text=True).stdout
         seed_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(self.seed), capture_output=True, text=True).stdout
         self.assertEqual(main_sha, seed_sha)  # main unverändert
         self.assertTrue(self._post("/worktree/status")["pushed"])
+
+    # TW-515: Freigabe-Push darf neuere Commits auf dem Task-Branch nie überschreiben
+    def _branch_sha(self, branch="ai/tw-5"):
+        return subprocess.run(
+            ["git", "rev-parse", f"refs/heads/{branch}"], cwd=str(self.origin), capture_output=True, text=True,
+        ).stdout.strip()
+
+    def _published_worktree(self):
+        wt = Path(self._post("/worktree/prepare")["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        self.assertTrue(self._post("/worktree/publish", commit_message="feat(TW-5): x")["pushed"])
+        return wt
+
+    def _push_manual_fix(self, name="fix.py"):
+        _sh(self.seed, "fetch", "origin", "ai/tw-5")
+        _sh(self.seed, "checkout", "-B", "fix", "FETCH_HEAD")
+        (self.seed / name).write_text("fix\n")
+        _sh(self.seed, "add", "-A")
+        _sh(self.seed, "commit", "-m", "manueller Fix")
+        _sh(self.seed, "push", "origin", "HEAD:refs/heads/ai/tw-5")
+        return _sh_out(self.seed, "rev-parse", "HEAD")
+
+    def test_publish_fast_forwards_worktree_when_remote_branch_is_ahead(self):
+        wt = self._published_worktree()
+        fix = self._push_manual_fix()
+        (wt / "more.py").write_text("m\n")  # neue Änderung beim Fortsetzen
+        pub = self._post("/worktree/publish")
+        self.assertTrue(pub["pushed"], pub)
+        head = _sh_out(wt, "rev-parse", "HEAD")
+        self.assertEqual(self._branch_sha(), head)
+        self.assertEqual(_sh_out(wt, "rev-parse", "HEAD^"), fix)  # Fix-Commit bleibt erhalten
+        self.assertTrue((wt / "fix.py").exists())
+        self.assertIn(fix[:12], pub["message"])
+
+    def test_publish_keeps_remote_commit_when_resuming_without_new_changes(self):
+        wt = self._published_worktree()
+        fix = self._push_manual_fix()
+        pub = self._post("/worktree/publish")
+        self.assertTrue(pub["pushed"], pub)
+        self.assertEqual(pub["head_sha"], fix)
+        self.assertEqual(self._branch_sha(), fix)
+        self.assertEqual(_sh_out(wt, "rev-parse", "HEAD"), fix)
+
+    def test_publish_halts_without_push_when_branches_diverged(self):
+        wt = self._published_worktree()
+        fix = self._push_manual_fix()
+        (wt / "local.py").write_text("l\n")
+        _sh(wt, "add", "-A")
+        _sh(wt, "commit", "-m", "nur im Worktree")
+        local = _sh_out(wt, "rev-parse", "HEAD")
+        pub = self._post("/worktree/publish")
+        self.assertFalse(pub["success"])
+        self.assertFalse(pub["pushed"])
+        self.assertTrue(pub["branch_diverged"])
+        self.assertEqual([c["sha"] for c in pub["remote_only_commits"]], [fix])
+        self.assertIn(fix[:12], pub["message"])
+        self.assertIn("manueller Fix", pub["message"])
+        self.assertEqual(self._branch_sha(), fix)  # nichts überschrieben
+        self.assertEqual(_sh_out(wt, "rev-parse", "HEAD"), local)
+
+    def test_publish_can_merge_diverged_remote_branch_on_request(self):
+        wt = self._published_worktree()
+        fix = self._push_manual_fix()
+        (wt / "local.py").write_text("l\n")
+        pub = self._post("/worktree/publish", merge_remote=True)
+        self.assertTrue(pub["pushed"], pub)
+        head = _sh_out(wt, "rev-parse", "HEAD")
+        self.assertEqual(self._branch_sha(), head)
+        self.assertEqual(subprocess.run(
+            ["git", "merge-base", "--is-ancestor", fix, head], cwd=str(wt)).returncode, 0)
+        self.assertTrue((wt / "fix.py").exists() and (wt / "local.py").exists())
+
+    def test_publish_merge_conflict_leaves_worktree_and_remote_untouched(self):
+        wt = self._published_worktree()
+        fix = self._push_manual_fix(name="feature.py")
+        (wt / "feature.py").write_text("lokal\n")
+        _sh(wt, "commit", "-am", "lokale Änderung")
+        local = _sh_out(wt, "rev-parse", "HEAD")
+        pub = self._post("/worktree/publish", merge_remote=True)
+        self.assertFalse(pub["pushed"])
+        self.assertTrue(pub["branch_diverged"])
+        self.assertEqual(_sh_out(wt, "rev-parse", "HEAD"), local)
+        self.assertEqual(_sh_out(wt, "status", "--porcelain"), "")
+        self.assertEqual(self._branch_sha(), fix)
+
+    def test_publish_pushes_when_remote_branch_is_equal_or_behind_with_explicit_lease(self):
+        wt = self._published_worktree()
+        before = self._branch_sha()
+        self.assertTrue(self._post("/worktree/publish")["pushed"])  # gleich: Push wie bisher
+        self.assertEqual(self._branch_sha(), before)
+        (wt / "next.py").write_text("n\n")
+        calls = []
+        real_git = self.mod._git
+        self.mod._git = lambda cwd, args, **kw: (calls.append(list(args)), real_git(cwd, args, **kw))[1]
+        try:
+            pub = self._post("/worktree/publish")
+        finally:
+            self.mod._git = real_git
+        self.assertTrue(pub["pushed"], pub)
+        self.assertEqual(self._branch_sha(), _sh_out(wt, "rev-parse", "HEAD"))
+        pushes = [c for c in calls if c and c[0] == "push"]
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0][1], f"--force-with-lease=refs/heads/ai/tw-5:{before}")
+
+    def test_first_publish_leases_on_absent_remote_branch(self):
+        wt = Path(self._post("/worktree/prepare")["worktree_path"])
+        (wt / "feature.py").write_text("f\n")
+        calls = []
+        real_git = self.mod._git
+        self.mod._git = lambda cwd, args, **kw: (calls.append(list(args)), real_git(cwd, args, **kw))[1]
+        try:
+            pub = self._post("/worktree/publish")
+        finally:
+            self.mod._git = real_git
+        self.assertTrue(pub["pushed"], pub)
+        push = [c for c in calls if c and c[0] == "push"][0]
+        self.assertEqual(push[1], "--force-with-lease=refs/heads/ai/tw-5:")
+
+    def test_remote_heads_ignores_broken_git_file_in_cwd(self):
+        """TW-233: Eine Worktree-.git-Datei mit ungültigem gitdir im Testverzeichnis stört nicht."""
+        _sh(self.seed, "push", "origin", "HEAD:refs/heads/ai/probe")
+        broken = self.root / "copy" / "backend"
+        broken.mkdir(parents=True)
+        (broken.parent / ".git").write_text("gitdir: /nonexistent/worktrees/x\n", encoding="utf-8")
+        old_cwd = os.getcwd()
+        os.chdir(broken)
+        self.addCleanup(os.chdir, old_cwd)
+        self.assertIn("refs/heads/ai/probe", _remote_heads(self.origin))
 
     def test_publish_failure_is_reported_as_failure(self):
         res = self._post("/worktree/prepare")
@@ -563,6 +710,25 @@ class WorkerGitRoutesTests(SimpleTestCase):
         self.assertTrue(any("ungepushte" in w for w in health["warnings"]))
         self.assertTrue(any("0005" in w and "ai/tw-1" in w and "ai/tw-2" in w for w in health["warnings"]))
         self.assertEqual(len(health["worktrees"]), 2)
+
+    def test_repo_health_reports_build_profile_of_base_branch(self):
+        """TW-230: /repo/health meldet das versionierte Profil von origin/<base> zurück."""
+        health = self._post("/repo/health")
+        self.assertEqual(health["build_profile"], "")
+        self.assertNotIn("build_profile_error", health)
+        marker = self.seed / self.mod.LEGACY_BUILD_PROFILE_FILE
+        marker.parent.mkdir()
+        marker.write_text("jakarta-angular\n")
+        _sh(self.seed, "add", "-A")
+        _sh(self.seed, "commit", "-m", "Build-Profil (Altpfad)")
+        _sh(self.seed, "push", "origin", "HEAD:main")
+        self.assertEqual(self._post("/repo/health")["build_profile"], "jakarta-angular")
+        marker.write_text("unbekannt\n")
+        _sh(self.seed, "commit", "-am", "kaputtes Profil")
+        _sh(self.seed, "push", "origin", "HEAD:main")
+        broken = self._post("/repo/health")
+        self.assertNotIn("build_profile", broken)
+        self.assertIn("Ungültiges Build-Profil", broken["build_profile_error"])
 
 
 @skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")

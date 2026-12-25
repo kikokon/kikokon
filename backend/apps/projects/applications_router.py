@@ -26,6 +26,8 @@ from .services_release import (
 )
 from .schemas_design import ImplementationTemplateSuggestionOut
 from .schemas import (
+    ReleaseHistoryArtifactsIn,
+    SbomComponentsOut,
     ProjectReleaseOut,
     ProjectReleaseUpdateIn,
     ProjectStageIn,
@@ -619,7 +621,9 @@ def update_application_release(request, application_id: UUID, release_id: UUID, 
 
     app = get_object_or_404(Application, id=application_id)
     rel = get_object_or_404(_app_releases_qs(app), id=release_id)
-    return _serialize_release(update_release_metadata(rel, payload))
+    from .router import request_actor
+
+    return _serialize_release(update_release_metadata(rel, payload, actor=request_actor(request)))
 
 
 @applications_router.delete("/{application_id}/releases/{release_id}")
@@ -669,6 +673,27 @@ def generate_application_release_notes_draft(request, application_id: UUID, rele
     )
     save_user_release_notes_draft(rel)
     return _serialize_release(rel)
+
+
+@applications_router.get("/{application_id}/releases/{release_id}/history-artifacts", response=dict)
+def get_application_history_artifacts(request, application_id: UUID, release_id: UUID):
+    """TW-418: Stand der KI-Erzeugung von Bericht und Diagramm eines Anwendungs-Releases."""
+    from . import release_artifacts
+    from .router import history_artifacts_response
+
+    app = get_object_or_404(Application, id=application_id)
+    rel = get_object_or_404(_app_releases_qs(app), id=release_id)
+    return history_artifacts_response(rel, release_artifacts.view(rel))
+
+
+@applications_router.post("/{application_id}/releases/{release_id}/history-artifacts", response={202: dict})
+def generate_application_history_artifacts(request, application_id: UUID, release_id: UUID, payload: ReleaseHistoryArtifactsIn):
+    """TW-418: Bericht und Diagramm eines Anwendungs-Releases nachträglich per KI erzeugen."""
+    from .router import start_history_artifacts
+
+    app = get_object_or_404(Application, id=application_id)
+    rel = get_object_or_404(_app_releases_qs(app), id=release_id)
+    return start_history_artifacts(request, rel, payload)
 
 
 @applications_router.get("/{application_id}/releases/{release_id}/diagram-suggestion", response=dict)
@@ -778,6 +803,22 @@ def deploy_application_release(
         mark_tasks_done=payload.mark_tasks_done,
         close_tasks=payload.close_tasks,
     )
+
+
+@applications_router.get("/{application_id}/sbom/components", response=SbomComponentsOut)
+def get_application_sbom_components(request, application_id: UUID):
+    """TW-470: Gespeicherte SBOM-Komponentenliste der Anwendung (404 ohne Liste)."""
+    from .sbom import serialize_snapshot
+
+    return serialize_snapshot(get_object_or_404(Application, id=application_id), "application")
+
+
+@applications_router.get("/{application_id}/sbom/download")
+def download_application_sbom(request, application_id: UUID):
+    """TW-470: SBOM der Anwendung als CycloneDX-JSON-Datei."""
+    from .sbom import download_response
+
+    return download_response(get_object_or_404(Application, id=application_id))
 
 
 @applications_router.get("/{application_id}/usage", response=ApplicationLifecycleUsageOut)
@@ -1039,6 +1080,10 @@ def get_application_lifecycle_usage(
         (p for p in primary_projects if p.sbom_components_total is not None or p.sbom_scanner),
         app,
     )
+    from .models import SbomSnapshot
+
+    sbom_source_kind = "application" if isinstance(sbom_source, Application) else "project"
+    sbom_has_components = SbomSnapshot.objects.filter(**{sbom_source_kind: sbom_source}).exists()
 
     return ApplicationLifecycleUsageOut(
         application_id=app.id,
@@ -1069,6 +1114,9 @@ def get_application_lifecycle_usage(
         sbom_vuln_medium=sbom_source.sbom_vuln_medium,
         sbom_vuln_low=sbom_source.sbom_vuln_low,
         sbom_scanner=sbom_source.sbom_scanner or "",
+        sbom_source_kind=sbom_source_kind if (sbom_source.sbom_components_total is not None or sbom_source.sbom_scanner) else "",
+        sbom_source_id=sbom_source.id,
+        sbom_has_components=sbom_has_components,
         by_person=sorted(person_map.values(), key=lambda x: (-x["total_count"], -x["tokens"])),
         by_model=sorted(model_map.values(), key=lambda x: (-x["count"], -x["tokens"])),
         by_purpose=sorted(purpose_map.values(), key=lambda x: (-x["count"], -x["tokens"])),

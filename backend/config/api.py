@@ -7,6 +7,7 @@ from apps.ai_assistant.router import router as ai_router
 from apps.ai_assistant.preview_share_router import router as preview_share_router
 from apps.ai_assistant.mockup_router import router as mockup_router
 from apps.ai_assistant.automation_router import router as automation_router
+from apps.ai_assistant.dashboard_router import router as dashboard_router
 from apps.ai_assistant.brainstorm_router import router as brainstorm_router
 from apps.ai_assistant.skills_router import router as skills_router
 from apps.pulse.router import router as pulse_router
@@ -17,6 +18,7 @@ from apps.collaboration.whiteboard_router import router as whiteboard_router
 from apps.compliance.router import router as compliance_router
 from apps.servicedesk.router import router as servicedesk_router
 from apps.system_settings.router import router as settings_router
+from apps.notifications.router import router as notifications_router
 from apps.system_settings.auth_router import router as auth_router
 from apps.projects.concept_router import router as concepts_router
 from apps.projects.apex_router import router as apex_router
@@ -44,6 +46,7 @@ api.add_router("/ai", ai_router, tags=["Local AI Assistant & Prompts"])
 api.add_router("/preview-shares", preview_share_router)
 api.add_router("/design-mockups", mockup_router)
 api.add_router("/automation", automation_router, tags=["Automatiklauf"])
+api.add_router("/dashboard", dashboard_router)
 api.add_router("/brainstorm", brainstorm_router, tags=["Brainstorming"])
 api.add_router("/skills", skills_router, tags=["KI-Skills"])
 api.add_router("/pulse", pulse_router, tags=["Team Pulse & Friction Feedback"])
@@ -53,6 +56,7 @@ api.add_router("/collaboration/", collaboration_router)
 api.add_router("/whiteboards", whiteboard_router)
 api.add_router("/compliance/", compliance_router)
 api.add_router("/servicedesk/", servicedesk_router)
+api.add_router("/settings/notifications", notifications_router, tags=["Benachrichtigungen"])
 api.add_router("/settings/", settings_router)
 api.add_router("/auth/", auth_router)
 api.add_router("/concepts/", concepts_router)
@@ -76,4 +80,6 @@ def health_check(request):
         "profile": active_profile(settings),
         "stage": active_stage(settings),
         "gemini_configured": bool(gemini_key),
+        # Zeitzone der Instanz (TW-223): Tagesgrenzen in TQL und Zeitstempel im Frontend
+        "time_zone": settings.TIME_ZONE,
     }

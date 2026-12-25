@@ -25,6 +25,7 @@ from ninja.errors import HttpError
 
 from apps.ai_assistant.models import AgentExecutionRun, AutomationRun
 from apps.ai_assistant.run_outcome import is_failed_test_evidence
+from apps.notifications import service as notifications
 from apps.tasks.models import Task
 from apps.tasks.services_forgejo import serialize_pr_operations
 
@@ -54,9 +55,15 @@ ACTION_LABELS = {
     "retry_sync": "Abgleich erneut starten",
     "approve_current_head": "Aktuellen Stand freigeben",
     "merge": "PR mergen",
+    "acknowledge_incident": "Zwischenfall gesehen – fortsetzen",
+    "squash_history": "Commits des Tasks zusammenfassen und neu pushen",
+    "merge_remote_branch": "Forgejo-Stand des Task-Zweigs einarbeiten",
     "cancel": "Automatiklauf abbrechen",
 }
 RUN_ACTIONS = tuple(ACTION_LABELS)
+# Halts mit Fehlerauszug: „Umsetzung erneut starten“ bessert mit dem Auszug im Prompt nach (TW-514).
+REWORK_HALT_CODES = ("CI_FAILED", "TESTS_FAILED", "VERIFY_FAILED", "SECRET_FOUND", "SECRET_HISTORY")
+SECRET_HALT_CODES = ("SECRET_FOUND", "SECRET_HISTORY")
 
 
 class AutomationError(ValueError):
@@ -125,20 +132,24 @@ def _halt(run: AutomationRun, code: str, reason: str, actions: List[str]) -> str
         run.halt_reason = run.halt_reason[:2000]
     run.halt_actions = [a for a in actions if a != "cancel"] + ["cancel"]
     _log(run, f"Halt: {run.halt_reason}", "HALT")
-    AutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
+    halted = AutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
         state="HALTED", step=run.step, halt_code=run.halt_code, halt_reason=run.halt_reason,
         halt_actions=run.halt_actions, history=run.history, context=run.context, updated_at=timezone.now(),
     )
+    if halted:
+        notifications.emit("halt", run, code=code, text=run.halt_reason, aktionen=run.halt_actions)
     return STOP
 
 
 def _finish(run: AutomationRun, note: str) -> str:
     run.state = "DONE"
     _log(run, note, "DONE")
-    AutomationRun.objects.filter(pk=run.pk, state__in=AutomationRun.OPEN_STATES).update(
+    done = AutomationRun.objects.filter(pk=run.pk, state__in=AutomationRun.OPEN_STATES).update(
         state="DONE", halt_code="", halt_reason="", halt_actions=[], history=run.history,
         finished_at=timezone.now(), updated_at=timezone.now(),
     )
+    if done:
+        notifications.halt_ended(run, "erledigt")
     return STOP
 
 
@@ -380,19 +391,42 @@ def _step_start(run: AutomationRun, task: Task) -> str:
     return _goto(run, "IMPLEMENT")
 
 
+def _skill_label(skill_id: str) -> str:
+    from apps.ai_assistant.skills_registry import SUPERPOWERS_SKILLS
+
+    if skill_id == "test-driven-development":
+        return "TDD"
+    meta = SUPERPOWERS_SKILLS.get(skill_id) or {}
+    return str(meta.get("name") or skill_id)
+
+
 def _start_implementation(
     run: AutomationRun, task: Task, extra_instruction: str = "", *, timeout_completion: bool = False,
     profile_id: Optional[str] = None,
 ) -> AgentExecutionRun:
     from apps.ai_assistant.router import enrich_task_prompt, start_background_cli_run
-    from apps.ai_assistant.skills_registry import get_default_implementation_skill_id, is_refinement_skill
+    from apps.ai_assistant.skills_registry import (
+        get_default_implementation_skill_id, is_automation_default_skill, is_refinement_skill,
+    )
 
     check = _is_check(task)
-    skill = task.required_skill or "none"
-    if is_refinement_skill(skill) and not check:
+    skill = (task.required_skill or "").strip() or "none"
+    previous = getattr(run, "execution_run", None) if timeout_completion else None
+    if previous is not None and not check:
+        # Der Abschlusslauf setzt den vorigen Lauf fort und nutzt denselben Skill (TW-511)
+        skill = previous.skill_used or skill
+    elif is_refinement_skill(skill) and not check:
         skill = get_default_implementation_skill_id()
     elif getattr(task, "ui_phase", None) == Task.UiPhase.UMSETZUNG and skill in ("dummy-web", "dummy-apex", "dummy-device-sim") and not check:
         skill = get_default_implementation_skill_id()
+    elif skill == "none" and not check:
+        # TW-511: Ohne Skill am Task gilt der eingestellte Standard; der Task selbst bleibt unverändert.
+        default = (_settings().automation_default_skill or "").strip() or "none"
+        if not is_automation_default_skill(default):
+            default = get_default_implementation_skill_id()
+        if default != "none":
+            skill = default
+            _log(run, f"Skill: {_skill_label(skill)} (Standard für Automatikläufe, am Task war kein Skill gesetzt)")
     instruction = "\n\n".join(p for p in ((run.instruction or "").strip(), extra_instruction.strip()) if p)
     repo = _repo(task)
     prompt = enrich_task_prompt(task, build_implementation_prompt(task, instruction), skill, in_worktree=not check)
@@ -429,7 +463,8 @@ def _step_implement(run: AutomationRun, task: Task) -> str:
     ctx = dict(run.context or {})
     ctx["implementation_profile"] = profile_id
     execution = _start_implementation(run, task, ctx.get("extra_instruction", ""), profile_id=profile_id)
-    for key in ("accept_result", "accept_no_tests", "synced", "sync_run_id"):
+    # Jeder neue Umsetzungs- bzw. Nachbesserungslauf bekommt wieder genau einen Abschlusslauf (TW-514)
+    for key in ("accept_result", "accept_no_tests", "synced", "sync_run_id", "timeout_completion_started"):
         ctx.pop(key, None)
     run.context = ctx
     run.execution_run = execution
@@ -503,6 +538,16 @@ def _step_evaluate(run: AutomationRun, task: Task) -> str:
     if execution.status == "PENDING":
         reconcile_stale_pending_runs()
         return WAIT
+    from apps.ai_assistant.incidents import has_open_incidents, incident_lines
+
+    if has_open_incidents(execution):  # TW-507: vor jeder weiteren Bewertung bestätigen lassen
+        listing = "\n".join(f"- {line}" for line in incident_lines(execution.incidents))
+        return _halt(
+            run, "INCIDENT",
+            f"Der KI-Lauf meldet einen Zwischenfall:\n{listing}\n"
+            "Bitte prüfen, bei Bedarf einen Folgetask anlegen und den Zwischenfall als gesehen bestätigen.",
+            ["acknowledge_incident"],
+        )
     ctx = dict(run.context or {})
     run.context = ctx
     summary = _first_line(execution.summary)
@@ -542,7 +587,12 @@ def _step_evaluate(run: AutomationRun, task: Task) -> str:
         actions = ["retry_run"]
         if execution.worktree_has_changes and task.status == "IN_PROGRESS":
             actions.append("accept_result")
-        return _halt(run, "RUN_WARNING", f"Die Umsetzung endete mit einer Warnung: {summary or 'ohne Meldung'}", actions)
+        reason = f"Die Umsetzung endete mit einer Warnung: {summary or 'ohne Meldung'}"
+        if execution.worktree_has_changes:
+            reason += "\nIm Worktree liegen ungesicherte Änderungen (nicht gepusht)."
+            if "accept_result" in actions:
+                reason += " „Ergebnis übernehmen“ gibt sie frei, „Umsetzung erneut starten“ setzt darauf auf."
+        return _halt(run, "RUN_WARNING", reason, actions)
     if _is_check(task):
         return _finish(run, "Prüfaufgabe ausgeführt. Der Bericht steht als Kommentar am Task.")
     if task.status != "IN_PROGRESS":
@@ -631,13 +681,91 @@ def _step_sync(run: AutomationRun, task: Task) -> str:
     return NEXT if _commit(run, "worktree_path", "branch", "base_branch", "step") else STOP
 
 
+def _secret_scan_text(scan: Dict[str, Any]) -> str:
+    from apps.cicd.ci_log import format_excerpt
+
+    return format_excerpt({
+        "secret_findings": scan.get("findings") or [], "history_only": scan.get("state") == "history",
+    })
+
+
+def _squash_before_publish(run: AutomationRun, task: Task, ctx: Dict[str, Any]) -> Optional[str]:
+    """Führt „Commits des Tasks zusammenfassen und neu pushen“ aus (TW-514). None = weiter mit Freigeben."""
+    from apps.ai_assistant.sandbox_service import TaskWorktreeService
+
+    request = ctx.pop("squash_request", None)
+    if not isinstance(request, dict):
+        return None
+    result = TaskWorktreeService(auto_wake=True).squash_branch(task, expected_head=str(request.get("expected_head") or ""))
+    if not result.get("success"):
+        run.context = ctx
+        return _halt(
+            run, "SQUASH_FAILED",
+            f"Zusammenfassen der Commits nicht möglich: {result.get('message') or 'ohne Meldung'}",
+            ["resume", "retry_run"],
+        )
+    old_head = str(result.get("old_head") or "")[:12]
+    new_head = str(result.get("head_sha") or "")[:12]
+    _log(
+        run,
+        f"Commits zusammengefasst von {request.get('requested_by') or 'unbekannt'}: {result.get('squashed_commits')} "
+        f"Commit(s), {old_head} → {new_head}, Inhalt unverändert, Push mit --force-with-lease"
+        f"{'' if result.get('worktree_updated', True) else ', Worktree NICHT umgestellt'}.",
+        "ACTION",
+    )
+    for key in ("secret_scan", "secret_fix_started", "ci_failure", "no_new_stand_sha", "ci_halt_head_sha"):
+        ctx.pop(key, None)
+    run.context = ctx
+    if result.get("head_sha"):
+        run.context["squashed_head_sha"] = str(result["head_sha"])
+    return None if _commit(run) else STOP
+
+
+def _secret_scan_halt(run: AutomationRun, task: Task, ctx: Dict[str, Any], scan: Dict[str, Any]) -> str:
+    """Fund des Vorab-Secret-Scans (kein Push): einmal selbst nachbessern, sonst anhalten (TW-514)."""
+    state = scan.get("state")
+    ctx["secret_scan"] = {"state": state, "findings": list(scan.get("findings") or [])[:50]}
+    text = _secret_scan_text(ctx["secret_scan"])
+    if state == "history":
+        run.context = ctx
+        return _halt(
+            run, "SECRET_HISTORY",
+            "Vorab-Secret-Scan vor dem Push: Der aktuelle Stand ist sauber, ein früherer Commit des Tasks enthält "
+            f"aber noch mögliche Zugangsdaten. Nichts gepusht.\n{text}",
+            ["squash_history", "retry_run"],
+        )
+    if not ctx.get("secret_fix_started") and not _is_check(task):
+        problem = _rework_if_published(run, task)
+        if not problem:
+            ctx["secret_fix_started"] = True
+            ctx["extra_instruction"] = (
+                "Nachbesserung nach dem Vorab-Secret-Scan (gitleaks, gleiche Konfiguration wie die CI): Der Stand im "
+                f"Worktree enthält mögliche Zugangsdaten. Nichts wurde gepusht.\n{text}\n"
+                "Entferne die Werte aus dem Worktree (auch aus Tests und Fixtures) und setze Testwerte zur Laufzeit "
+                "zusammen. Nicht committen und nicht pushen; das übernimmt der Automatiklauf."
+            )
+            run.context = ctx
+            return _goto(run, "IMPLEMENT", "Vorab-Secret-Scan: Fund im aktuellen Stand – Nachbesserung gestartet (kein Push).")
+    run.context = ctx
+    return _halt(
+        run, "SECRET_FOUND",
+        f"Vorab-Secret-Scan vor dem Push: mögliche Zugangsdaten im aktuellen Stand. Nichts gepusht.\n{text}",
+        ["retry_run", "resume"],
+    )
+
+
 def _step_publish(run: AutomationRun, task: Task) -> str:
     from apps.ai_assistant.router import publish_task_worktree
 
     ctx = dict(run.context or {})
+    squashed = _squash_before_publish(run, task, ctx)
+    if squashed is not None:
+        return squashed
+    ctx = dict(run.context or {})
     pending = ctx.pop("build_check", "")
+    merge_remote = bool(ctx.pop("merge_remote_branch", False))  # TW-515: nur einmal, auf Wunsch des Menschen
     try:
-        result = publish_task_worktree(task, build_check=pending)
+        result = publish_task_worktree(task, build_check=pending, merge_remote=merge_remote)
     except HttpError as exc:
         return _halt(run, "PUBLISH_FAILED", str(exc), ["resume"])
     if result.get("build_check"):
@@ -648,7 +776,21 @@ def _step_publish(run: AutomationRun, task: Task) -> str:
         return WAIT if _commit(run) else STOP
     run.context = ctx
     if not result.get("success"):
+        scan = result.get("secret_scan")
+        if isinstance(scan, dict) and scan.get("state") in ("current", "history"):
+            return _secret_scan_halt(run, task, ctx, scan)
+        if result.get("branch_diverged"):
+            # TW-515: Forgejo-Branch hat Commits, die im Worktree fehlen – nichts überschreiben
+            return _halt(
+                run, "BRANCH_DIVERGED",
+                f"{result.get('message') or 'Task-Zweig auf Forgejo und Worktree sind auseinandergelaufen.'}\n"
+                "Auflösen: „Forgejo-Stand des Task-Zweigs einarbeiten“ (Merge im Worktree, nichts geht verloren) "
+                "oder den Zweig von Hand bereinigen und „Erneut prüfen und fortsetzen“.",
+                ["merge_remote_branch", "resume"],
+            )
         return _halt(run, "PUBLISH_FAILED", result.get("message") or "Freigeben ist fehlgeschlagen.", ["resume"])
+    for key in ("secret_scan", "secret_fix_started"):
+        ctx.pop(key, None)
     ctx["ci_wait_started_at"] = timezone.now().isoformat()
     ctx["pr_number"] = result.get("pr_number")
     ctx["pr_url"] = result.get("pr_url") or ""
@@ -702,6 +844,51 @@ def build_ci_failure_details(pr: Dict[str, Any], ci: Dict[str, Any], previous_fa
         "same_as_last_failure": same,
         "stand_label": stand_label,
     }
+
+
+def ci_log_excerpt(task: Task, details: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Auszug aus dem Log des fehlgeschlagenen Jobs (TW-514). Fehler beim Abruf werden vermerkt, nie geworfen.
+
+    Bei Funden des Secret-Scans prüft der Worker den aktuellen PR-Stand: Ist er sauber, steckt der Fund nur
+    noch in einem früheren Commit (history_only=True).
+    """
+    from apps.cicd.ci_log import extract_ci_log_excerpt, unavailable_excerpt
+    from apps.tasks.services_forgejo import fetch_ci_job_log
+
+    run_url = str(details.get("run_url") or "").strip()
+    job = str(details.get("failed_job") or "").strip()
+    if not run_url:
+        return None
+    try:
+        text = fetch_ci_job_log(task, run_url, job)
+    except Exception as exc:  # Abruf ist Zusatzinformation; der Halt kommt trotzdem
+        logger.info("CI-Log für Task %s nicht abrufbar: %s", task.pk, exc)
+        return unavailable_excerpt(str(exc) or "Job-Log nicht abrufbar.", job=job)
+    excerpt = extract_ci_log_excerpt(text, job=job)
+    if excerpt["secret_findings"]:
+        excerpt["history_only"] = _secret_findings_history_only(task, str(details.get("sha") or ""))
+    return excerpt
+
+
+def _secret_findings_history_only(task: Task, head_sha: str) -> Optional[bool]:
+    """True = aktueller PR-Stand ohne Fund; None = nicht feststellbar (Worker, anderer Stand)."""
+    from apps.ai_assistant.sandbox_service import TaskWorktreeService
+
+    try:
+        scan = TaskWorktreeService(auto_wake=True).secret_scan_head(task)
+    except Exception as exc:
+        logger.info("Secret-Scan am Worker für Task %s nicht möglich: %s", task.pk, exc)
+        return None
+    if not scan.get("supported") or not head_sha:
+        return None
+    if str(scan.get("head_sha") or "").strip().lower() != head_sha.strip().lower():
+        return None
+    state = (scan.get("current") or {}).get("state")
+    if state == "clean":
+        return True
+    if state == "findings":
+        return False
+    return None
 
 
 def _no_new_stand_note(head_sha: str) -> str:
@@ -784,6 +971,9 @@ def build_pr_ci_details(
     same: Optional[bool] = None
     stand_label = ""
     previous_sha = ""
+    log_excerpt = None
+    if recorded and head_sha and str(recorded.get("sha") or "").strip().lower() == head_sha.lower():
+        log_excerpt = recorded.get("log_excerpt") if isinstance(recorded.get("log_excerpt"), dict) else None
     if last_failed and head_sha:
         if recorded and str(recorded.get("sha") or "").strip().lower() == head_sha.lower():
             same = recorded.get("same_as_last_failure")
@@ -803,6 +993,7 @@ def build_pr_ci_details(
         "previous_sha7": previous_sha[:7] if previous_sha else "",
         "same_as_last_failure": same,
         "stand_label": stand_label,
+        "log_excerpt": log_excerpt if ci.get("state") == "failure" else None,
     }
 
 
@@ -979,13 +1170,23 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
         if details["sha"]:
             ctx["last_failed_ci_sha"] = details["sha"]
             ctx["ci_halt_head_sha"] = details["sha"]
+        excerpt = ci_log_excerpt(task, details)
+        if excerpt is not None:
+            details["log_excerpt"] = excerpt
         ctx["ci_failure"] = details
         ctx.pop("no_new_stand_sha", None)
         run.context = ctx
-        return _halt(
-            run, "CI_FAILED", format_ci_failure_reason(number, ci, details, no_new_stand=no_new_stand),
-            ["restart_ci", "retry_run", "resume"],
-        )
+        actions = ["restart_ci", "retry_run", "resume"]
+        if excerpt and excerpt.get("history_only") is True:
+            actions.insert(0, "squash_history")
+        reason = format_ci_failure_reason(number, ci, details, no_new_stand=no_new_stand)
+        if excerpt:
+            from apps.cicd.ci_log import format_excerpt
+
+            summary = format_excerpt(excerpt, limit=1200)
+            if summary:
+                reason = f"{reason}\n{summary}"
+        return _halt(run, "CI_FAILED", reason, actions)
     if state == "success":
         changed_ctx = False
         for key in ("ci_failure", "no_new_stand_sha", "ci_halt_head_sha"):
@@ -1361,6 +1562,7 @@ def _resume_quota_pauses(now) -> int:
             history=run.history, updated_at=now, heartbeat_at=now, driver_token=token,
         )
         if claimed:
+            notifications.halt_ended(run, "fortgesetzt")
             run_in_background(_drive, run.id, token)
             resumed += 1
     return resumed
@@ -1425,6 +1627,10 @@ def _watchdog_loop() -> None:
             tick()
         except Exception:
             logger.exception("Worker-Release-Update konnte nicht fortgesetzt werden")
+        try:
+            notifications.tick()  # TW-412: liegengebliebene Benachrichtigungen (auch nach Neustart)
+        except Exception:
+            logger.exception("Benachrichtigungen konnten nicht versendet werden")
         finally:
             close_old_connections()
 
@@ -1583,6 +1789,27 @@ def _apply_merge_action(run: AutomationRun, actor: str) -> AutomationRun:
     return refresh(run)
 
 
+def _rework_instruction(run: AutomationRun, ctx: Dict[str, Any]) -> str:
+    """Prompt der Nachbesserung: Haltmeldung plus Auszug aus dem CI-Log bzw. Vorab-Scan (ohne Werte, TW-514)."""
+    from apps.cicd.ci_log import format_excerpt, redact
+
+    reason = redact(run.halt_reason or "")
+    failure = ctx.get("ci_failure") if isinstance(ctx.get("ci_failure"), dict) else {}
+    excerpt = failure.get("log_excerpt") if run.halt_code == "CI_FAILED" else None
+    detail = ""
+    if isinstance(excerpt, dict):
+        detail = format_excerpt(excerpt)
+        reason = reason.split("\n", 1)[0]  # der Auszug folgt vollständig
+    elif run.halt_code in SECRET_HALT_CODES and isinstance(ctx.get("secret_scan"), dict):
+        detail = _secret_scan_text(ctx["secret_scan"])
+        reason = reason.split("\n", 1)[0]
+    parts = [f"Nachbesserung: {reason}"]
+    if detail:
+        parts.append(detail)
+    parts.append("Behebe die Ursache auf dem bestehenden Stand im Worktree.")
+    return "\n".join(parts)
+
+
 def apply_action(
     run: AutomationRun,
     action: str,
@@ -1604,6 +1831,7 @@ def apply_action(
             updated_at=timezone.now(),
         )
         run.refresh_from_db()
+        notifications.halt_ended(run, "abgebrochen")
         _wake_concept_runs(run.task_id)
         return run
     if run.state != "HALTED" or action not in (run.halt_actions or []):
@@ -1656,10 +1884,8 @@ def apply_action(
             raise AutomationError(problem)
         for key in ("ci_dispatch", "check_worktree_before_ci", "no_new_stand_sha", "pending_reapprove", "stale_approval_sha"):
             ctx.pop(key, None)
-        if run.halt_code in ("CI_FAILED", "TESTS_FAILED", "VERIFY_FAILED"):
-            ctx["extra_instruction"] = (
-                f"Nachbesserung: {run.halt_reason} Behebe die Ursache auf dem bestehenden Stand im Worktree."
-            )
+        if run.halt_code in REWORK_HALT_CODES:
+            ctx["extra_instruction"] = _rework_instruction(run, ctx)
         elif run.halt_code in ("QUOTA", "RUN_FAILED", "RUN_WARNING") and not _is_check(task) and (
             run.worktree_path
             or (
@@ -1672,8 +1898,30 @@ def apply_action(
                 "und führe die Umsetzung darauf weiter."
             )
         step_now = "IMPLEMENT"
+    elif action == "squash_history":
+        # Nur über den Worker: Feature-Branch, Tree-Vergleich, Secret-Scan, --force-with-lease (TW-514)
+        if task.forgejo_pr_merged:
+            raise AutomationError("Der Pull-Request ist bereits gemergt.")
+        ctx["squash_request"] = {
+            "expected_head": str(ctx.get("ci_halt_head_sha") or "") if run.halt_code == "CI_FAILED" else "",
+            "requested_by": actor or "unbekannt",
+            "requested_at": timezone.now().isoformat(),
+        }
+        for key in ("ci_dispatch", "check_worktree_before_ci", "build_check"):
+            ctx.pop(key, None)
+        step_now = "PUBLISH"
+    elif action == "merge_remote_branch":
+        ctx["merge_remote_branch"] = True
+        ctx.pop("build_check", None)
+        step_now = "PUBLISH"
     elif action == "accept_result":
         ctx["accept_result"] = True
+        step_now = "EVALUATE"
+    elif action == "acknowledge_incident":
+        from apps.ai_assistant.incidents import acknowledge
+
+        if run.execution_run_id:
+            acknowledge(AgentExecutionRun(pk=run.execution_run_id), actor)
         step_now = "EVALUATE"
     elif action == "continue_without_tests":
         ctx["accept_no_tests"] = True
@@ -1723,6 +1971,7 @@ def apply_action(
     if not changed:
         raise AutomationError("Der Halt wurde inzwischen schon beantwortet.")
     run.refresh_from_db()
+    notifications.halt_ended(run, "fortgesetzt")
     _spawn(run)
     _wake_concept_runs(run.task_id)
     return run
@@ -1744,6 +1993,7 @@ def continue_after_answer(task: Task, followup: AgentExecutionRun, actor: str = 
     if not changed:
         return False
     run.refresh_from_db()
+    notifications.halt_ended(run, "fortgesetzt")
     _spawn(run)
     _wake_concept_runs(run.task_id)
     return True
@@ -1785,7 +2035,7 @@ def serialize(run: AutomationRun) -> Dict[str, Any]:
         "steps": steps,
         "halt_code": run.halt_code,
         "halt_reason": run.halt_reason,
-        "halt_actions": [{"id": a, "label": ACTION_LABELS.get(a, a)} for a in (run.halt_actions or [])],
+        "halt_actions": [{"id": a, "label": _action_label(run, a)} for a in (run.halt_actions or [])],
         "profile_id": run.profile_id or ctx.get("implementation_profile") or "",
         "only_profile": run.only_profile,
         "instruction": run.instruction,
@@ -1800,6 +2050,11 @@ def serialize(run: AutomationRun) -> Dict[str, Any]:
             if run.state == "HALTED" and run.halt_code == "CI_FAILED" and isinstance(ctx.get("ci_failure"), dict)
             else None
         ),
+        "secret_scan": (
+            ctx.get("secret_scan")
+            if run.state == "HALTED" and run.halt_code in SECRET_HALT_CODES and isinstance(ctx.get("secret_scan"), dict)
+            else None
+        ),
         "question": _open_question(run),
         # Merge, Test und Prod getrennt (aus Nachweisen): Der Halt vor „PR mergen“ ist nicht das Ende der Auslieferung
         "delivery": _delivery(task),
@@ -1809,6 +2064,12 @@ def serialize(run: AutomationRun) -> Dict[str, Any]:
         "updated_at": run.updated_at,
         "finished_at": run.finished_at,
     }
+
+
+def _action_label(run: AutomationRun, action: str) -> str:
+    if action == "retry_run" and run.halt_code in REWORK_HALT_CODES:
+        return "Erneut prüfen und nachbessern"
+    return ACTION_LABELS.get(action, action)
 
 
 def _delivery(task: Task) -> Dict[str, Any]:

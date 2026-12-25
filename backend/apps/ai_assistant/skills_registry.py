@@ -315,16 +315,6 @@ def estimate_token_weight(text: str) -> str:
 
 
 
-# TW-491-Übergang (entfernen ab 2027-03-31): alte Skill-Kennungen aus Frontend-Ständen,
-# gespeicherten Anpassungen und Tasks werden auf die neue Kennung abgebildet.
-LEGACY_SKILL_IDS: Dict[str, str] = {"threadweaver-help": "kikokon-help"}
-
-
-def canonical_skill_id(skill_id: str) -> str:
-    """Neue Skill-Kennung zu einer (ggf. alten) Kennung."""
-    return LEGACY_SKILL_IDS.get(skill_id or "", skill_id)
-
-
 class SkillRegistry(Mapping):
     """Alle Skills als Wörterbuch: die eingebauten (mit angepasstem Text) plus die selbst angelegten.
 
@@ -346,9 +336,7 @@ class SkillRegistry(Mapping):
         for meta in skills.values():
             meta.update(builtin=True, customized=False, source="")
         for row in self._rows():
-            row_id = canonical_skill_id(row.skill_id)
-            if row_id != row.skill_id and row_id in skills and skills[row_id]["customized"]:
-                continue  # Anpassung unter neuer Kennung hat Vorrang vor der alten
+            row_id = row.skill_id
             if row_id in skills:
                 meta = skills[row_id]
                 if row.name.strip():
@@ -431,7 +419,7 @@ def parse_skill_markdown(text: str) -> Tuple[str, str, str]:
 
 def get_skill_instruction(skill_id: str) -> str:
     """Return the concise instruction prompt for a given skill id."""
-    skill = SUPERPOWERS_SKILLS.get(canonical_skill_id(skill_id))
+    skill = SUPERPOWERS_SKILLS.get(skill_id)
     if skill:
         return skill["instruction"]
     return ""
@@ -535,6 +523,14 @@ def get_default_implementation_skill_id() -> str:
         if meta.get("is_implementation_default"):
             return skill_id
     return "test-driven-development"
+
+
+def is_automation_default_skill(skill_id: str) -> bool:
+    """TW-511: Als Standard für Automatikläufe taugen nur Umsetzungs-Skills (oder "none")."""
+    if skill_id == "none":
+        return True
+    meta = SUPERPOWERS_SKILLS.get(skill_id) if skill_id else None
+    return bool(meta and meta.get("phase") in ("IMPLEMENTATION", "ANY"))
 
 
 def is_refinement_skill(skill_id: Optional[str] if False else str) -> bool:

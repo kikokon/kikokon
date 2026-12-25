@@ -11,6 +11,8 @@ WORKDIR /app
 
 # Install essential system dependencies (curl for healthcheck, pango for WeasyPrint,
 # openssh-client für Container-Stages per SSH mit geprüftem Hostschlüssel, TW-205)
+# Kein gcc/libc6-dev (TW-502): pip installiert nur Wheels (--only-binary=:all:), es wird nichts
+# kompiliert; ohne die Compiler-Pakete fällt auch linux-libc-dev aus dem Image.
 # Der signierte Debian-Snapshot fixiert auch alle transitiven APT-Abhängigkeiten.
 # Historische Release-Dateien behalten ihre Signaturprüfung, aber kein Ablaufdatum.
 RUN printf '%s\n' \
@@ -22,8 +24,6 @@ RUN printf '%s\n' \
     && apt-get update && apt-get install -y --no-install-recommends \
     curl=8.14.1-2+deb13u7 \
     openssh-client=1:10.0p1-7+deb13u4 \
-    gcc=4:14.2.0-1 \
-    libc6-dev=2.41-12+deb13u6 \
     libpango-1.0-0=1.56.3-1 \
     libharfbuzz0b=10.2.0-1+deb13u1 \
     libpangoft2-1.0-0=1.56.3-1 \

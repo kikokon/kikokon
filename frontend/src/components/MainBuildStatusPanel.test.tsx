@@ -52,7 +52,7 @@ const RED_DIVERGING_STATUS: MainBuildStatus = {
     deployed_to_pi: false,
     image_tag: '',
     failed_job: 'frontend-tests',
-    run_url: 'http://forgejo.test/team/ai-taskmanager/actions/runs/545',
+    run_url: 'http://forgejo.test/team/kikokon/actions/runs/545',
     duration_seconds: 0,
     task_count: 0,
     created_at: '2026-12-20T14:00:00Z',
@@ -115,7 +115,7 @@ describe('MainBuildStatusPanel (TW-402)', () => {
     expect(screen.getByText(/frontend-tests/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /CI-Lauf öffnen/ })).toHaveAttribute(
       'href',
-      'http://forgejo.test/team/ai-taskmanager/actions/runs/545',
+      'http://forgejo.test/team/kikokon/actions/runs/545',
     );
     expect(screen.getByRole('button', { name: 'main-Build neu starten' })).toBeEnabled();
   });
@@ -147,7 +147,7 @@ describe('MainBuildStatusPanel (TW-402)', () => {
     apiMock.restartMainBuild.mockResolvedValue({
       success: true,
       message: 'main-Build auf Forgejo neu gestartet.',
-      run_url: 'http://forgejo.test/team/ai-taskmanager/actions/runs/546',
+      run_url: 'http://forgejo.test/team/kikokon/actions/runs/546',
       dispatched_at: '2026-12-20T14:20:00Z',
     });
 
@@ -167,7 +167,7 @@ describe('MainBuildStatusPanel (TW-402)', () => {
     expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining('main-Build auf Forgejo neu gestartet.'));
 
     const dispatchLink = await screen.findByRole('link', { name: /Neuen Lauf öffnen/ });
-    expect(dispatchLink).toHaveAttribute('href', 'http://forgejo.test/team/ai-taskmanager/actions/runs/546');
+    expect(dispatchLink).toHaveAttribute('href', 'http://forgejo.test/team/kikokon/actions/runs/546');
     expect(screen.getByRole('button', { name: 'main-Build neu starten' })).toBeDisabled();
   });
 });

@@ -1,4 +1,7 @@
-"""Phase 4.2: Kommentare nach Zweck – Hinweis, Anweisung, Vorprüfung."""
+"""Phase 4.2: Kommentare nach Zweck – Hinweis, Anweisung, Vorprüfung.
+
+Wie Kommentare in den Prompt der Umsetzung gehen, prüft seit TW-513 tests_include_comments.
+"""
 import json
 from datetime import timedelta
 from unittest.mock import patch
@@ -8,17 +11,9 @@ from django.test import TestCase
 from django.utils import timezone
 
 from apps.ai_assistant.blocker_context import build_blocker_section
-from apps.ai_assistant.task_comments import (
-    PRECHECK_MARKER,
-    SECTION_MARKER,
-    add_task_comments,
-    build_comment_section,
-    build_precheck_section,
-)
 from apps.collaboration.models import Comment, UserProfile
 from apps.collaboration.services import post_comment
 from apps.projects.models import Project
-from apps.system_settings.models import SystemSettings
 from apps.tasks.models import Task, TaskLink
 
 
@@ -32,69 +27,6 @@ class CommentKindInPromptTests(TestCase):
     def setUp(self):
         self.project = Project.objects.create(name="P", repo_path="/home/runner/tw")
         self.task = Task.objects.create(title="Releases", project=self.project, status="IN_PROGRESS")
-
-    def test_precheck_is_context_and_never_a_binding_hint(self):
-        """C7: „nur lesen“ aus der Vorprüfung darf nicht als Vorgabe in der Umsetzung landen."""
-        _comment(self.task, "Morgan", "@claude prüfe das bitte, nur lesen, nichts ändern", 1, kind="VORPRUEFUNG")
-        _comment(self.task, "Claude Code CLI", "Befund: Feld fehlt im Schema.", 2, kind="VORPRUEFUNG", is_ai_agent=True)
-        _comment(self.task, "Morgan", "Feld als Pflichtfeld anlegen", 3)
-        hints = build_comment_section(self.task)
-        self.assertIn("Feld als Pflichtfeld", hints)
-        self.assertNotIn("nur lesen", hints)
-        self.assertNotIn("Befund", hints)
-        precheck = build_precheck_section(self.task)
-        self.assertIn(PRECHECK_MARKER, precheck)
-        self.assertIn("galten für die Prüfung", precheck)
-        self.assertIn("nur lesen, nichts ändern", precheck)
-        self.assertIn("Claude Code CLI (KI)", precheck)
-        self.assertLess(precheck.index("prüfe das bitte"), precheck.index("Befund"))
-
-    def test_prompt_gets_both_sections_once(self):
-        _comment(self.task, "Morgan", "Vorgabe A", 1)
-        _comment(self.task, "Claude Code CLI", "Befund B", 2, kind="VORPRUEFUNG", is_ai_agent=True)
-        prompt = add_task_comments("Auftrag", self.task)
-        self.assertLess(prompt.index(SECTION_MARKER), prompt.index(PRECHECK_MARKER))
-        self.assertEqual(add_task_comments(prompt, self.task), prompt)
-        self.assertEqual(prompt.count("Befund B"), 1)
-
-    def test_only_precheck_comments_still_reach_the_prompt(self):
-        _comment(self.task, "Claude Code CLI", "Befund B", 1, kind="VORPRUEFUNG", is_ai_agent=True)
-        prompt = add_task_comments("Auftrag", self.task)
-        self.assertNotIn(SECTION_MARKER, prompt)
-        self.assertIn(PRECHECK_MARKER, prompt)
-
-    def test_plain_ai_answers_and_system_comments_stay_out(self):
-        """Alte KI-Antworten (Art Hinweis) und Systemkommentare gehen wie bisher nicht mit."""
-        _comment(self.task, "Claude Code CLI", "Alte Antwort", 1, is_ai_agent=True)
-        _comment(self.task, "ThreadWeaver Guard", "Guard", 2, kind="VORPRUEFUNG", is_ai_agent=True)
-        self.assertEqual(add_task_comments("Auftrag", self.task), "Auftrag")
-
-    def test_instruction_is_marked_and_survives_the_budget(self):
-        _comment(self.task, "Morgan", "Zuerst die Migration schreiben", 1, kind="ANWEISUNG", author_authenticated=True)
-        for i in range(8):
-            _comment(self.task, "Morgan", f"Hinweis {i} " + "x" * 1400, 2 + i)
-        section = build_comment_section(self.task)
-        self.assertIn("ANWEISUNG · Morgan", section)
-        self.assertIn("Zuerst die Migration schreiben", section)
-        self.assertIn("gehen jedem Hinweis vor", section)
-        self.assertNotIn("Hinweis 0 ", section)  # der älteste Hinweis fällt dem Platz zum Opfer
-        self.assertIn("Hinweis 7 ", section)
-
-    def test_no_instruction_keeps_the_known_header(self):
-        _comment(self.task, "Morgan", "Vorgabe", 1)
-        self.assertNotIn("ANWEISUNG", build_comment_section(self.task))
-
-    def test_precheck_respects_the_off_switch_and_its_own_cap(self):
-        for i in range(9):
-            _comment(self.task, "Claude Code CLI", f"Befund {i}", i, kind="VORPRUEFUNG", is_ai_agent=True)
-        section = build_precheck_section(self.task)
-        self.assertIn("Befund 8", section)
-        self.assertIn("Befund 3", section)
-        self.assertNotIn("Befund 2", section)
-        cfg = SystemSettings.get_solo()
-        cfg.ai_prompt_task_comments_max = 0
-        cfg.save()
-        self.assertEqual(build_precheck_section(self.task), "")
 
     def test_precheck_of_a_blocker_is_not_its_result(self):
         blocker = Task.objects.create(title="Vorgänger", project=self.project, status="DONE")

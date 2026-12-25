@@ -9,7 +9,7 @@ from ninja.errors import HttpError
 
 from apps.ai_assistant import automation
 from apps.ai_assistant.models import AutomationRun
-from apps.ai_assistant.schemas import CiDetailsOut
+from apps.ai_assistant.schemas import CiDetailsOut, SecretScanOut
 from apps.tasks.models import Task
 from config.legacy_names import request_header
 
@@ -40,6 +40,8 @@ class AutomationRunOut(Schema):
     pr_url: str = ""
     # Angaben zum fehlgeschlagenen CI-Stand bei Halt CI_FAILED (TW-403)
     ci_failure: Optional[CiDetailsOut] = None
+    # Fund des Vorab-Secret-Scans bei Halt SECRET_FOUND/SECRET_HISTORY (TW-514)
+    secret_scan: Optional[SecretScanOut] = None
     # Offene Rückfrage der KI, an der der Lauf hält (Antwort direkt am Task möglich)
     question: Optional[Dict[str, Any]] = None
     delivery: Dict[str, Any] = {}
@@ -149,6 +151,175 @@ def act_on_automation_run(request, run_id: UUID, payload: AutomationActionIn):
     except automation.AutomationError as exc:
         raise HttpError(409, str(exc))
     return _out(_runs().get(pk=run.pk))
+
+
+# ---------------------------------------------------------------------------
+# Zentrale Übersicht aller Automatikläufe und der Warteschlange (TW-496)
+# ---------------------------------------------------------------------------
+
+class OverviewActionOut(Schema):
+    id: str
+    label: str
+
+
+class AutomationOverviewItemOut(Schema):
+    kind: str
+    kind_label: str = ""
+    id: UUID
+    project_id: Optional[UUID] = None
+    project_name: str = ""
+    target_id: Optional[UUID] = None
+    target_label: str = ""
+    current_task_id: Optional[UUID] = None
+    current_task_label: str = ""
+    route: str = ""
+    state: str
+    display_state: str
+    display_label: str = ""
+    step_label: str = ""
+    halt_code: str = ""
+    halt_reason: str = ""
+    pause_requested: bool = False
+    triggered_by: str = ""
+    created_at: datetime
+    heartbeat_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    stale: bool = False
+    profile_id: str = ""
+    profile_name: str = ""
+    execution_run_id: Optional[UUID] = None
+    execution_run_phase: str = ""
+    parent_kind: str = ""
+    parent_id: str = ""
+    parent_label: str = ""
+    actions: List[OverviewActionOut] = []
+
+
+class AutomationLoadGroupOut(Schema):
+    key: str
+    label: str
+    total: int = 0
+    RUNNING: int = 0
+    WAITING: int = 0
+    HALTED: int = 0
+    PAUSED: int = 0
+
+
+class AutomationLoadOut(Schema):
+    by_profile: List[AutomationLoadGroupOut] = []
+    by_user: List[AutomationLoadGroupOut] = []
+
+
+class QueueEntryOut(Schema):
+    id: UUID
+    title: str = ""
+    model_name: str = ""
+    phase: str = ""
+    task_id: Optional[UUID] = None
+    task_label: str = ""
+    project_id: Optional[UUID] = None
+    project_name: str = ""
+    triggered_by: str = ""
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    automation_run_id: Optional[UUID] = None
+    profile_name: str = ""
+    position: Optional[int] = None
+    wait_minutes: Optional[int] = None
+    near_limit: bool = False
+
+
+class AutomationQueueOut(Schema):
+    holder: Optional[QueueEntryOut] = None
+    waiting: List[QueueEntryOut] = []
+    max_wait_minutes: int
+    warn_after_minutes: int
+    can_reorder: bool = False
+
+
+class AutomationOverviewOut(Schema):
+    total: int
+    limit: int
+    offset: int
+    counts: Dict[str, int]
+    items: List[AutomationOverviewItemOut]
+    load: AutomationLoadOut
+    stale_after_seconds: int
+    queue: AutomationQueueOut
+    can_act: bool = False
+
+
+class OverviewActionIn(Schema):
+    action: str = Field(..., max_length=20)
+
+
+def _is_admin(request) -> bool:
+    return str(getattr(request, "tw_role", "") or "").strip().upper() == "ADMIN"
+
+
+def _require_admin(request) -> None:
+    if not _is_admin(request):
+        raise HttpError(403, "Steuern aus der Übersicht der Automatikläufe ist nur für die Rolle ADMIN erlaubt.")
+
+
+@router.get("/overview", response=AutomationOverviewOut)
+def automation_overview(
+    request, state: str = "OPEN", kind: str = "", project_id: Optional[UUID] = None, triggered_by: str = "",
+    limit: int = 50, offset: int = 0,
+):
+    """Alle Automatikläufe (Task, Konzept, Release) projektübergreifend, mit Last-Sicht und Warteschlange.
+
+    Sichtbar für alle angemeldeten Benutzer (KIKokon kennt keine Projektmitglieder), steuern nur ADMIN.
+    """
+    from apps.ai_assistant import automation_overview as overview_service
+
+    _resume_orphans()
+    try:
+        data = overview_service.overview(
+            state=state, kind=kind, project_id=project_id, triggered_by=triggered_by, limit=limit, offset=offset,
+        )
+    except overview_service.OverviewError as exc:
+        raise HttpError(422, str(exc))
+    data["can_act"] = _is_admin(request)
+    return data
+
+
+@router.post("/overview/queue/{run_id}/cancel", response=QueueEntryOut)
+def cancel_queued_execution(request, run_id: UUID):
+    """Nimmt einen wartenden KI-Lauf aus der Warteschlange (nur ADMIN)."""
+    from apps.ai_assistant import automation_overview as overview_service
+
+    _require_admin(request)
+    try:
+        run = overview_service.cancel_queued(run_id, actor=_actor(request))
+    except LookupError as exc:
+        raise HttpError(404, str(exc))
+    except automation.AutomationError as exc:
+        raise HttpError(409, str(exc))
+    return {
+        "id": run.id, "title": run.title, "model_name": run.model_name, "phase": run.phase,
+        "task_id": run.task_id, "triggered_by": run.triggered_by, "created_at": run.created_at,
+    }
+
+
+@router.post("/overview/{kind}/{run_id}/action", response=AutomationOverviewItemOut)
+def act_from_overview(request, kind: str, run_id: UUID, payload: OverviewActionIn):
+    """Pausieren (nur Release), Fortsetzen oder Abbrechen direkt aus der Übersicht (nur ADMIN)."""
+    from apps.ai_assistant import automation_overview as overview_service
+
+    kind = (kind or "").strip().upper()
+    if kind not in overview_service.KINDS:
+        raise HttpError(404, "Unbekannte Art des Automatiklaufs.")
+    _require_admin(request)
+    try:
+        run = overview_service.load_run(kind, run_id)
+    except LookupError as exc:
+        raise HttpError(404, str(exc))
+    try:
+        overview_service.apply_action(kind, run, (payload.action or "").strip(), actor=_actor(request))
+    except automation.AutomationError as exc:
+        raise HttpError(409, str(exc))
+    return overview_service.serialize_one(kind, overview_service.load_run(kind, run_id))
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ import { api } from '../api/client';
 import { MarkdownViewer } from '../components/MarkdownViewer';
 import { ConceptWorkspace } from '../components/ConceptWorkspace';
 import { SkillsManager } from '../components/SkillsManager';
+import { AutomationOverviewPanel } from '../components/AutomationOverviewPanel';
 import { useActiveProject } from '../context/ProjectContext';
 import { useSettings } from '../context/SettingsContext';
 import { runPhaseLabel } from '../utils/runDisplay';
@@ -49,6 +50,10 @@ export const AiStudioPage: React.FC<AiStudioPageProps> = ({ embeddedTab, embedde
     if (initialTab === 'skills') return 'skills';
     return initialTab === 'help' ? 'help' : 'runs';
   });
+  // TW-496: Unter KI-Läufe zwischen einzelnen KI-Ausführungen und den übergeordneten Automatikläufen wechseln
+  const [runsView, setRunsView] = useState<'executions' | 'automation'>(() =>
+    new URLSearchParams(location.search).get('tab') === 'automation' ? 'automation' : 'executions',
+  );
   const [runFilter, setRunFilter] = useState<'ALL' | 'INTERACTIVE' | 'EXTERNAL' | 'AWAITING_ME'>('ALL');
   const [runStatusFilter, setRunStatusFilter] = useState<string>('');
   const [buildRuns, setBuildRuns] = useState<BuildRun[]>([]);
@@ -270,6 +275,10 @@ export const AiStudioPage: React.FC<AiStudioPageProps> = ({ embeddedTab, embedde
     const tabParam = params.get('tab');
     if (tabParam === 'help' || tabParam === 'runs' || tabParam === 'history' || tabParam === 'studio' || tabParam === 'concepts') {
       setStudioTab(tabParam);
+    }
+    if (tabParam === 'automation') {
+      setStudioTab('runs');
+      setRunsView('automation');
     }
     const projectParam = params.get('project_id');
     if (projectParam) {
@@ -886,6 +895,27 @@ export const AiStudioPage: React.FC<AiStudioPageProps> = ({ embeddedTab, embedde
     }
   };
 
+  const runsViewSwitch = (
+    <div className="flex border-1 surface-border border-round bg-white p-1 gap-1 align-self-start">
+      <Button
+        type="button"
+        size="small"
+        text={runsView !== 'executions'}
+        icon="pi pi-list"
+        label="Einzelne KI-Läufe"
+        onClick={() => setRunsView('executions')}
+      />
+      <Button
+        type="button"
+        size="small"
+        text={runsView !== 'automation'}
+        icon="pi pi-sync"
+        label="Automatikläufe"
+        onClick={() => setRunsView('automation')}
+      />
+    </div>
+  );
+
   return (
     <div className={isEmbedded ? 'flex flex-column gap-3' : 'p-2 sm:p-4 max-w-7xl mx-auto flex flex-column gap-3 sm:gap-4'}>
       {/* Header */}
@@ -1001,8 +1031,14 @@ export const AiStudioPage: React.FC<AiStudioPageProps> = ({ embeddedTab, embedde
         </div>
       )}
 
-      {studioTab === 'runs' ? (
+      {studioTab === 'runs' && runsView === 'automation' ? (
         <div className="flex flex-column gap-3">
+          {runsViewSwitch}
+          <AutomationOverviewPanel projects={projects} />
+        </div>
+      ) : studioTab === 'runs' ? (
+        <div className="flex flex-column gap-3">
+          {runsViewSwitch}
           {/* 4 KPI Cards */}
           <div className="grid">
             <div className="col-6 lg:col-3">

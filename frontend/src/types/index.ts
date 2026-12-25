@@ -540,6 +540,8 @@ export interface ProjectThread {
   position?: number | null;
   source_concept_id?: string | null;
   blocked_by_ids?: string[];
+  /** TW-510: Öffentliche Kurzbeschreibung für den Roadmap-Entwurf */
+  public_summary?: string;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -556,6 +558,7 @@ export interface ProjectThreadIn {
   documentation_markdown?: string;
   runbook_markdown?: string;
   training_markdown?: string;
+  public_summary?: string;
 }
 
 export interface ThreadDocsResult {
@@ -609,6 +612,8 @@ export interface Project {
   sbom_report_url?: string;
   sbom_commit_sha?: string;
   sbom_updated_at?: string | null;
+  /** TW-470: Komponentenliste gespeichert (sonst nur Kennzahlen) */
+  sbom_has_components?: boolean;
   stages: ProjectStage[];
   threads?: ProjectThread[];
   applications?: ProjectApplicationLink[];
@@ -774,6 +779,13 @@ export interface ProjectRelease {
   delete_block_reason?: string;
   status: ReleaseStatus;
   release_notes_user: string;
+  /** TW-418: wer den Bericht zuletzt wann geändert hat */
+  release_notes_updated_by?: string;
+  release_notes_updated_at?: string | null;
+  /** TW-418: Prozessdiagramm (Mermaid), beim Prod-Promote gesichert oder nachträglich per KI erzeugt */
+  history_diagram?: string;
+  history_captured_at?: string | null;
+  history_generation_status?: ReleaseArtifactsGenerationStatus;
   git_tag: string;
   deployed_test_at?: string | null;
   deployed_prod_at?: string | null;
@@ -871,9 +883,30 @@ export interface AgentExecutionRun {
   cli_outcome?: string;
   cli_exit_code?: number | null;
   worktree_has_changes?: boolean | null;
+  /** TW-513: Kommentare gingen als Prompt-Kontext mit (null: Lauf von vor TW-513). */
+  include_comments?: boolean | null;
   changed_files_count?: number | null;
   test_evidence?: string;
+  /** TW-507: Zwischenfälle (Abschnitt „Zwischenfälle“ im Ergebnis, Treffer des Schutzgeländers). */
+  incidents?: RunIncident[];
+  incidents_acknowledged_at?: string | null;
+  incidents_acknowledged_by?: string;
+  incident_followup_task_id?: string | null;
+  incident_followup_task_key?: string;
+  has_open_incidents?: boolean;
+  /** Vorausgefüllter Folgetask (nur solange noch keiner angelegt ist). */
+  incident_followup?: { title: string; description: string } | null;
   created_at: string;
+}
+
+export interface RunIncident {
+  source: 'report' | 'guard';
+  what: string;
+  command: string;
+  affected: string;
+  assessment: string;
+  kind?: string;
+  rule?: string;
 }
 
 export interface ClaudeAuditResult {
@@ -1004,6 +1037,7 @@ export interface SecurityAlert {
   patched_version: string;
   severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'DISMISSED';
+  source?: 'MANUAL' | 'CI_AUDIT';
   summary: string;
   created_task_id?: string | null;
   created_at: string;
@@ -1161,21 +1195,6 @@ export interface TicketWebhookPayload {
   ai_profile_id?: string;
 }
 
-export interface HelixWebhookPayload {
-  helix_ticket_id: string;
-  title: string;
-  description: string;
-  submitter_email?: string;
-  ticket_type?: string;
-  severity?: string;
-  project_id?: string | null;
-  target_route?: string;
-  prefilled_state?: Record<string, any>;
-  auto_reproduce_with_ai?: boolean;
-  /** Worker-Profil für die KI-Aufbereitung; leer = Route „Service-Desk-Analyse“ aus den Einstellungen. */
-  ai_profile_id?: string;
-}
-
 export interface AssistantHelpResponse {
   answer: string;
   quick_tips: string[];
@@ -1312,11 +1331,14 @@ export interface SystemSettings {
   overlap_partner_sync_enabled?: boolean;
   /** Automatiklauf: Zeitlimit eines Umsetzungslaufs in Minuten. */
   pi_diagnose_max_chars?: number;
+  /** TW-470: Höchstgröße einer per CI gemeldeten SBOM in KB */
+  sbom_max_upload_kb?: number;
   automation_run_timeout_minutes?: number;
   automation_timeout_completion_enabled?: boolean;
   /** Automatiklauf: so lange auf das CI-Ergebnis warten, dann anhalten (Minuten). */
   automation_ci_wait_minutes?: number;
   automation_require_test_evidence?: boolean;
+  automation_default_skill?: string;
   release_auto_merge_enabled?: boolean;
   merge_require_verify_evidence?: boolean;
   verify_run_timeout_minutes?: number;
@@ -1329,6 +1351,15 @@ export interface SystemSettings {
   public_roadmap_blocklist?: string;
   public_roadmap_intro?: string;
   public_text_timeout_minutes?: number;
+  /** TW-412: Benachrichtigungen bei Halts (Hauptschalter, Link-Basis, Name der Installation) */
+  notify_enabled?: boolean;
+  notify_base_url?: string;
+  notify_instance_name?: string;
+  /** TW-415: Erlaubte Ziel-Hosts für Webhook-Kanäle (je Zeile einer, http://host erlaubt auch http) */
+  notify_webhook_allowed_hosts?: string;
+  /** TW-417: Web-Push – Kontakt für die Push-Dienste (mailto: oder https://) und erlaubte Push-Dienst-Hosts */
+  notify_webpush_contact?: string;
+  notify_webpush_allowed_hosts?: string;
   skill_instruction_max_chars?: number;
   /** Mikrofon-Knopf an großen Textfeldern (Spracherkennung des Browsers). */
   speech_input_enabled?: boolean;
@@ -1348,6 +1379,9 @@ export interface SystemSettings {
   preview_static_ttl_hours?: number;
   preview_backend_max_slots?: number;
   preview_backend_ttl_hours?: number;
+  worker_command_guard_enabled?: boolean;
+  worker_command_guard_allowed_containers?: string;
+  worker_command_guard_write_paths?: string;
   worker_host: string;
   forgejo_base_url: string;
   litellm_base_url: string;
@@ -1953,6 +1987,44 @@ export interface VerifyEvidence {
   } | null;
 }
 
+/** Fund des Secret-Scans (gitleaks); der Wert ist immer maskiert (TW-514). */
+export interface SecretFinding {
+  commit: string;
+  commit7: string;
+  file: string;
+  line: number | null;
+  rule: string;
+  value: string;
+}
+
+/** Schwachstelle aus pip-audit/npm audit im CI-Log (TW-514). */
+export interface AuditFinding {
+  ecosystem: string;
+  package: string;
+  version: string;
+  severity: string;
+  ids: string[];
+  fix: string;
+}
+
+/** Auszug aus dem Log des fehlgeschlagenen CI-Jobs (TW-514). */
+export interface CiLogExcerpt {
+  kind: 'secret_scan' | 'audit' | 'generic' | 'unavailable';
+  job: string;
+  secret_findings: SecretFinding[];
+  audit_findings: AuditFinding[];
+  lines: string[];
+  /** true = im aktuellen Stand behoben, aber noch in einem früheren Commit des PRs. */
+  history_only: boolean | null;
+  error: string;
+}
+
+/** Fund des Vorab-Secret-Scans am Worker vor dem Push (TW-514). */
+export interface SecretScanResult {
+  state: 'current' | 'history' | string;
+  findings: SecretFinding[];
+}
+
 export interface CiDetails {
   sha: string;
   sha7: string;
@@ -1964,6 +2036,7 @@ export interface CiDetails {
   previous_sha7: string;
   same_as_last_failure: boolean | null;
   stand_label: string;
+  log_excerpt?: CiLogExcerpt | null;
 }
 
 export interface TaskPullRequest {
@@ -2013,6 +2086,12 @@ export interface RepoHealth {
   local_behind?: number;
   unpushed_commits?: string[];
   worktrees?: RepoHealthWorktree[];
+  /** TW-230: Versioniertes Build-Profil des Basiszweigs laut Worker ('' = kein Profil). */
+  build_profile?: string;
+  build_profile_error?: string;
+  /** Aus den Prüfbefehlen des Projekts abgeleitetes Profil ('' = keins). */
+  project_build_profile?: string;
+  build_profile_warning?: string;
   warnings?: string[];
   ok?: boolean;
 }
@@ -2387,6 +2466,10 @@ export interface ApplicationLifecycleUsage {
   sbom_vuln_medium?: number | null;
   sbom_vuln_low?: number | null;
   sbom_scanner?: string;
+  /** TW-470: Herkunft der SBOM-Kennzahlen und ob eine Komponentenliste gespeichert ist */
+  sbom_source_kind?: '' | 'project' | 'application';
+  sbom_source_id?: string | null;
+  sbom_has_components?: boolean;
   by_person: ProjectAiPersonUsage[];
   by_model: ProjectAiModelUsage[];
   by_purpose: ProjectAiPurposeUsage[];
@@ -2432,6 +2515,8 @@ export interface AutomationRun {
   pr_url: string;
   /** Angaben zum fehlgeschlagenen CI-Stand bei Halt CI_FAILED (TW-403). */
   ci_failure?: CiDetails | null;
+  /** Fund des Vorab-Secret-Scans bei Halt SECRET_FOUND/SECRET_HISTORY (TW-514). */
+  secret_scan?: SecretScanResult | null;
   /** Offene Rückfrage der KI, an der der Lauf hält. */
   question?: AgentQuestion | null;
   /** Merge, Test und Prod getrennt, aus Nachweisen. */
@@ -2798,6 +2883,25 @@ export interface Whiteboard {
 }
 
 /** Vorschlag der KI für das Prozessdiagramm eines Releases */
+export type ReleaseArtifactsGenerationStatus = 'NONE' | 'RUNNING' | 'DONE' | 'FAILED';
+
+/** TW-418: Stand der KI-Erzeugung von Bericht und Diagramm samt aktuellem Release */
+export interface ReleaseHistoryArtifacts {
+  state: {
+    status: ReleaseArtifactsGenerationStatus;
+    error: string;
+    run_id?: string | null;
+    model?: string;
+    phase?: string;
+    actor?: string;
+    started_at?: string | null;
+    overwrite?: boolean;
+    /** Was nicht ersetzt wurde, weil es schon da war oder inzwischen geändert wurde */
+    kept?: string[];
+  };
+  release: ProjectRelease;
+}
+
 export interface DiagramSuggestion {
   status: 'NONE' | 'RUNNING' | 'DONE' | 'FAILED';
   code: string;
@@ -2951,3 +3055,303 @@ export interface RoadmapPreview {
 }
 
 export type PublicItemKind = 'task' | 'release';
+
+/** TW-510: Entwurf für docs/ROADMAP.md und docs/ROADMAP.de.md */
+export interface RoadmapDraft {
+  files: Record<string, string>;
+  ok: boolean;
+  findings: RoadmapFinding[];
+  counts: Record<'now' | 'next' | 'later' | 'ideas', number>;
+}
+
+export interface RoadmapDraftPullRequest {
+  branch: string;
+  number: number | null;
+  url: string;
+}
+
+/** TW-470: SBOM-Komponentenliste (CycloneDX) eines Projekts oder einer Anwendung */
+export type SbomOwnerKind = 'project' | 'application';
+export type SbomSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
+
+export interface SbomVulnerability {
+  id: string;
+  severity: SbomSeverity;
+}
+
+export interface SbomComponent {
+  name: string;
+  version: string;
+  type: string;
+  license: string;
+  purl: string;
+  license_issue?: boolean | null;
+  vulnerabilities: SbomVulnerability[];
+}
+
+export interface SbomComponentList {
+  owner_kind: SbomOwnerKind;
+  owner_id: string;
+  owner_name: string;
+  commit_sha: string;
+  scanner: string;
+  sbom_format: string;
+  updated_at: string | null;
+  has_document: boolean;
+  components: SbomComponent[];
+}
+
+/** TW-416: Benachrichtigungskanäle (Einstellungen > Benachrichtigungen) */
+export type NotificationGroup = 'entscheidung' | 'fehler' | 'kontingent' | 'info';
+export type NotificationQuietMode = 'verwerfen' | 'morgens_sammeln';
+
+export interface NotificationChannelType {
+  typ: string;
+  label: string;
+  felder: string[];
+  geheimnis_label: string;
+}
+
+export interface NotificationChannel {
+  id: string;
+  typ: string;
+  name: string;
+  aktiv: boolean;
+  einstellungen: Record<string, unknown>;
+  /** Das Geheimnis selbst liefert das Backend nie aus. */
+  has_geheimnis: boolean;
+  gruppen: NotificationGroup[];
+  ruhezeit_von: string | null;
+  ruhezeit_bis: string | null;
+  ruhezeit_modus: NotificationQuietMode;
+  verfuegbar: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationChannelInput {
+  typ?: string;
+  name?: string;
+  aktiv?: boolean;
+  einstellungen?: Record<string, unknown>;
+  /** Leer = unverändert */
+  geheimnis?: string;
+  geheimnis_loeschen?: boolean;
+  gruppen?: NotificationGroup[];
+  ruhezeit_von?: string | null;
+  ruhezeit_bis?: string | null;
+  ruhezeit_modus?: NotificationQuietMode;
+}
+
+export interface NotificationTestState {
+  status: '' | 'RUNNING' | 'SENT' | 'FAILED';
+  fehler: string;
+  gestartet_at: string | null;
+  beendet_at: string | null;
+}
+
+export interface NotificationDeliveryRow {
+  id: number;
+  status: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED';
+  versuche: number;
+  letzter_fehler: string;
+  created_at: string;
+  sent_at: string | null;
+  next_try_at: string | null;
+  art: string;
+  gruppe: string;
+  code: string;
+  titel: string;
+}
+
+/** TW-417: Web-Push – Anmeldung dieses Geräts (Einstellungen > Benachrichtigungen > Dieses Gerät) */
+export interface WebPushConfig {
+  verfuegbar: boolean;
+  public_key: string;
+  hinweis: string;
+}
+
+export interface WebPushDevice {
+  id: string;
+  endpoint: string;
+  geraetename: string;
+  gruppen: NotificationGroup[];
+  ruhezeit_von: string | null;
+  ruhezeit_bis: string | null;
+  angelegt: string;
+  zuletzt: string | null;
+  letzter_fehler: string;
+  test_status: '' | 'RUNNING' | 'SENT' | 'FAILED';
+}
+
+export interface WebPushDeviceInput {
+  geraetename?: string;
+  gruppen?: NotificationGroup[];
+  ruhezeit_von?: string | null;
+  ruhezeit_bis?: string | null;
+}
+
+export interface WebPushSubscribeInput extends WebPushDeviceInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+/** TW-496: Zentrale Übersicht der Automatikläufe (Task, Konzept, Release) und der Warteschlange. */
+export type AutomationOverviewKind = 'TASK' | 'CONCEPT' | 'RELEASE';
+export type AutomationOverviewState = 'RUNNING' | 'WAITING' | 'HALTED' | 'PAUSED' | 'DONE' | 'CANCELLED';
+
+export interface AutomationOverviewItem {
+  kind: AutomationOverviewKind;
+  kind_label: string;
+  id: string;
+  project_id: string | null;
+  project_name: string;
+  target_id: string | null;
+  target_label: string;
+  current_task_id: string | null;
+  current_task_label: string;
+  route: string;
+  state: string;
+  display_state: AutomationOverviewState;
+  display_label: string;
+  step_label: string;
+  halt_code: string;
+  halt_reason: string;
+  pause_requested: boolean;
+  triggered_by: string;
+  created_at: string;
+  heartbeat_at: string | null;
+  finished_at: string | null;
+  stale: boolean;
+  profile_id: string;
+  profile_name: string;
+  execution_run_id: string | null;
+  execution_run_phase: string;
+  parent_kind: string;
+  parent_id: string;
+  parent_label: string;
+  actions: { id: 'pause' | 'resume' | 'cancel'; label: string }[];
+}
+
+export interface AutomationLoadGroup {
+  key: string;
+  label: string;
+  total: number;
+  RUNNING: number;
+  WAITING: number;
+  HALTED: number;
+  PAUSED: number;
+}
+
+export interface AutomationQueueEntry {
+  id: string;
+  title: string;
+  model_name: string;
+  phase: string;
+  task_id: string | null;
+  task_label: string;
+  project_id: string | null;
+  project_name: string;
+  triggered_by: string;
+  created_at: string;
+  started_at: string | null;
+  automation_run_id: string | null;
+  profile_name: string;
+  position: number | null;
+  wait_minutes: number | null;
+  near_limit: boolean;
+}
+
+export interface AutomationOverview {
+  total: number;
+  limit: number;
+  offset: number;
+  counts: Record<'RUNNING' | 'WAITING' | 'HALTED' | 'PAUSED', number>;
+  items: AutomationOverviewItem[];
+  load: { by_profile: AutomationLoadGroup[]; by_user: AutomationLoadGroup[] };
+  stale_after_seconds: number;
+  queue: {
+    holder: AutomationQueueEntry | null;
+    waiting: AutomationQueueEntry[];
+    max_wait_minutes: number;
+    warn_after_minutes: number;
+    can_reorder: boolean;
+  };
+  can_act: boolean;
+}
+
+/** TW-411: Statuskarten des Dashboards (eine Antwort für alle vier Karten). */
+export interface DashboardCard<T> {
+  items: T[];
+  total: number;
+  /** Leer, wenn die Karte geladen wurde; sonst Hinweis, warum sie ausgefallen ist. */
+  error: string;
+}
+
+export interface DashboardAutomationItem {
+  id: string;
+  kind: 'TASK' | 'CONCEPT' | 'RELEASE';
+  kind_label: string;
+  target_label: string;
+  route: string;
+  step_label: string;
+  state: string;
+  display_state: string;
+  display_label: string;
+  halted: boolean;
+  halt_reason: string;
+  project_name: string;
+  created_at: string;
+}
+
+export interface DashboardAiRunItem {
+  id: string;
+  title: string;
+  model_name: string;
+  status: 'PENDING' | 'SUCCESS' | 'WARNING' | 'FAILED';
+  phase: string;
+  running: boolean;
+  task_id: string | null;
+  task_label: string;
+  route: string;
+  duration_ms: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface DashboardQueueItem {
+  id: string;
+  source: 'AI_RUN' | 'CONCEPT' | 'RELEASE';
+  source_label: string;
+  queue_state: string;
+  task_id: string | null;
+  task_label: string;
+  route: string;
+  queued_at: string;
+  wait_minutes: number;
+}
+
+export interface DashboardReleaseItem {
+  id: string;
+  version: string;
+  title: string;
+  status: string;
+  status_label: string;
+  target_date: string | null;
+  target_date_kind: 'FIXED' | 'SOFT';
+  done_tasks: number;
+  total_tasks: number;
+  /** null = keine Tasks zugeordnet */
+  progress_percent: number | null;
+  route: string;
+}
+
+export interface DashboardOverview {
+  automation: DashboardCard<DashboardAutomationItem>;
+  ai_runs: DashboardCard<DashboardAiRunItem>;
+  queue: DashboardCard<DashboardQueueItem>;
+  releases: DashboardCard<DashboardReleaseItem>;
+  card_limit: number;
+  generated_at: string;
+}

@@ -71,7 +71,7 @@ class TransitionalProdPromoteTests(TestCase):
         self.assertEqual(url, f"http://{WORKER_HOST}:8099/registry/promote")
         self.assertEqual(kwargs["json"], {
             "registry_prefix": "192.0.2.221:3030/team",
-            "images": ["ai-taskmanager-backend", "ai-taskmanager-frontend"],
+            "images": ["kikokon-backend", "kikokon-frontend"],
             "source_tag": MAIN_SHA,
             "target_tags": ["latest", "prod"],
         })

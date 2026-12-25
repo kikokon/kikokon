@@ -14,7 +14,9 @@ from django.db.models import Count, Q
 from django.db.models.deletion import ProtectedError
 from .services_release_deploy import deploy_release, execute_stage_deploy, release_stage_target_block_reason
 from .models import Project, ProjectStage, ProjectThread, ProjectRelease
+from . import release_artifacts
 from .schemas import (
+    ReleaseHistoryArtifactsIn,
     ProjectOut,
     ProjectIn,
     ProjectStageIn,
@@ -48,6 +50,7 @@ from .schemas import (
     ProjectTestMetricsOut,
     ProjectSbomMetricsIn,
     ProjectSbomMetricsOut,
+    SbomComponentsOut,
 )
 from .services_release import (
     assign_release_tasks as assign_release_task_records,
@@ -120,9 +123,20 @@ def _serialize_thread(th: ProjectThread) -> ProjectThreadOut:
         position=th.position,
         source_concept_id=th.source_concept_id,
         blocked_by_ids=[b.id for b in th.blocked_by.all()],
+        public_summary=th.public_summary or "",
         created_at=th.created_at,
         updated_at=th.updated_at,
     )
+
+
+def _project_has_sbom_list(p: Project) -> bool:
+    """TW-470: Annotiert in Listen (_build_projects_queryset), sonst Einzelabfrage."""
+    annotated = getattr(p, "sbom_has_list", None)
+    if annotated is not None:
+        return bool(annotated)
+    from .models import SbomSnapshot
+
+    return SbomSnapshot.objects.filter(project_id=p.id).exists()
 
 
 def _serialize_project(p: Project) -> ProjectOut:
@@ -202,6 +216,7 @@ def _serialize_project(p: Project) -> ProjectOut:
         sbom_report_url=p.sbom_report_url,
         sbom_commit_sha=p.sbom_commit_sha,
         sbom_updated_at=p.sbom_updated_at,
+        sbom_has_components=_project_has_sbom_list(p),
         stages=stages_list,
         threads=thread_list,
         applications=applications_out,
@@ -215,7 +230,12 @@ def _build_projects_queryset(
 ):
     from django.db.models import Q
 
-    qs = Project.objects.prefetch_related('stages', 'threads__tasks', 'threads__blocked_by', 'application_links__application').all()
+    from django.db.models import Exists, OuterRef
+    from .models import SbomSnapshot
+
+    qs = Project.objects.prefetch_related('stages', 'threads__tasks', 'threads__blocked_by', 'application_links__application').annotate(
+        sbom_has_list=Exists(SbomSnapshot.objects.filter(project_id=OuterRef('pk')))
+    )
     if status and status != 'undefined':
         qs = qs.filter(status=status)
     if portfolio_prio and portfolio_prio != 'undefined':
@@ -308,8 +328,78 @@ def _resolve_metrics_project(project_id: Optional[UUID], git_url: Optional[str])
     return project
 
 
-def _apply_sbom_metrics(project: Project, payload: ProjectSbomMetricsIn) -> ProjectSbomMetricsOut:
+def _resolve_sbom_target(project_id: Optional[UUID], application_id: Optional[UUID], git_url: Optional[str]):
+    """TW-470: application_id -> Anwendung, sonst Projektzuordnung wie bei den Testmetriken."""
+    if application_id:
+        from .models import Application
+
+        return get_object_or_404(Application, id=application_id)
+    return _resolve_metrics_project(project_id, git_url)
+
+
+def _sbom_snapshot_owner_kwargs(target) -> dict:
+    return {"project": target} if isinstance(target, Project) else {"application": target}
+
+
+def _sbom_out(target) -> ProjectSbomMetricsOut:
+    from .models import SbomSnapshot
+
+    is_project = isinstance(target, Project)
+    return ProjectSbomMetricsOut(
+        success=True,
+        project_id=target.id if is_project else None,
+        project_name=target.name if is_project else "",
+        application_id=None if is_project else target.id,
+        application_name="" if is_project else target.name,
+        sbom_has_components=SbomSnapshot.objects.filter(**_sbom_snapshot_owner_kwargs(target)).exists(),
+        sbom_components_total=target.sbom_components_total,
+        sbom_vuln_critical=target.sbom_vuln_critical,
+        sbom_vuln_high=target.sbom_vuln_high,
+        sbom_vuln_medium=target.sbom_vuln_medium,
+        sbom_vuln_low=target.sbom_vuln_low,
+        sbom_license_issues=target.sbom_license_issues,
+        sbom_scanner=target.sbom_scanner,
+        sbom_format=target.sbom_format,
+        sbom_report_url=target.sbom_report_url,
+        sbom_commit_sha=target.sbom_commit_sha,
+        sbom_updated_at=target.sbom_updated_at,
+    )
+
+
+def _store_sbom_components(target, components: list[dict], *, document: str, license_issues_fallback=None) -> list[str]:
+    """Speichert die Liste als letzten Stand und überträgt die daraus berechneten Kennzahlen aufs Ziel."""
+    from .models import SbomSnapshot
+    from .sbom import compute_metrics
+
+    metrics = compute_metrics(components)
+    if metrics["sbom_license_issues"] is None:
+        metrics["sbom_license_issues"] = license_issues_fallback
+    for field, value in metrics.items():
+        setattr(target, field, value)
+    SbomSnapshot.objects.update_or_create(
+        **_sbom_snapshot_owner_kwargs(target),
+        defaults={
+            "components": components,
+            "document": document,
+            "commit_sha": target.sbom_commit_sha or "",
+            "scanner": target.sbom_scanner or "",
+            "sbom_format": target.sbom_format or "",
+        },
+    )
+    return list(metrics)
+
+
+def _apply_sbom_metrics(target, payload: ProjectSbomMetricsIn) -> ProjectSbomMetricsOut:
     from django.utils import timezone
+    from .models import SbomSnapshot
+    from .sbom import SbomInputError, normalize_components
+
+    components = None
+    if payload.components is not None:
+        try:
+            components = normalize_components(payload.components)
+        except SbomInputError as exc:
+            raise HttpError(400, str(exc))
 
     field_map = {
         "components_total": "sbom_components_total",
@@ -325,50 +415,122 @@ def _apply_sbom_metrics(project: Project, payload: ProjectSbomMetricsIn) -> Proj
     for src, dst in field_map.items():
         value = getattr(payload, src)
         if value is not None or src in sent_fields:
-            setattr(project, dst, value)
+            setattr(target, dst, value)
             update_fields.append(dst)
-    project.sbom_scanner = payload.scanner.strip().lower()[:40]
+    target.sbom_scanner = payload.scanner.strip().lower()[:40]
     if payload.sbom_format:
-        project.sbom_format = payload.sbom_format.strip()[:40]
+        target.sbom_format = payload.sbom_format.strip()[:40]
         update_fields.append("sbom_format")
     if payload.report_url is not None:
         url = payload.report_url.strip()
         if url and not url.startswith(("http://", "https://")):
-            from ninja.errors import HttpError
             raise HttpError(400, "report_url muss mit http:// oder https:// beginnen.")
-        project.sbom_report_url = url[:500]
+        target.sbom_report_url = url[:500]
         update_fields.append("sbom_report_url")
     if payload.commit_sha:
-        project.sbom_commit_sha = payload.commit_sha.strip()[:64]
+        target.sbom_commit_sha = payload.commit_sha.strip()[:64]
         update_fields.append("sbom_commit_sha")
-    project.sbom_updated_at = timezone.now()
-    project.save(update_fields=list(dict.fromkeys(update_fields)))
-    return ProjectSbomMetricsOut(
-        success=True,
-        project_id=project.id,
-        project_name=project.name,
-        sbom_components_total=project.sbom_components_total,
-        sbom_vuln_critical=project.sbom_vuln_critical,
-        sbom_vuln_high=project.sbom_vuln_high,
-        sbom_vuln_medium=project.sbom_vuln_medium,
-        sbom_vuln_low=project.sbom_vuln_low,
-        sbom_license_issues=project.sbom_license_issues,
-        sbom_scanner=project.sbom_scanner,
-        sbom_format=project.sbom_format,
-        sbom_report_url=project.sbom_report_url,
-        sbom_commit_sha=project.sbom_commit_sha,
-        sbom_updated_at=project.sbom_updated_at,
-    )
+    target.sbom_updated_at = timezone.now()
+    with transaction.atomic():
+        if components is not None:
+            # TW-470: Kennzahlen kommen aus der Liste, getrennt gemeldete Zahlen werden überschrieben.
+            update_fields += _store_sbom_components(
+                target, components, document="", license_issues_fallback=payload.license_issues,
+            )
+        elif "components_total" in sent_fields:
+            # Neue Zahlen ohne Liste: die alte Liste passt nicht mehr dazu.
+            SbomSnapshot.objects.filter(**_sbom_snapshot_owner_kwargs(target)).delete()
+        target.save(update_fields=list(dict.fromkeys(update_fields)))
+    return _sbom_out(target)
+
+
+def _check_sbom_body_size(request) -> int:
+    """TW-470: Lehnt zu große SBOM-Meldungen mit 413 ab (Grenze aus den Admin-Einstellungen)."""
+    from .sbom import max_upload_bytes
+
+    limit = max_upload_bytes()
+    try:
+        declared = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        declared = 0
+    if declared > limit:
+        raise HttpError(413, f"SBOM ist zu groß (höchstens {limit // 1024} KB).")
+    return limit
 
 
 @router.post("/sbom-metrics", auth=None, response=ProjectSbomMetricsOut)
 def ingest_project_sbom_metrics(request, payload: ProjectSbomMetricsIn):
-    """Nimmt aggregierte SBOM-/Scan-Kennzahlen (Trivy, Grype, JFrog Xray, ...) via CI-Webhook entgegen."""
+    """Nimmt SBOM-/Scan-Kennzahlen (Trivy, Grype, JFrog Xray, ...) und optional die Komponentenliste via CI-Webhook entgegen."""
     from config.auth import verify_webhook_secret
 
     verify_webhook_secret(request)
-    project = _resolve_metrics_project(payload.project_id, payload.git_url)
-    return _apply_sbom_metrics(project, payload)
+    limit = _check_sbom_body_size(request)
+    if len(request.body) > limit:
+        raise HttpError(413, f"SBOM ist zu groß (höchstens {limit // 1024} KB).")
+    target = _resolve_sbom_target(payload.project_id, payload.application_id, payload.git_url)
+    return _apply_sbom_metrics(target, payload)
+
+
+@router.post("/sbom-upload", auth=None, response=ProjectSbomMetricsOut)
+def upload_project_sbom(
+    request,
+    project_id: Optional[UUID] = None,
+    application_id: Optional[UUID] = None,
+    git_url: Optional[str] = None,
+    commit_sha: Optional[str] = None,
+    scanner: str = "cyclonedx",
+    report_url: Optional[str] = None,
+):
+    """TW-470: Nimmt eine CycloneDX-JSON-Datei (Rohdaten oder multipart ``file``) per CI-Webhook entgegen.
+
+    Secret und Größe werden geprüft, bevor der Inhalt gelesen wird. Kennzahlen werden aus der Datei berechnet.
+    """
+    import json as _json
+
+    from django.utils import timezone
+    from config.auth import verify_webhook_secret
+    from .sbom import SbomInputError, parse_cyclonedx
+
+    verify_webhook_secret(request)
+    limit = _check_sbom_body_size(request)
+    content_type = (request.META.get("CONTENT_TYPE") or "").lower()
+    if content_type.startswith("multipart/form-data"):
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise HttpError(400, "Datei fehlt (Feld „file“).")
+        if upload.size > limit:
+            raise HttpError(413, f"SBOM ist zu groß (höchstens {limit // 1024} KB).")
+        raw = upload.read(limit + 1)
+    else:
+        raw = request.read(limit + 1)
+    if len(raw) > limit:
+        raise HttpError(413, f"SBOM ist zu groß (höchstens {limit // 1024} KB).")
+    try:
+        text = raw.decode("utf-8-sig")
+        doc = _json.loads(text)
+        components, sbom_format = parse_cyclonedx(doc)
+    except (UnicodeDecodeError, ValueError) as exc:
+        detail = str(exc) if isinstance(exc, SbomInputError) else "SBOM ist kein gültiges JSON."
+        raise HttpError(400, detail)
+
+    target = _resolve_sbom_target(project_id, application_id, git_url)
+    update_fields = ["sbom_scanner", "sbom_format", "sbom_updated_at", "updated_at"]
+    target.sbom_scanner = (scanner or "cyclonedx").strip().lower()[:40] or "cyclonedx"
+    target.sbom_format = sbom_format
+    if report_url is not None:
+        url = report_url.strip()
+        if url and not url.startswith(("http://", "https://")):
+            raise HttpError(400, "report_url muss mit http:// oder https:// beginnen.")
+        target.sbom_report_url = url[:500]
+        update_fields.append("sbom_report_url")
+    if commit_sha:
+        target.sbom_commit_sha = commit_sha.strip()[:64]
+        update_fields.append("sbom_commit_sha")
+    target.sbom_updated_at = timezone.now()
+    with transaction.atomic():
+        update_fields += _store_sbom_components(target, components, document=text)
+        target.save(update_fields=list(dict.fromkeys(update_fields)))
+    return _sbom_out(target)
 
 
 @router.post("/{project_id}/sbom-metrics", response=ProjectSbomMetricsOut)
@@ -376,6 +538,24 @@ def update_project_sbom_metrics(request, project_id: UUID, payload: ProjectSbomM
     """Aktualisiert SBOM-Kennzahlen eines Projekts direkt."""
     project = get_object_or_404(Project, id=project_id)
     return _apply_sbom_metrics(project, payload)
+
+
+@router.get("/{project_id}/sbom/components", response=SbomComponentsOut)
+def get_project_sbom_components(request, project_id: UUID):
+    """TW-470: Gespeicherte SBOM-Komponentenliste des Projekts (404 ohne Liste)."""
+    from .sbom import serialize_snapshot
+
+    project = get_object_or_404(Project, id=project_id)
+    return serialize_snapshot(project, "project")
+
+
+@router.get("/{project_id}/sbom/download")
+def download_project_sbom(request, project_id: UUID):
+    """TW-470: SBOM als CycloneDX-JSON-Datei (Originaldatei oder aus der Liste erzeugt)."""
+    from .sbom import download_response
+
+    project = get_object_or_404(Project, id=project_id)
+    return download_response(project)
 
 
 @router.post("/{project_id}/test-metrics", response=ProjectTestMetricsOut)
@@ -608,11 +788,20 @@ def list_threads(request, project_id: UUID):
     return [_serialize_thread(th) for th in threads]
 
 
+def _thread_data(payload: ProjectThreadIn) -> dict:
+    data = payload.dict()
+    if data.get("public_summary") is None:
+        data.pop("public_summary", None)
+    else:
+        data["public_summary"] = data["public_summary"].strip()
+    return data
+
+
 @router.post("/{project_id}/threads/", response=ProjectThreadOut)
 def create_thread(request, project_id: UUID, payload: ProjectThreadIn):
     """Neuen Feature-Thread / Epic in einem Projekt anlegen."""
     project = get_object_or_404(Project, id=project_id)
-    data = payload.dict()
+    data = _thread_data(payload)
     # Neue Threads starten maximal in SPECIFICATION, IN_DEVELOPMENT oder ARCH_APPROVAL
     if data.get("phase") in ("PEER_REVIEW", "DOCS_READY", "COMPLETED"):
         data["phase"] = "SPECIFICATION"
@@ -629,7 +818,7 @@ def update_thread(request, project_id: UUID, thread_id: UUID, payload: ProjectTh
     """
     from ninja.errors import HttpError
     thread = get_object_or_404(ProjectThread, id=thread_id, project_id=project_id)
-    data = payload.dict()
+    data = _thread_data(payload)
     target_phase = data.get("phase", thread.phase)
 
     if target_phase != thread.phase:
@@ -1293,6 +1482,11 @@ def _serialize_release(rel: ProjectRelease) -> ProjectReleaseOut:
         status=rel.status,
         delete_block_reason=release_delete_block_reason(rel, sorted(tasks, key=lambda task: (task.task_number or 0, task.created_at))),
         release_notes_user=rel.release_notes_user,
+        release_notes_updated_by=rel.release_notes_updated_by,
+        release_notes_updated_at=rel.release_notes_updated_at,
+        history_diagram=rel.history_diagram,
+        history_captured_at=rel.history_captured_at,
+        history_generation_status=release_artifacts.stored_status(rel),
         git_tag=rel.git_tag,
         forgejo_milestone_id=rel.forgejo_milestone_id,
         deployed_test_at=rel.deployed_test_at,
@@ -1466,7 +1660,37 @@ def update_release(request, project_id: UUID, release_id: UUID, payload: Project
     """Release-Metadaten, Status oder Enduser-Bericht aktualisieren."""
     project = get_object_or_404(Project, id=project_id)
     rel = get_object_or_404(ProjectRelease.objects.filter(_project_releases_q(project)), id=release_id)
-    return _serialize_release(update_release_metadata(rel, payload))
+    return _serialize_release(update_release_metadata(rel, payload, actor=request_actor(request)))
+
+
+def request_actor(request) -> str:
+    """Angemeldeter Benutzer (TW-418: „zuletzt geändert von“)."""
+    return (getattr(request, "tw_username", "") or request_header(request, "User") or "").strip()[:150]
+
+
+def history_artifacts_response(rel: ProjectRelease, state: dict) -> dict:
+    rel.refresh_from_db()
+    return {"state": state, "release": _serialize_release(rel).dict()}
+
+
+def start_history_artifacts(request, rel: ProjectRelease, payload: ReleaseHistoryArtifactsIn):
+    state = _diagram_guard(lambda: release_artifacts.start(rel, actor=request_actor(request), overwrite=payload.overwrite))
+    return 202, history_artifacts_response(rel, state)
+
+
+@router.get("/{project_id}/releases/{release_id}/history-artifacts", response=dict)
+def get_history_artifacts(request, project_id: UUID, release_id: UUID):
+    """TW-418: Stand der KI-Erzeugung von Bericht und Diagramm samt aktuellem Release (die Oberfläche fragt nach)."""
+    _, rel = _diagram_release(project_id, release_id)
+    state = release_artifacts.view(rel)
+    return history_artifacts_response(rel, state)
+
+
+@router.post("/{project_id}/releases/{release_id}/history-artifacts", response={202: dict})
+def generate_history_artifacts(request, project_id: UUID, release_id: UUID, payload: ReleaseHistoryArtifactsIn):
+    """TW-418: Bericht und Diagramm nachträglich per KI erzeugen (Hintergrund; ersetzt nichts ohne Bestätigung)."""
+    _, rel = _diagram_release(project_id, release_id)
+    return start_history_artifacts(request, rel, payload)
 
 
 def _diagram_release(project_id: UUID, release_id: UUID):

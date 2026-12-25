@@ -13,7 +13,6 @@ from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase, o
 from apps.projects.models import Project
 from apps.servicedesk.adapters import (
     GenericJsonTicketAdapter,
-    HelixTicketAdapter,
     IncomingTicketData,
     InvalidTicketPayloadError,
     TicketSystemAdapter,
@@ -21,19 +20,17 @@ from apps.servicedesk.adapters import (
     get_ticket_adapter,
     list_ticket_adapters,
 )
+from apps.servicedesk.adapters.optional import discover_optional_adapters
 from apps.servicedesk.models import ServiceDeskTicket
 from apps.tasks.models import Task
 
 
 class TicketAdapterUnitTests(SimpleTestCase):
-    def test_registry_exposes_generic_and_helix_adapters_and_aliases(self):
+    def test_registry_exposes_generic_adapter_first_and_aliases(self):
         adapters = list_ticket_adapters()
         ids = [a.adapter_id for a in adapters]
-        self.assertIn("generic", ids)
-        self.assertIn("helix", ids)
+        self.assertEqual(ids[0], "generic")
 
-        self.assertIsInstance(get_ticket_adapter("helix"), HelixTicketAdapter)
-        self.assertIsInstance(get_ticket_adapter("bmc-helix"), HelixTicketAdapter)
         self.assertIsInstance(get_ticket_adapter("generic"), GenericJsonTicketAdapter)
         self.assertIsInstance(get_ticket_adapter("generic-json"), GenericJsonTicketAdapter)
         self.assertIsInstance(get_ticket_adapter("JSON"), GenericJsonTicketAdapter)
@@ -223,14 +220,14 @@ class GenericAdapterWebhookApiTests(TestCase):
         self.client = Client()
         self.project = Project.objects.create(name="Portal", is_self=True)
 
-    def test_list_adapters_endpoint_returns_generic_and_helix(self):
+    def test_list_adapters_endpoint_returns_generic_with_webhook_path(self):
         resp = self.client.get("/api/v1/servicedesk/adapters")
         self.assertEqual(resp.status_code, 200)
         adapters = {item["id"]: item for item in resp.json()}
         self.assertIn("generic", adapters)
-        self.assertIn("helix", adapters)
         self.assertEqual(adapters["generic"]["webhook_path"], "/api/v1/servicedesk/webhook/generic")
-        self.assertEqual(adapters["helix"]["webhook_path"], "/api/v1/servicedesk/webhook/helix")
+        for adapter_id, item in adapters.items():
+            self.assertEqual(item["webhook_path"], f"/api/v1/servicedesk/webhook/{adapter_id}")
 
     def test_generic_json_webhook_creates_ticket_and_task_idempotently(self):
         payload = {
@@ -299,21 +296,121 @@ class GenericAdapterWebhookApiTests(TestCase):
             )
             self.assertEqual(invalid.status_code, 422)
 
-    def test_helix_alias_response_exposes_both_external_and_helix_ticket_id(self):
+    def test_generic_endpoint_requires_secret_and_accepts_flat_payload(self):
+        """TW-508: Jedes Ticketsystem spricht über /webhook/{adapter} mit KIKokon."""
         payload = {
-            "helix_ticket_id": "INC000778899",
-            "title": "Helix-Alias Test",
-            "description": "Prüft Abwärtskompatibilität",
+            "external_ticket_id": "INC000778899",
+            "title": "Anmeldung schlägt fehl",
+            "description": "HTTP 502 nach Timeout",
+            "severity": "2_HIGH",
+            "ticket_type": "CHANGE_REQUEST",
+            "prefilled_state": {"tab": "login"},
             "auto_reproduce_with_ai": False,
         }
-        with override_settings(WEBHOOK_SECRET="helix-alias-secret"):
-            resp = self.client.post(
-                "/api/v1/servicedesk/webhook/helix",
+        with override_settings(WEBHOOK_SECRET="generic-flat-secret"):
+            denied = self.client.post(
+                "/api/v1/servicedesk/webhook/generic",
                 json.dumps(payload),
                 content_type="application/json",
-                headers={"X-Webhook-Secret": "helix-alias-secret"},
+                headers={"X-Webhook-Secret": "falsch"},
+            )
+            self.assertEqual(denied.status_code, 401)
+            self.assertEqual(ServiceDeskTicket.objects.count(), 0)
+            resp = self.client.post(
+                "/api/v1/servicedesk/webhook/generic",
+                json.dumps(payload),
+                content_type="application/json",
+                headers={"X-Webhook-Secret": "generic-flat-secret"},
             )
         self.assertEqual(resp.status_code, 201, resp.content)
         data = resp.json()
         self.assertEqual(data["external_ticket_id"], "INC000778899")
+        # Abwärtskompatibles Antwortfeld für bestehende Clients
         self.assertEqual(data["helix_ticket_id"], "INC000778899")
+        self.assertEqual(data["ticket_type"], "CHANGE_REQUEST")
+        self.assertEqual(data["severity"], "2_HIGH")
+        self.assertEqual(data["deep_link_prefilled_state"], {"tab": "login"})
+
+
+class OptionalAdapterDiscoveryTests(SimpleTestCase):
+    """TW-508: Produktspezifische Adapter liegen optional im Paket ``adapters.optional``."""
+
+    def _package(self, tmp, files):
+        import sys
+        import types
+        from pathlib import Path
+
+        root = Path(tmp) / "tw508_optional_pkg"
+        root.mkdir()
+        (root / "__init__.py").write_text("", encoding="utf-8")
+        for name, content in files.items():
+            (root / name).write_text(content, encoding="utf-8")
+        sys.path.insert(0, tmp)
+        self.addCleanup(sys.path.remove, tmp)
+        self.addCleanup(lambda: [sys.modules.pop(k) for k in list(sys.modules) if k.startswith("tw508_optional_pkg")])
+        return importlib.import_module("tw508_optional_pkg")
+
+    def test_discovers_adapters_and_skips_broken_or_private_modules(self):
+        import tempfile
+
+        adapter_module = (
+            "from apps.servicedesk.adapters.generic_json import GenericJsonTicketAdapter\n"
+            "class Demo(GenericJsonTicketAdapter):\n"
+            "    adapter_id = 'demo-desk'\n"
+            "    aliases = ()\n"
+            "ADAPTERS = [Demo()]\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            package = self._package(tmp, {
+                "demo.py": adapter_module,
+                "broken.py": "raise RuntimeError('kaputt')\n",
+                "_hidden.py": "raise RuntimeError('nicht laden')\n",
+                "tests_demo.py": "raise RuntimeError('nicht laden')\n",
+            })
+            with self.assertLogs("apps.servicedesk.adapters.optional", level="ERROR") as logs:
+                found = discover_optional_adapters(package)
+        self.assertEqual([a.adapter_id for a in found], ["demo-desk"])
+        self.assertIn("broken", "\n".join(logs.output))
+
+    def test_missing_optional_modules_leave_only_neutral_adapters(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            package = self._package(tmp, {})
+            self.assertEqual(discover_optional_adapters(package), [])
+
+
+class ExternalTaskTagTests(TestCase):
+    """TW-508: Tags registrierter Adapter markieren Tasks als externe Inhalte für den KI-Prompt."""
+
+    def test_adapter_ids_aliases_and_service_desk_tags_count_as_external(self):
+        from apps.ai_assistant.prompt_data import is_external_task
+
+        project = Project.objects.create(name="Tags")
+        for tags, expected in (
+            (["generic"], True),
+            (["generic-json"], True),
+            (["service-desk"], True),
+            (["vorschau-feedback"], True),
+            (["feature"], False),
+        ):
+            with self.subTest(tags=tags):
+                task = Task.objects.create(project=project, title=f"T {tags}", tags=tags)
+                self.assertEqual(is_external_task(task), expected)
+
+
+class TicketWebhookReadmeTests(SimpleTestCase):
+    """TW-508: Die README beschreibt die Anbindung beliebiger Ticketsysteme per Webhook."""
+
+    def test_readmes_document_generic_ticket_webhook(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[3]
+        for name, phrase in (("README.de.md", "beliebige Ticketsystem"), ("README.md", "any ticket system")):
+            with self.subTest(readme=name):
+                text = (root / name).read_text(encoding="utf-8")
+                self.assertIn(phrase, text)
+                self.assertIn("/api/v1/servicedesk/webhook/{adapter}", text)
+                self.assertIn("/api/v1/servicedesk/webhook/generic", text)
+                self.assertIn("X-Webhook-Secret", text)
+                self.assertIn('"external_ticket_id"', text)

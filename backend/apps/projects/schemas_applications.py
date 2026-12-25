@@ -246,6 +246,10 @@ class ApplicationLifecycleUsageOut(Schema):
     sbom_vuln_medium: Optional[int] = None
     sbom_vuln_low: Optional[int] = None
     sbom_scanner: str = ""
+    # TW-470: Herkunft der SBOM-Kennzahlen (Anwendung selbst oder Hauptprojekt) und ob eine Liste gespeichert ist
+    sbom_source_kind: str = ""
+    sbom_source_id: Optional[UUID] = None
+    sbom_has_components: bool = False
     by_person: list[dict[str, Any]] = Field(default_factory=list)
     by_model: list[dict[str, Any]] = Field(default_factory=list)
     by_purpose: list[dict[str, Any]] = Field(default_factory=list)

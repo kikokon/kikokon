@@ -202,3 +202,76 @@ describe('CompliancePage Verarbeitungsverzeichnis Filter (INC000343398)', () => 
     });
   });
 });
+
+describe('CompliancePage CVE-Ansicht (TW-504)', () => {
+  const baseAlert = {
+    project_name: 'KIKokon',
+    vulnerable_version: '13.0.0',
+    status: 'OPEN' as const,
+    source: 'CI_AUDIT' as const,
+    created_task_id: null,
+    created_at: '2026-12-23T10:00:00Z',
+    updated_at: '2026-12-23T10:00:00Z',
+  };
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(api, 'getGdprRecords').mockResolvedValue([]);
+    vi.spyOn(api, 'getCheckCatalogs').mockResolvedValue([]);
+    vi.spyOn(api, 'getSecurityAlerts').mockResolvedValue([
+      {
+        ...baseAlert,
+        id: 'a-1',
+        project_id: 'proj-1',
+        cve_id: 'CVE-2026-137940',
+        package_name: 'pillow',
+        patched_version: '',
+        severity: 'MEDIUM',
+        summary: 'pillow issue',
+      },
+      {
+        ...baseAlert,
+        id: 'a-2',
+        project_id: 'proj-2',
+        cve_id: 'CVE-2026-1',
+        package_name: 'other-pkg',
+        patched_version: '1.2.3',
+        severity: 'LOW',
+        summary: 'other issue',
+      },
+    ]);
+  });
+
+  it('zeigt MEDIUM-Fund ohne Fix als „noch kein Fix“ und filtert per Deep-Link nach Projekt', async () => {
+    render(
+      <PrimeReactProvider>
+        <MemoryRouter initialEntries={['/schwachstellen?project=proj-1&status=ACTIVE']}>
+          <CompliancePage section="cve" />
+        </MemoryRouter>
+      </PrimeReactProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('pillow')).toBeTruthy();
+    });
+    expect(screen.getByText('noch kein Fix')).toBeTruthy();
+    expect(screen.getByText('MEDIUM')).toBeTruthy();
+    expect(screen.queryByText('other-pkg')).toBeNull();
+  });
+
+  it('zeigt die Fix-Version, wenn eine verfügbar ist', async () => {
+    render(
+      <PrimeReactProvider>
+        <MemoryRouter initialEntries={['/schwachstellen']}>
+          <CompliancePage section="cve" />
+        </MemoryRouter>
+      </PrimeReactProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('other-pkg')).toBeTruthy();
+    });
+    expect(screen.getByText('1.2.3')).toBeTruthy();
+    expect(screen.getAllByText('noch kein Fix')).toHaveLength(1);
+  });
+});

@@ -92,6 +92,8 @@ const apiMock = vi.hoisted(() => ({
   addStage: vi.fn(),
   updateStage: vi.fn(),
   getPipelineStatus: vi.fn(),
+  getSbomComponents: vi.fn(),
+  downloadSbom: vi.fn(),
 }));
 
 const notifyMock = vi.hoisted(() => ({
@@ -221,6 +223,57 @@ describe('ProjectsPage Anwendungs-Verknüpfung (TW-84)', () => {
     await waitFor(() => expect(pipeline.textContent).toContain('Noch keine Builds'));
     expect(pipeline.textContent).not.toContain('Erfolgsquote');
     expect(apiMock.getPipelineStatus).toHaveBeenCalledWith({ applicationId: undefined, projectId: 'proj-linked' });
+  });
+
+  it('öffnet per Klick auf „n Komponenten“ die SBOM-Liste; ohne Liste bleibt es bei den Kennzahlen (TW-470)', async () => {
+    apiMock.getProjectsPaged.mockResolvedValue({
+      total: 2,
+      limit: 24,
+      offset: 0,
+      items: [
+        { ...SAMPLE_PROJECTS[0], sbom_components_total: 7, sbom_scanner: 'trivy', sbom_has_components: false },
+        { ...SAMPLE_PROJECTS[1], sbom_components_total: 2, sbom_scanner: 'cyclonedx', sbom_has_components: true },
+      ],
+    });
+    apiMock.getSbomComponents.mockResolvedValue({
+      owner_kind: 'project',
+      owner_id: 'proj-linked',
+      owner_name: 'Relaunch Portal',
+      commit_sha: 'abc1234def',
+      scanner: 'cyclonedx',
+      sbom_format: 'CycloneDX 1.5',
+      updated_at: '2026-12-20T10:00:00Z',
+      has_document: false,
+      components: [
+        { name: 'react', version: '19.0.0', type: 'library', license: 'MIT', purl: 'pkg:npm/react@19.0.0', vulnerabilities: [] },
+        {
+          name: 'lodash', version: '4.17.20', type: 'library', license: 'MIT', purl: 'pkg:npm/lodash@4.17.20',
+          vulnerabilities: [{ id: 'CVE-2026-4242', severity: 'HIGH' }],
+        },
+      ],
+    });
+    render(
+      <PrimeReactProvider>
+        <MemoryRouter initialEntries={['/projects']}>
+          <ProjectsPage />
+        </MemoryRouter>
+      </PrimeReactProvider>
+    );
+
+    expect(await screen.findByText('7 Komponenten')).toBeTruthy();
+    // Nur das Projekt mit gespeicherter Liste bekommt den Link
+    const links = screen.getAllByTestId('sbom-components-link');
+    expect(links).toHaveLength(1);
+    expect(links[0].textContent).toContain('2 Komponenten');
+
+    fireEvent.click(links[0]);
+    await waitFor(() => expect(apiMock.getSbomComponents).toHaveBeenCalledWith('project', 'proj-linked'));
+    const dialog = await screen.findByTestId('sbom-components-dialog');
+    expect(await screen.findByText('lodash')).toBeTruthy();
+    expect(dialog.textContent).toContain('react');
+    expect(dialog.textContent).toContain('19.0.0');
+    expect(dialog.textContent).toContain('MIT');
+    expect(dialog.textContent).toContain('CVE-2026-4242 · Hoch');
   });
 
   it('wählt bei einer einzelnen ausgewählten Anwendung automatisch diese als Hauptanwendung und meldet Speicherfehler über useNotify', async () => {

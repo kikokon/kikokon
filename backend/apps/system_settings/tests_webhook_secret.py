@@ -68,17 +68,6 @@ class WebhookSecretEnforcementTests(TestCase):
                 200,
             ),
             (
-                "/api/v1/servicedesk/webhook/helix",
-                {
-                    "helix_ticket_id": "INC-TW394-1",
-                    "title": "Webhook Test Ticket",
-                    "description": "Beschreibung",
-                    "auto_reproduce_with_ai": False,
-                },
-                {},
-                201,
-            ),
-            (
                 "/api/v1/servicedesk/webhook/generic",
                 {
                     "external_ticket_id": "GEN-TW426-1",

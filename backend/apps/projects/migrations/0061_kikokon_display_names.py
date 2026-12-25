@@ -5,11 +5,14 @@ from django.db import migrations, models
 
 OLD_NAME = re.compile(r"(?<!\w)(?:thread[ _-]*weaver|ai[ _-]*task[ _-]*manager)(?!\w)", re.I)
 SELF_PROJECT_ID = "00000000-0000-0000-0000-000000000001"
-OLD_SEED_DESCRIPTION = (
+# Der ursprüngliche Seed-Text nannte an dieser Stelle ein konkretes Ticketsystem (TW-508).
+# Erkannt wird er weiterhin vollständig über festen Anfang und festes Ende.
+OLD_SEED_PREFIX = (
     "Die Weiterentwicklung von ThreadWeaver selbst – direkt gemanagt in ThreadWeaver! "
     "Umfasst CI/CD-Runner-Orchestrierung auf dem iMac-Worker, automatische Docker-Builds, "
-    "BMC Helix Ticket-Synchronisation und Sovereign AI-Agenten-Steuerung (Ollama / Claude Code)."
 )
+OLD_SEED_SUFFIX = " Ticket-Synchronisation und Sovereign AI-Agenten-Steuerung (Ollama / Claude Code)."
+OLD_SEED_DESCRIPTION = re.compile(re.escape(OLD_SEED_PREFIX) + r"[^,\n]{1,40}" + re.escape(OLD_SEED_SUFFIX))
 OLD_SEED_RULES = (
     "Django 5 + Django Ninja Backend, React 19 + TypeScript + PrimeReact Frontend, "
     "eigene ThreadWeaver-Design-Token, Pytest & Playwright E2E Tests, Docker Compose."
@@ -36,8 +39,8 @@ def update_display_names(apps, schema_editor):
             updates["name"] = name
         # Only exact original seed text qualifies for a change in descriptive
         # fields. Authored and historical content must remain intact.
-        if project.description == OLD_SEED_DESCRIPTION:
-            updates["description"] = OLD_NAME.sub("KIKokon", OLD_SEED_DESCRIPTION)
+        if OLD_SEED_DESCRIPTION.fullmatch(project.description or ""):
+            updates["description"] = OLD_NAME.sub("KIKokon", project.description)
         if project.architectural_rules == OLD_SEED_RULES:
             updates["architectural_rules"] = OLD_NAME.sub("KIKokon", OLD_SEED_RULES)
         if updates:
@@ -55,8 +58,8 @@ def update_display_names(apps, schema_editor):
                 candidate = name[:150 - len(suffix)] + suffix
                 number += 1
             updates["name"] = candidate
-        if application.description == OLD_SEED_DESCRIPTION:
-            updates["description"] = OLD_NAME.sub("KIKokon", OLD_SEED_DESCRIPTION)
+        if OLD_SEED_DESCRIPTION.fullmatch(application.description or ""):
+            updates["description"] = OLD_NAME.sub("KIKokon", application.description)
         if updates:
             applications.filter(pk=application.pk).update(**updates)
 

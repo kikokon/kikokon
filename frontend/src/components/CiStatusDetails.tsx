@@ -1,6 +1,7 @@
 import { Tag } from 'primereact/tag';
 import type { CiDetails } from '../types';
 import { formatDateTime } from '../utils/dateTime';
+import { CiLogExcerptView } from './CiLogExcerptView';
 
 interface Props {
   details: CiDetails;
@@ -14,7 +15,7 @@ function safeHttpUrl(raw: string | undefined): string {
 
 /**
  * Zeigt geprüften CI-Commit (sha7 + Zeitpunkt), Vergleich zum letzten Fehler,
- * fehlgeschlagenen Job und Link zum Forgejo-Lauf (TW-403).
+ * fehlgeschlagenen Job, Auszug aus dem Job-Log (TW-514) und Link zum Forgejo-Lauf (TW-403).
  */
 export function CiStatusDetails({ details, emphasis = 'neutral' }: Props) {
   const stamp = details.checked_at ? formatDateTime(details.checked_at) : '';
@@ -25,7 +26,9 @@ export function CiStatusDetails({ details, emphasis = 'neutral' }: Props) {
       : [];
   const runUrl = safeHttpUrl(details.run_url);
 
-  if (!details.sha7 && !jobs.length && !runUrl && !details.stand_label) {
+  const excerpt = details.log_excerpt ?? null;
+
+  if (!details.sha7 && !jobs.length && !runUrl && !details.stand_label && !excerpt) {
     return null;
   }
 
@@ -60,6 +63,7 @@ export function CiStatusDetails({ details, emphasis = 'neutral' }: Props) {
           <span className="font-semibold">{jobs.join(', ')}</span>
         </div>
       )}
+      {excerpt && <CiLogExcerptView excerpt={excerpt} />}
       {runUrl && (
         <div>
           <a href={runUrl} target="_blank" rel="noreferrer" className="text-primary font-semibold">

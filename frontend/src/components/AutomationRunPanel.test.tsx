@@ -379,6 +379,109 @@ describe('AutomationRunPanel', () => {
     expect(within(details).queryByRole('link', { name: /CI-Lauf öffnen/ })).not.toBeInTheDocument();
   });
 
+  it('zeigt im Halt CI_FAILED die gitleaks-Funde maskiert und bietet das Zusammenfassen an (TW-514)', async () => {
+    const halted = makeRun('CI_WAIT', {
+      state: 'HALTED',
+      halt_code: 'CI_FAILED',
+      halt_reason: 'Die CI-Prüfung von PR #12 ist fehlgeschlagen (Job: CI / Secret-Scan).',
+      halt_actions: [
+        { id: 'squash_history', label: 'Commits des Tasks zusammenfassen und neu pushen' },
+        { id: 'retry_run', label: 'Erneut prüfen und nachbessern' },
+        { id: 'cancel', label: 'Automatiklauf abbrechen' },
+      ],
+      ci_failure: {
+        sha: 'c'.repeat(40),
+        sha7: 'ccccccc',
+        checked_at: '2026-12-24T09:00:00Z',
+        failed_job: 'CI / Secret-Scan',
+        failed_jobs: ['CI / Secret-Scan'],
+        run_url: 'http://forgejo.test/team/tw/actions/runs/41/jobs/2',
+        previous_sha: '',
+        previous_sha7: '',
+        same_as_last_failure: null,
+        stand_label: '',
+        log_excerpt: {
+          kind: 'secret_scan',
+          job: 'CI / Secret-Scan',
+          secret_findings: [
+            {
+              commit: '1a2b3c4d' + 'a'.repeat(32),
+              commit7: '1a2b3c4',
+              file: 'backend/apps/tasks/tests_login.py',
+              line: 42,
+              rule: 'generic-api-key',
+              value: '***',
+            },
+          ],
+          audit_findings: [],
+          lines: [],
+          history_only: true,
+          error: '',
+        },
+      },
+    });
+    const active = makeRun('PUBLISH', { state: 'ACTIVE', halt_code: '', halt_reason: '', halt_actions: [] });
+    apiMock.getTaskAutomation.mockResolvedValue({ can_start: false, block_reason: '', run: halted });
+    apiMock.actOnAutomationRun.mockResolvedValue(active);
+    renderPanel();
+
+    const excerpt = await screen.findByTestId('ci-log-excerpt');
+    expect(within(excerpt).getByText('backend/apps/tasks/tests_login.py:42')).toBeVisible();
+    expect(within(excerpt).getByText(/generic-api-key/)).toBeVisible();
+    expect(within(excerpt).getByText('1a2b3c4')).toBeVisible();
+    expect(within(excerpt).getByText('***')).toBeVisible();
+    expect(within(excerpt).getByText(/noch in einem früheren Commit/)).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Commits des Tasks zusammenfassen und neu pushen' }));
+    await waitFor(() => expect(apiMock.actOnAutomationRun).toHaveBeenCalledWith('run-1', 'squash_history'));
+  });
+
+  it('zeigt im Halt CI_FAILED Paket, Version und CVE aus dem Audit-Log', async () => {
+    const halted = makeRun('CI_WAIT', {
+      state: 'HALTED',
+      halt_code: 'CI_FAILED',
+      halt_reason: 'Die CI-Prüfung von PR #12 ist fehlgeschlagen (Job: CI / Audit).',
+      halt_actions: [{ id: 'cancel', label: 'Automatiklauf abbrechen' }],
+      ci_failure: {
+        sha: 'c'.repeat(40), sha7: 'ccccccc', checked_at: '', failed_job: 'CI / Audit', failed_jobs: ['CI / Audit'],
+        run_url: '', previous_sha: '', previous_sha7: '', same_as_last_failure: null, stand_label: '',
+        log_excerpt: {
+          kind: 'audit', job: 'CI / Audit', secret_findings: [], lines: [], history_only: null, error: '',
+          audit_findings: [
+            { ecosystem: 'pip', package: 'django', version: '5.2.1', severity: 'HIGH', ids: ['CVE-2026-12345'], fix: '5.2.9' },
+          ],
+        },
+      },
+    });
+    apiMock.getTaskAutomation.mockResolvedValue({ can_start: false, block_reason: '', run: halted });
+    renderPanel();
+
+    const audit = await screen.findByTestId('audit-findings');
+    expect(within(audit).getByText('django 5.2.1')).toBeVisible();
+    expect(within(audit).getByText('CVE-2026-12345')).toBeVisible();
+    expect(within(audit).getByText(/Fix: 5.2.9/)).toBeVisible();
+  });
+
+  it('zeigt im Halt SECRET_FOUND die Funde des Vorab-Scans als Warnung', async () => {
+    const halted = makeRun('PUBLISH', {
+      state: 'HALTED',
+      halt_code: 'SECRET_FOUND',
+      halt_reason: 'Vorab-Secret-Scan vor dem Push: mögliche Zugangsdaten im aktuellen Stand. Nichts gepusht.\n- x',
+      halt_actions: [{ id: 'retry_run', label: 'Erneut prüfen und nachbessern' }],
+      secret_scan: {
+        state: 'current',
+        findings: [{ commit: 'b'.repeat(40), commit7: 'bbbbbbb', file: 'a.env', line: 2, rule: 'test-rule', value: '***' }],
+      },
+    });
+    apiMock.getTaskAutomation.mockResolvedValue({ can_start: false, block_reason: '', run: halted });
+    renderPanel();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nichts gepusht.');
+    const findings = screen.getByTestId('secret-findings');
+    expect(within(findings).getByText('a.env:2')).toBeVisible();
+    expect(screen.getByText(/Testwerte zur Laufzeit zusammensetzen/)).toBeVisible();
+  });
+
   it('bietet im Halt CI_FAILED die Aktion „CI neu starten“ an und sendet restart_ci', async () => {
     const halted = makeRun('CI_WAIT', {
       state: 'HALTED',

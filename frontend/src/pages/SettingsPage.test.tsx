@@ -77,6 +77,13 @@ const apiMock = vi.hoisted(() => ({
   getRoleProfiles: vi.fn(),
   updateRoleProfile: vi.fn(),
   toggleProjectPause: vi.fn(),
+  listNotificationChannelTypes: vi.fn(async () => []),
+  listNotificationChannels: vi.fn(async () => []),
+  getSuperpowersSkills: vi.fn(async () => [
+    { id: 'grill-me', name: 'Grill Me', phase: 'REFINEMENT', token_weight: '', instruction: '' },
+    { id: 'test-driven-development', name: 'Test-Driven Development', phase: 'IMPLEMENTATION', token_weight: '', instruction: '' },
+    { id: 'systematic-debugging', name: 'Systematic Debugging', phase: 'IMPLEMENTATION', token_weight: '', instruction: '' },
+  ]),
 }));
 
 const notifyMock = vi.hoisted(() => ({
@@ -154,6 +161,31 @@ it('speichert den deaktivierten Abschlusslauf nach Zeitüberschreitung', async (
   });
 });
 
+it('zeigt und speichert den Standard-Skill für Automatikläufe (TW-511)', async () => {
+  apiMock.getRoleProfiles.mockResolvedValue(SAMPLE_PROFILES);
+  render(
+    <PrimeReactProvider>
+      <SettingsPage />
+    </PrimeReactProvider>
+  );
+
+  const field = screen.getByTestId('automation-default-skill');
+  await waitFor(() => expect(field.textContent).toContain('Test-Driven Development'));
+  fireEvent.click(field.querySelector('.p-dropdown-trigger') as Element);
+  const labels = () => Array.from(document.querySelectorAll('.p-dropdown-item')).map((el) => el.textContent?.trim());
+  await waitFor(() => expect(labels()).toContain('Kein Skill'));
+  expect(labels()).not.toContain('Grill Me');
+  const item = Array.from(document.querySelectorAll('.p-dropdown-item')).find((el) => el.textContent?.trim() === 'Kein Skill');
+  fireEvent.click(item as Element);
+  fireEvent.click(screen.getByRole('button', { name: 'Änderungen speichern' }));
+
+  await waitFor(() => {
+    expect(MOCK_SETTINGS_VALUE.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ automation_default_skill: 'none' }),
+    );
+  });
+});
+
 it('speichert den deaktivierten automatischen Merge im Release-Lauf', async () => {
   apiMock.getRoleProfiles.mockResolvedValue(SAMPLE_PROFILES);
   render(
@@ -195,6 +227,31 @@ it('zeigt und speichert Grenzen der Vorschau-Plätze', async () => {
   await waitFor(() => {
     expect(MOCK_SETTINGS_VALUE.saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ preview_static_max_slots: 8 }),
+    );
+  });
+});
+
+it('speichert Schutzgeländer und erlaubte Container für KI-Läufe', async () => {
+  apiMock.getRoleProfiles.mockResolvedValue(SAMPLE_PROFILES);
+  render(
+    <PrimeReactProvider>
+      <SettingsPage />
+    </PrimeReactProvider>
+  );
+
+  const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: /Schutzgeländer aktiv/ });
+  expect(checkbox.checked).toBe(true);
+  fireEvent.change(screen.getByLabelText(/Zusätzlich erlaubte Container/), { target: { value: 'testdb-{slug}' } });
+  fireEvent.click(checkbox);
+  expect(screen.getByLabelText(/Zusätzlich erlaubte Container/)).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Änderungen speichern' }));
+
+  await waitFor(() => {
+    expect(MOCK_SETTINGS_VALUE.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worker_command_guard_enabled: false,
+        worker_command_guard_allowed_containers: 'testdb-{slug}',
+      }),
     );
   });
 });

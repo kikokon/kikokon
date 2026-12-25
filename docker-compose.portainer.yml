@@ -10,10 +10,8 @@
 # Vorlage ohne Hostnamen, Adressen und Kontonamen (TW-430). Eigene Werte (Image-Registry, Hosts,
 # Tokens) als Stack-Umgebungsvariablen setzen; Vorlage dafür: deploy/compose.env.example.
 #
-# TW-491: Zielstand mit KIKokon-Namen (Images kikokon-*, Container kikokon-*, Variablen KIKOKON_*).
-# Der laufende Stack wird erst nach PO-Freigabe umgestellt (docs/TW-491_TECHNISCHE_BEZEICHNER.md,
-# Schritt P). TW-491-Übergang (entfernen ab 2027-03-31): Stack-Variablen THREADWEAVER_* werden als
-# Rückfall weiter gelesen. Stack-Name und Volume-Namen bleiben unverändert (Daten!).
+# TW-491/TW-505: KIKokon-Namen (Images kikokon-*, Container kikokon-*, Variablen KIKOKON_*).
+# Stack-Name und Volume-Namen bleiben unverändert (Daten!, docs/TW-491_TECHNISCHE_BEZEICHNER.md Abschnitt 3).
 # Ohne KIKOKON_IMAGE_REGISTRY kommen die öffentlichen Images aus ghcr.io/kikokon (TW-500, Standard für
 # Fremdinstallationen). Eigene Registry: KIKOKON_IMAGE_REGISTRY setzen. Der Rückfall ist bewusst nicht als
 # ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
@@ -23,7 +21,7 @@ version: '3.8'
 services:
   # ─── 1. KIKokon Core Backend ───────────────────────────────────────────
   backend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-backend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/kikokon-backend:${KIKOKON_IMAGE_TAG:-latest}
     container_name: kikokon-backend
     restart: unless-stopped
     # Host-Netzwerk nötig, damit Wake-on-LAN-Broadcasts über die Netzwerkkarte des Hosts ins LAN gehen
@@ -38,12 +36,12 @@ services:
       # Promotion und Rollback verwenden dieselben Image-Namen wie dieser Stack (TW-491)
       - KIKOKON_IMAGE_NAME_PREFIX=kikokon
       # Betriebsprofil und private Konfigurationsdatei außerhalb des Repos (Vorlage: deploy/config.example.yaml)
-      - KIKOKON_PROFILE=${KIKOKON_PROFILE:-${THREADWEAVER_PROFILE:-}}
-      - KIKOKON_CONFIG_FILE=${KIKOKON_CONFIG_FILE:-${THREADWEAVER_CONFIG_FILE:-}}
+      - KIKOKON_PROFILE=${KIKOKON_PROFILE:-}
+      - KIKOKON_CONFIG_FILE=${KIKOKON_CONFIG_FILE:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       # Schlüssel für verschlüsselte Zugangsdaten (APEX-Stages, TW-177), mind. 32 Zeichen. Leer = APEX-Zugangsdaten
       # lassen sich nicht speichern. Erzeugen z. B. mit: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
-      - KIKOKON_SECRETS_KEY=${KIKOKON_SECRETS_KEY:-${THREADWEAVER_SECRETS_KEY:-}}
+      - KIKOKON_SECRETS_KEY=${KIKOKON_SECRETS_KEY:-}
       - APEX_PREVIEW_APP_ID_BASE=${APEX_PREVIEW_APP_ID_BASE:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-${OLLAMA_HOST:-}}
       # Deploy-Knopf: Backend ruft Watchtower über Loopback auf (da Backend im host-Netz läuft)
@@ -54,7 +52,7 @@ services:
       - FORGEJO_API_TOKEN=${FORGEJO_API_TOKEN:-}
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
       # Worker-Token (TW-392): gleicher Wert wie in der Token-Datei des Worker-Agenten auf dem Worker-Host
-      # (~/.config/kikokon/worker-token, bis zur Umstellung ~/.config/threadweaver/worker-token)
+      # (~/.config/kikokon/worker-token)
       - WORKER_TOKEN=${WORKER_TOKEN:-}
       # Worker-Adresse aus der Betriebskonfiguration (TW-456): nur dorthin geht der Worker-Token
       - WORKER_HOST=${WORKER_HOST:-}
@@ -71,7 +69,7 @@ services:
 
   # ─── 2. KIKokon Web UI ─────────────────────────────────────────────────
   frontend:
-    image: ${KIKOKON_IMAGE_REGISTRY:-${THREADWEAVER_IMAGE_REGISTRY:-ghcr.io/kikokon}}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-${THREADWEAVER_IMAGE_TAG:-latest}}
+    image: ${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-latest}
     container_name: kikokon-frontend
     restart: unless-stopped
     ports:

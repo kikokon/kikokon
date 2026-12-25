@@ -229,7 +229,7 @@ class ForgejoSecurityWorkflowTests(SimpleTestCase):
                     self.assertTrue(step["run"].startswith("node --input-type=module <<'JS'\n"))
                     # Registry-Präfix aus dem Workflow selbst lesen: Er ist Betriebskonfiguration
                     # der privaten Pipeline, geprüft wird hier nur die Serialisierung (TW-439).
-                    prefix_match = re.search(r"image_tag: [`']([^`'$]*)ai-taskmanager-backend:", step["run"])
+                    prefix_match = re.search(r"image_tag: [`']([^`'$]*)kikokon-backend:", step["run"])
                     self.assertIsNotNone(prefix_match, step["run"])
                     registry_prefix = prefix_match.group(1)
                     result = subprocess.run(
@@ -261,7 +261,7 @@ class ForgejoSecurityWorkflowTests(SimpleTestCase):
                         "workflow_name": f"Forgejo Actions ({kind})",
                         "status": "SUCCESS",
                         "deployed_to_pi": False,
-                        "image_tag": f"{registry_prefix}ai-taskmanager-backend:{image_tag}",
+                        "image_tag": f"{registry_prefix}kikokon-backend:{image_tag}",
                     }
                     if job_name == "build-and-push":
                         expected["run_url"] = run_url
@@ -469,6 +469,8 @@ class SecretHistoryReportTests(SimpleTestCase):
             result = subprocess.run(cmd, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
             self.assertIn(f'{"b" * 40} "config.env":3', result.stderr)
+            # TW-514: Die Regel steht mit in der Fundzeile, damit KIKokon sie aus dem Job-Log lesen kann
+            self.assertIn(f'{"b" * 40} "config.env":3 "test-rule"', result.stderr)
             self.assertNotIn(commit, result.stderr)
             self.assertNotIn("NO_LOG_TEST_VALUE", result.stdout + result.stderr)
 
@@ -486,51 +488,90 @@ class SecretHistoryReportTests(SimpleTestCase):
             self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
 
 
+@private_only("scripts/public-private-patterns.txt")
+class PublicExportVendorNameScanTests(SimpleTestCase):
+    """TW-508: Produkt- und Herstellernamen konkreter Ticketsysteme bleiben privat."""
+
+    def _scan(self, content: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            export = Path(tmp) / "export"
+            export.mkdir()
+            (export / "README.md").write_text(content, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(PUBLIC_SCAN_SCRIPT), str(export), "--patterns",
+                 str(REPO_ROOT / "scripts" / "public-private-patterns.txt")],
+                capture_output=True, text=True,
+            )
+
+    def test_scan_reports_ticket_vendor_names_as_whole_words(self):
+        # Die Begriffe stehen rückwärts im Test, damit diese Datei selbst exportierbar bleibt.
+        for word in ("xileh"[::-1], "cmb"[::-1], "XILEH-cmb"[::-1], "/webhook/" + "xileh"[::-1]):
+            with self.subTest(word=word):
+                result = self._scan(f"Anbindung an {word} per Webhook\n")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn('"README.md":1', result.stderr)
+
+    def test_scan_ignores_word_parts_like_hashes(self):
+        result = self._scan("integrity sha512-a1" + "cmb"[::-1] + "9f/" + "xileh"[::-1] + "2a\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+def _export_fixture(root: Path, roadmap_date: str = ""):
+    """Minimales Repository mit Exportskript, Scan und Lizenzdateien; gibt (repo, scripts, patterns, git) zurück."""
+    repo = root / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / PUBLIC_EXPORT_SCRIPT.name).write_bytes(PUBLIC_EXPORT_SCRIPT.read_bytes())
+    (scripts / PUBLIC_SCAN_SCRIPT.name).write_bytes(PUBLIC_SCAN_SCRIPT.read_bytes())
+    for path in (
+        "LICENSE",
+        "SECURITY.md",
+        "NOTICE",
+        "README.md",
+        "README.de.md",
+        "TRADEMARKS.md",
+        "scripts/generate_third_party_licenses.py",
+        "scripts/third-party-backend.cdx.json",
+        "scripts/third-party-license-decisions.md",
+        "backend/requirements.lock",
+        "backend/requirements-organisation.lock",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "frontend/public/third-party-font-licenses.md",
+    ):
+        destination = repo / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / path, destination)
+    (scripts / "public-exclude.txt").write_text(
+        "# private\nscripts/public-exclude.txt\nscripts/public-private-patterns.txt\nprivate-dir\n",
+        encoding="utf-8",
+    )
+    patterns = scripts / "public-private-patterns.txt"
+    patterns.write_text("test-private-reference\n", encoding="utf-8")
+    (repo / "private-dir").mkdir()
+    (repo / "private-dir" / "data.txt").write_text("test-private-reference", encoding="utf-8")
+    (repo / "public.txt").write_text("example.org\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.org")
+    git("config", "user.name", "Test")
+    # TW-510: Roadmap mit Stand-Datum (Standard: Commit-Datum, also aktuell)
+    roadmap_date = roadmap_date or date.today().isoformat()
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "ROADMAP.md").write_text(f"# Roadmap\n\n**Last updated:** {roadmap_date}\n", encoding="utf-8")
+    (repo / "docs" / "ROADMAP.de.md").write_text(f"# Roadmap\n\n**Stand:** {roadmap_date}\n", encoding="utf-8")
+    return repo, scripts, patterns, git
+
+
 @skipUnless(PUBLIC_SCAN_SCRIPT.exists() and PUBLIC_EXPORT_SCRIPT.exists(), "Export-Skripte nicht vorhanden")
 class PublicExportScanTests(SimpleTestCase):
     def test_export_excludes_private_patterns_and_untracked_files_then_scans_contents(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "repo"
-            scripts = repo / "scripts"
-            scripts.mkdir(parents=True)
-            (scripts / PUBLIC_EXPORT_SCRIPT.name).write_bytes(PUBLIC_EXPORT_SCRIPT.read_bytes())
-            (scripts / PUBLIC_SCAN_SCRIPT.name).write_bytes(PUBLIC_SCAN_SCRIPT.read_bytes())
-            for path in (
-                "LICENSE",
-                "SECURITY.md",
-                "NOTICE",
-                "README.md",
-                "README.de.md",
-                "TRADEMARKS.md",
-                "scripts/generate_third_party_licenses.py",
-                "scripts/third-party-backend.cdx.json",
-                "scripts/third-party-license-decisions.md",
-                "backend/requirements.lock",
-                "backend/requirements-organisation.lock",
-                "frontend/package.json",
-                "frontend/package-lock.json",
-                "frontend/public/third-party-font-licenses.md",
-            ):
-                destination = repo / path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(REPO_ROOT / path, destination)
-            (scripts / "public-exclude.txt").write_text(
-                "# private\nscripts/public-exclude.txt\nscripts/public-private-patterns.txt\nprivate-dir\n",
-                encoding="utf-8",
-            )
-            patterns = scripts / "public-private-patterns.txt"
-            patterns.write_text("test-private-reference\n", encoding="utf-8")
-            (repo / "private-dir").mkdir()
-            (repo / "private-dir" / "data.txt").write_text("test-private-reference", encoding="utf-8")
-            (repo / "public.txt").write_text("example.org\n", encoding="utf-8")
-
-            def git(*args):
-                subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-
-            git("init", "-b", "main")
-            git("config", "user.email", "test@example.org")
-            git("config", "user.name", "Test")
+            repo, scripts, patterns, git = _export_fixture(root)
             git("add", ".")
             git("commit", "-m", "export fixture")
             (repo / "untracked.txt").write_text("test-private-reference", encoding="utf-8")
@@ -646,6 +687,104 @@ class PublicExportScanTests(SimpleTestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Oracle-JDBC-Binary", result.stderr)
             self.assertFalse((root / "bad-export" / "ojdbc11.jar").exists())
+
+    def test_export_always_excludes_ui_audit_screenshots(self):
+        """TW-512: docs/ui-audit/ fehlt im Export, auch ohne Eintrag in der Ausschlussliste.
+
+        Der Text-Scan erkennt Inhalte in Bildern nicht, deshalb schließt das Exportskript den Ordner fest aus.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, scripts, _patterns, git = _export_fixture(root)
+            audit = repo / "docs" / "ui-audit"
+            (audit / "screenshots").mkdir(parents=True)
+            (audit / "BERICHT.md").write_text("# UI-Prüfung\n", encoding="utf-8")
+            (audit / "screenshots" / "tasks-375.jpg").write_bytes(b"\xff\xd8bild")
+            (repo / "docs" / "ui-audit-hinweis.md").write_text("bleibt öffentlich\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "ui audit")
+            export = root / "export"
+            result = subprocess.run(
+                ["bash", str(scripts / PUBLIC_EXPORT_SCRIPT.name), "--no-archive", str(export)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((export / "docs" / "ui-audit").exists())
+            self.assertTrue((export / "docs" / "ui-audit-hinweis.md").is_file())
+            self.assertTrue((export / "public.txt").is_file())
+        exclusions = (REPO_ROOT / "scripts" / "public-exclude.txt")
+        if exclusions.exists():
+            self.assertIn("docs/ui-audit", exclusions.read_text(encoding="utf-8").splitlines())
+
+    def test_export_checks_roadmap_age(self):
+        """TW-510: Veraltete Roadmap bricht den Export ab; mit Schalter nur Warnung."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, scripts, _patterns, git = _export_fixture(root, roadmap_date="2026-11-01")
+
+            def commit(message, when):
+                env = {**os.environ, "GIT_AUTHOR_DATE": f"{when}T12:00:00", "GIT_COMMITTER_DATE": f"{when}T12:00:00"}
+                subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(repo), "commit", "-qm", message], check=True, capture_output=True, env=env)
+
+            def export(name, *args):
+                return subprocess.run(
+                    ["bash", str(scripts / PUBLIC_EXPORT_SCRIPT.name), "--no-archive", *args, str(root / name)],
+                    capture_output=True, text=True,
+                )
+
+            commit("roadmap", "2026-11-05")
+            fresh = export("fresh")
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertIn("Roadmap-Stand 2026-11-01", fresh.stdout)
+
+            # Release-Tag nach dem Stand-Datum: Roadmap gilt als veraltet
+            (repo / "public.txt").write_text("example.org\nmehr\n", encoding="utf-8")
+            commit("release", "2026-11-20")
+            subprocess.run(["git", "-C", str(repo), "tag", "v1.0.0"], check=True, capture_output=True)
+            (repo / "public.txt").write_text("example.org\nnoch mehr\n", encoding="utf-8")
+            commit("after release", "2026-11-21")
+            stale = export("stale")
+            self.assertEqual(stale.returncode, 1)
+            self.assertIn("Roadmap veraltet", stale.stderr)
+            self.assertIn("v1.0.0", stale.stderr)
+            self.assertIn("--roadmap-veraltet-ok", stale.stderr)
+            self.assertFalse((root / "stale" / "public.txt").exists())
+            # Andere Tags (z. B. Entwurfs-Releases) zählen nicht
+            subprocess.run(["git", "-C", str(repo), "tag", "-d", "v1.0.0"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "tag", "DRAFT-9"], check=True, capture_output=True)
+            self.assertEqual(export("draft-tag").returncode, 0)
+            subprocess.run(["git", "-C", str(repo), "tag", "v1.0.0", "HEAD~1"], check=True, capture_output=True)
+
+            allowed = export("allowed", "--roadmap-veraltet-ok")
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertIn("Warnung", allowed.stderr)
+            self.assertIn("Roadmap veraltet", allowed.stderr)
+
+            # Aktualisiertes Stand-Datum beendet die Sperre
+            (repo / "docs" / "ROADMAP.md").write_text("# Roadmap\n\n**Last updated:** 2026-11-21\n", encoding="utf-8")
+            (repo / "docs" / "ROADMAP.de.md").write_text("# Roadmap\n\n**Stand:** 2026-11-21\n", encoding="utf-8")
+            commit("roadmap update", "2026-11-22")
+            self.assertEqual(export("updated").returncode, 0)
+
+            # Älter als 60 Tage gegenüber dem Export-Stand
+            (repo / "public.txt").write_text("example.org\nspäter\n", encoding="utf-8")
+            commit("much later", "2027-01-25")
+            old = export("old")
+            self.assertEqual(old.returncode, 1)
+            self.assertIn("älter als 60 Tage", old.stderr)
+
+            # Unterschiedliche Stände der Sprachfassungen und fehlendes Datum
+            (repo / "docs" / "ROADMAP.md").write_text("# Roadmap\n\n**Last updated:** 2027-01-25\n", encoding="utf-8")
+            commit("only english", "2027-01-25")
+            mismatch = export("mismatch")
+            self.assertEqual(mismatch.returncode, 1)
+            self.assertIn("ROADMAP.de.md", mismatch.stderr)
+            (repo / "docs" / "ROADMAP.de.md").write_text("# Roadmap ohne Datum\n", encoding="utf-8")
+            commit("no date", "2027-01-25")
+            missing = export("missing")
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn("Stand-Datum", missing.stderr)
 
     def test_license_generation_rejects_incomplete_sbom(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -927,6 +1066,19 @@ class SbomHonestyTests(SimpleTestCase):
         self.assertEqual(summary.components_total, 2)
         self.assertEqual([name for name, _ in summary.license_findings], ["requests"])
 
+    def test_summary_lists_components_with_license_verdict(self):
+        """TW-470: Die Komponentenliste geht mit Lizenzbewertung an KIKokon."""
+        with tempfile.TemporaryDirectory() as tmp:
+            scoped = dict(_component("node", "22.0.0", "MIT"), group="@types", purl="pkg:npm/%40types/node@22.0.0")
+            sbom = _write_json(Path(tmp) / "fe.cdx.json", _cdx(scoped, _component("copyleft", "1.0.0", "GPL-3.0-only")))
+            summary = self.mod.summarize_sboms([sbom], allowed_licenses=self.ALLOWLIST)
+        self.assertEqual(summary.components, [
+            {"name": "@types/node", "version": "22.0.0", "type": "library", "license": "MIT",
+             "purl": "pkg:npm/%40types/node@22.0.0", "license_issue": False},
+            {"name": "copyleft", "version": "1.0.0", "type": "library", "license": "GPL-3.0-only",
+             "purl": "", "license_issue": True},
+        ])
+
     def test_missing_or_broken_sbom_reports_unknown_instead_of_estimate(self):
         with tempfile.TemporaryDirectory() as tmp:
             good = _write_json(Path(tmp) / "fe.cdx.json", _cdx(_component("ok", "1.0.0", "MIT")))
@@ -1006,3 +1158,149 @@ class SbomHonestyTests(SimpleTestCase):
             self.assertNotIn("|| true", line)
         self.assertFalse(any("requirements.txt" in line for line in sbom_lines))
         self.assertIn("--license-allowlist", run)
+
+
+@skipUnless(AUDIT_SCRIPT.exists(), "scripts/ci_security_audit.py nicht vorhanden")
+class ReportToKikokonTests(SimpleTestCase):
+    """TW-504: Alle Funde melden, Ausnahmen als DISMISSED, Aufloesen nur auf Wunsch, Fehler sichtbar."""
+
+    def setUp(self):
+        self.mod = _load_audit_module()
+
+    def _finding(self, pkg, severity, cve, *, eco="pip", patched=""):
+        return self.mod.AuditFinding(
+            ecosystem=eco, package=pkg, severity=severity, ids=(cve,),
+            vulnerable_version="1.0.0", patched_version=patched, summary=f"{pkg} issue",
+        )
+
+    def _evaluation(self):
+        pillow = self._finding("pillow", "MEDIUM", "CVE-2026-137940")
+        low = self._finding("minor", "LOW", "GHSA-aaaa-bbbb-cccc", eco="npm", patched="1.0.1")
+        high = self._finding("urllib3", "HIGH", "CVE-2026-4242", patched="2.2.2")
+        excepted = self._finding("lodash", "CRITICAL", "GHSA-dddd-eeee-ffff", eco="npm")
+        exc = self.mod.AuditException(
+            id="GHSA-dddd-eeee-ffff", ecosystem="npm", reason="Nur Build-Zeit", ticket="TW-1",
+        )
+        return self.mod.evaluate_findings([pillow, low, high, high, excepted], [exc])
+
+    def _report(self, evaluation, *, fail_urls=(), responses=None, resolve_missing=False):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+
+        sent: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=0):
+            body = json.loads(req.data.decode("utf-8"))
+            sent.append((req.full_url, body))
+            if req.full_url in fail_urls:
+                raise self.mod.urllib.error.URLError("connection refused")
+            resp = mock.MagicMock()
+            payload = (responses or {}).get(body.get("package_name"), {"status": body.get("status", "OPEN")})
+            resp.read.return_value = json.dumps(payload).encode("utf-8")
+            return resp
+
+        out = io.StringIO()
+        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen), redirect_stdout(out):
+            failures = self.mod.report_to_kikokon(
+                evaluation,
+                sbom_summary=self.mod.SbomSummary(10, 0, [], []),
+                webhook_secret="s3cret",
+                commit_sha="abc",
+                resolve_missing=resolve_missing,
+            )
+        return failures, sent, out.getvalue()
+
+    def test_reports_all_levels_and_exceptions_as_dismissed(self):
+        failures, sent, _ = self._report(self._evaluation())
+        self.assertEqual(failures, 0)
+        alerts = {b["package_name"]: b for url, b in sent if url == self.mod.ALERTS_API}
+        self.assertEqual(set(alerts), {"pillow", "minor", "urllib3", "lodash"})  # urllib3 dedupliziert
+        self.assertEqual(sum(1 for url, b in sent if b.get("package_name") == "urllib3"), 1)
+        self.assertTrue(alerts["urllib3"]["auto_create_task"])
+        self.assertFalse(alerts["pillow"]["auto_create_task"])
+        self.assertEqual(alerts["pillow"]["patched_version"], "")
+        self.assertEqual(alerts["pillow"]["status"], "OPEN")
+        self.assertFalse(alerts["minor"]["auto_create_task"])
+        self.assertEqual(alerts["lodash"]["status"], "DISMISSED")
+        self.assertFalse(alerts["lodash"]["auto_create_task"])
+        self.assertIn("Nur Build-Zeit", alerts["lodash"]["dismiss_reason"])
+        self.assertTrue(all(b["source"] == "CI_AUDIT" for b in alerts.values()))
+        self.assertFalse(any(url.endswith("/resolve-missing") for url, _ in sent))
+
+    def test_sbom_counts_match_open_cve_entries(self):
+        # Manuell ignorierter Eintrag (Antwort DISMISSED) zaehlt nicht als offen.
+        _, sent, _ = self._report(self._evaluation(), responses={"minor": {"status": "DISMISSED"}})
+        sbom = next(b for url, b in sent if url == self.mod.SBOM_API)
+        self.assertEqual(
+            (sbom["vuln_critical"], sbom["vuln_high"], sbom["vuln_medium"], sbom["vuln_low"]),
+            (0, 1, 1, 0),
+        )
+
+    def test_sbom_report_sends_components_with_open_cves(self):
+        """TW-470: Offene CVEs haengen an der passenden Komponente; ignorierte/ausgenommene nicht."""
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+
+        sent: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=0):
+            body = json.loads(req.data.decode("utf-8"))
+            sent.append((req.full_url, body))
+            resp = mock.MagicMock()
+            status = "DISMISSED" if body.get("package_name") == "minor" else body.get("status", "OPEN")
+            resp.read.return_value = json.dumps({"status": status}).encode("utf-8")
+            return resp
+
+        components = [
+            {"name": "urllib3", "version": "1.0.0", "type": "library", "license": "MIT", "purl": "", "license_issue": False},
+            {"name": "lodash", "version": "1.0.0", "type": "library", "license": "MIT", "purl": "", "license_issue": False},
+            {"name": "minor", "version": "1.0.0", "type": "library", "license": "MIT", "purl": "", "license_issue": False},
+        ]
+        summary = self.mod.SbomSummary(3, 0, [], [], components)
+        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen), redirect_stdout(io.StringIO()):
+            self.mod.report_to_kikokon(self._evaluation(), sbom_summary=summary, webhook_secret="s", commit_sha="abc")
+        sbom = next(b for url, b in sent if url == self.mod.SBOM_API)
+        by_name = {c["name"]: c for c in sbom["components"]}
+        self.assertEqual(by_name["urllib3"]["vulnerabilities"], [{"id": "CVE-2026-4242", "severity": "HIGH"}])
+        self.assertEqual(by_name["lodash"]["vulnerabilities"], [])  # Ausnahme
+        self.assertEqual(by_name["minor"]["vulnerabilities"], [])  # manuell ignoriert
+        # pillow steht nicht in der SBOM: eigener Eintrag, damit kein offener Fund verloren geht
+        self.assertEqual(by_name["pillow"]["vulnerabilities"], [{"id": "CVE-2026-137940", "severity": "MEDIUM"}])
+        self.assertEqual(components[0].get("vulnerabilities"), None)  # Eingabe bleibt unveraendert
+
+    def test_resolve_missing_sends_all_current_findings(self):
+        _, sent, _ = self._report(self._evaluation(), resolve_missing=True)
+        resolve = [b for url, b in sent if url == f"{self.mod.ALERTS_API}/resolve-missing"]
+        self.assertEqual(len(resolve), 1)
+        self.assertEqual(resolve[0]["source"], "CI_AUDIT")
+        self.assertEqual(
+            {k["package_name"] for k in resolve[0]["active"]},
+            {"pillow", "minor", "urllib3", "lodash"},
+        )
+
+    def test_failed_posts_are_warnings_with_count_and_do_not_change_exit_code(self):
+        failures, _, out = self._report(
+            self._evaluation(), fail_urls={self.mod.ALERTS_API, self.mod.SBOM_API}, resolve_missing=True,
+        )
+        self.assertEqual(failures, 5)  # 4 CVE-Meldungen + SBOM
+        self.assertIn("::warning::CVE-Meldung an KIKokon fehlgeschlagen (pillow", out)
+        self.assertIn("::warning::5 Meldung(en) an KIKokon fehlgeschlagen", out)
+        # Ausgang des Audits bleibt unberuehrt
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            argv = [
+                "--npm-audit", str(_write_json(base / "npm.json", _clean_npm_report())),
+                "--pip-audit", str(_write_json(base / "pip.json", _clean_pip_report())),
+                "--exceptions", str(_write_json(base / "exc.json", {"exceptions": []})),
+                "--no-osv", "--today", "2026-12-20", "--report", "--resolve-missing",
+                "--license-allowlist", str(_write_json(base / "allow.json", {"licenses": ["MIT"]})),
+                "--sbom-frontend", str(_write_json(base / "fe.cdx.json", _cdx(_component("a", "1.0.0", "MIT")))),
+            ]
+            with mock.patch.object(
+                self.mod.urllib.request, "urlopen", side_effect=self.mod.urllib.error.URLError("down"),
+            ):
+                self.assertEqual(self.mod.main(argv), 0)

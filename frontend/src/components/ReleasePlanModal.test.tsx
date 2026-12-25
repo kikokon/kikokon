@@ -473,7 +473,7 @@ describe('ReleasePlanModal – Release-Automatiklauf (TW-349)', () => {
 
   it.each([
     ['Projekt', undefined],
-    ['Anwendung', { id: 'a1', name: 'Threadweaver' } as unknown as Application],
+    ['Anwendung', { id: 'a1', name: 'KIKokon' } as unknown as Application],
   ])('startet den Lauf direkt im Releaseplan (%s-Release)', async (_label, application) => {
     apiMock.getProjectReleases.mockResolvedValue([RELEASE]);
     apiMock.getApplicationReleases.mockResolvedValue([{ ...RELEASE, application_id: 'a1' }]);
@@ -497,5 +497,36 @@ describe('ReleasePlanModal – Release-Automatiklauf (TW-349)', () => {
     fireEvent.click(await within(panel).findByRole('button', { name: 'Automatiklauf starten' }));
     await waitFor(() => expect(apiMock.startReleaseAutomation).toHaveBeenCalledWith('r1', expect.objectContaining({ merge_rule: 'MANUAL' })));
     expect(await within(panel).findByRole('button', { name: 'Nach diesem Task anhalten' })).toBeInTheDocument();
+  });
+});
+
+describe('ReleasePlanModal – Gesamt-Changelog (TW-258)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.getProjectReleases.mockResolvedValue([{
+      ...RELEASE, version: '1.0.0', title: 'Erstes', status: 'DEPLOYED_PROD',
+      tasks: [T1, { ...T2, task_key: '' }], tasks_total: 2,
+    }]);
+    apiMock.getTasks.mockResolvedValue([]);
+    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseGate.mockResolvedValue(null);
+    apiMock.listPlanningSessions.mockResolvedValue([]);
+  });
+
+  it('nennt die TW-Schlüssel der Tasks vor dem Titel', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<PrimeReactProvider><MemoryRouter>
+      <ReleasePlanModal visible onHide={vi.fn()} project={PROJECT} />
+    </MemoryRouter></PrimeReactProvider>);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Release-Historie (1)' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Gesamt-Changelog kopieren' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+    const md = writeText.mock.calls[0][0] as string;
+    expect(md).toContain('- TW-1: Eins');
+    expect(md).toContain('- Zwei');
+    expect(md).not.toContain(': Zwei');
   });
 });

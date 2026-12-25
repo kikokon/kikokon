@@ -144,6 +144,63 @@ class CodeMapTests(TestCase):
         self.project.refresh_from_db()
         self.assertEqual(len(self.project.code_map_cache["files"]), 2)
 
+    @override_settings(WORKER_HOST="worker.test")
+    @patch("requests.post")
+    @patch("apps.ai_assistant.worker_service.WorkerService.ensure_awake")
+    @patch("apps.ai_assistant.worker_service.WorkerService.get_status")
+    def test_scan_via_worker_auto_wake_uses_ensure_awake(self, get_status, ensure_awake, req_post):
+        from apps.projects.code_map import _scan_via_worker
+
+        get_status.return_value = {"is_awake": False}
+        ensure_awake.return_value = {"success": True, "is_awake": True, "agent_reachable": True}
+        req_post.return_value = _resp(
+            200,
+            {
+                "supported": True,
+                "success": True,
+                "base_branch": "main",
+                "commit_sha": "abc123",
+                "total_tracked_files": 1,
+                "truncated": False,
+                "files": [{"path": "backend/apps/projects/models.py", "size": 100}],
+                "message": "1 Datei gelesen.",
+            },
+        )
+
+        res = _scan_via_worker("/repo", max_files=50, auto_wake=True)
+
+        ensure_awake.assert_called_once_with(max_wait_sec=35)
+        self.assertTrue(res["success"])
+        self.assertEqual(req_post.call_args.kwargs["json"], {"repo_path": "/repo", "max_files": 50})
+
+    @patch("requests.post")
+    @patch("apps.ai_assistant.worker_service.WorkerService.ensure_awake")
+    @patch("apps.ai_assistant.worker_service.WorkerService.get_status")
+    def test_scan_via_worker_auto_wake_failure_reports_sleeping(self, get_status, ensure_awake, req_post):
+        from apps.projects.code_map import _scan_via_worker
+
+        get_status.return_value = {"is_awake": False}
+        ensure_awake.return_value = {"success": False, "is_awake": False, "message": "WoL ohne Antwort."}
+
+        res = _scan_via_worker("/repo", max_files=50, auto_wake=True)
+
+        ensure_awake.assert_called_once_with(max_wait_sec=35)
+        self.assertFalse(res["success"])
+        self.assertTrue(res["worker_sleeping"])
+        self.assertEqual(res["message"], "WoL ohne Antwort.")
+        req_post.assert_not_called()
+
+    @patch("apps.ai_assistant.worker_service.WorkerService.ensure_awake")
+    @patch("apps.ai_assistant.worker_service.WorkerService.get_status")
+    def test_scan_via_worker_without_auto_wake_does_not_wake(self, get_status, ensure_awake):
+        from apps.projects.code_map import _scan_via_worker
+
+        get_status.return_value = {"is_awake": False}
+        res = _scan_via_worker("/repo", max_files=50, auto_wake=False)
+
+        ensure_awake.assert_not_called()
+        self.assertTrue(res["worker_sleeping"])
+
     @patch("requests.get")
     @patch("apps.ai_assistant.worker_service.WorkerService.get_status")
     def test_scan_falls_back_to_forgejo_when_worker_sleeps(self, get_status, req_get):

@@ -14,9 +14,6 @@ from config.legacy_names import LEGACY_WORKER_ENV_ALIASES, canonical_profile_id,
 
 WORKER_PROTOCOL_VERSION = "1"
 WORKER_PROTOCOL_HEADER = "X-KIKokon-Worker-Protocol"
-# TW-491-Übergang (entfernen ab 2027-03-31): Ältere Worker-Agenten kennen nur den alten Header,
-# deshalb sendet das Backend in der Übergangszeit beide.
-LEGACY_WORKER_PROTOCOL_HEADER = "X-ThreadWeaver-Worker-Protocol"
 WORKER_PROTOCOL_MISMATCH = "Worker und Backend haben unterschiedliche Stände"
 
 
@@ -76,6 +73,69 @@ def profile_model_fields(profile: Optional[Dict[str, Any]]) -> Dict[str, str]:
         if value:
             fields[key] = value
     return fields
+
+
+# TW-506: Gilt für alle Worker-Profile mit Schreibrechten. Ein kaputter Heredoc hat Zeilen eines README-Textes
+# als Befehle ausgeführt; Dateiinhalte deshalb nie über die Shell erzeugen.
+WORKER_SHELL_RULE = (
+    "Shell-Regel (Schutzgeländer): Dateiinhalte immer mit dem Editier-/Schreibwerkzeug erzeugen, nie per Heredoc, "
+    "`echo` oder `cat <<` in der Shell. Keine Befehle gegen fremde Container, Compose-Projekte, Datenbanken oder "
+    "Dateien außerhalb des eigenen Task-Worktrees; gesperrte Befehle nicht umgehen, sondern im Bericht nennen. "
+    # TW-514: Der Secret-Scan (gitleaks) prüft jeden Commit des PRs; ein Fund lässt sich danach nur durch
+    # Umschreiben der Historie beheben.
+    "Keine Zugangsdaten im Klartext, auch nicht in Tests; Testwerte zur Laufzeit zusammensetzen."
+)
+MAX_INCIDENTS = 50
+
+
+def with_worker_shell_rule(prompt: str) -> str:
+    return prompt if WORKER_SHELL_RULE in prompt else f"{prompt.rstrip()}\n\n{WORKER_SHELL_RULE}"
+
+
+def _setting_lines(value: str) -> list:
+    return [line.strip() for line in str(value or "").splitlines() if line.strip()]
+
+
+def command_guard_config() -> Dict[str, Any]:
+    """Schutzgeländer-Konfiguration für den Worker-Agenten (SystemSettings, TW-506). Im Zweifel aktiv."""
+    try:
+        from apps.system_settings.models import SystemSettings
+
+        cfg = SystemSettings.get_solo()
+        return {
+            "enabled": bool(cfg.worker_command_guard_enabled),
+            "allowed_containers": _setting_lines(cfg.worker_command_guard_allowed_containers),
+            "write_paths": _setting_lines(cfg.worker_command_guard_write_paths),
+        }
+    except Exception:
+        return {"enabled": True, "allowed_containers": [], "write_paths": []}
+
+
+def clean_incidents(raw) -> list:
+    """Zwischenfälle aus der Worker-Antwort (nur wohlgeformte Einträge, gekürzt)."""
+    incidents = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not item.get("kind"):
+            continue
+        incidents.append({
+            key: (str(item.get(key) or "")[:2000] if key != "at" else item.get("at"))
+            for key in ("kind", "rule", "reason", "tool", "command", "at")
+        })
+    return incidents[:MAX_INCIDENTS]
+
+
+def incident_steps(incidents: list) -> list:
+    """Lauf-Schritte für gesperrte Befehle. Format für den Folgetask „Zwischenfälle sichtbar machen“:
+    type=WARNING, code=<kind>, incident={kind, rule, reason, tool, command, at}."""
+    steps = []
+    for incident in clean_incidents(incidents):
+        detail = f"{incident['reason']}\nBefehl: {incident['command']}".strip()
+        steps.append({
+            "type": "WARNING", "code": incident["kind"],
+            "title": "Zwischenfall: Befehl vom Schutzgeländer gesperrt", "detail": detail[:500],
+            "incident": incident,
+        })
+    return steps
 
 
 def idle_exit_seconds() -> int:
@@ -139,7 +199,6 @@ def worker_auth_headers(extra: Optional[Dict[str, str]] = None, *, base_url: str
     headers: Dict[str, str] = {
         **(extra or {}),
         WORKER_PROTOCOL_HEADER: WORKER_PROTOCOL_VERSION,
-        LEGACY_WORKER_PROTOCOL_HEADER: WORKER_PROTOCOL_VERSION,
     }
     token = get_worker_token()
     if token and worker_target_is_approved(base_url):
@@ -723,6 +782,12 @@ class WorkerService:
             if error := worker_protocol_error(status):
                 raise ValueError(error)
             read_only = is_check_task(task)
+            if not read_only:
+                prompt = with_worker_shell_rule(prompt)
+                if cwd:  # TW-507: fester Abschnitt „Zwischenfälle“ im Ergebnis aller Worker-Profile
+                    from apps.ai_assistant.incidents import with_incident_report_rule
+
+                    prompt = with_incident_report_rule(prompt)
             body: Dict[str, Any] = {"cli": cli, "prompt": prompt, "timeout_sec": timeout_sec, "read_only": read_only, "repo_path": ""}
             if cwd:
                 from apps.projects.models_applications import task_repo
@@ -749,6 +814,8 @@ class WorkerService:
             capabilities = status.get("capabilities") or []
             if read_only and "read_only" not in capabilities:
                 raise ValueError("Der Worker-Agent unterstützt noch keinen Nur-Lese-Modus für Prüfaufgaben. Bitte den Agenten aktualisieren.")
+            if "command_guard" in capabilities:
+                body["command_guard"] = command_guard_config()
             model_fields = profile_model_fields(profile)
             if model_fields and "model" in capabilities:
                 body.update(model_fields)
@@ -942,6 +1009,7 @@ class WorkerService:
             "exit_code": data.get("exit_code"),
             "changed_files_count": data.get("changed_files_count"),
             "job_id": data.get("job_id"),
+            "incidents": clean_incidents(data.get("incidents")),
         }
 
     def audit_changes_via_cli(

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Card } from 'primereact/card';
 import { DataTable } from 'primereact/datatable';
 import { Column } from 'primereact/column';
@@ -20,10 +20,17 @@ interface CompliancePageProps {
   section?: 'gdpr' | 'cve';
 }
 
+type CveStatusFilter = 'ACTIVE' | 'ALL' | 'DISMISSED' | 'RESOLVED';
+const CVE_STATUS_FILTERS: CveStatusFilter[] = ['ACTIVE', 'ALL', 'DISMISSED', 'RESOLVED'];
+
 export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr' }) => {
   const navigate = useNavigate();
   const notify = useNotify();
   const { projects, activeProjectId } = useActiveProject();
+  // Deep-Link aus den SBOM-Kennzahlen (TW-504): /schwachstellen?project=<id>&status=ACTIVE
+  const [searchParams] = useSearchParams();
+  const urlProjectId = searchParams.get('project') || '';
+  const urlStatus = searchParams.get('status') as CveStatusFilter | null;
   const [gdprRecords, setGdprRecords] = useState<DataProcessingRecord[]>([]);
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>([]);
   const [checkCatalogs, setCheckCatalogs] = useState<CheckCatalog[]>([]);
@@ -63,10 +70,13 @@ export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr'
   const [cveSeverity, setCveSeverity] = useState('HIGH');
   const [cveSummary, setCveSummary] = useState('');
   const [cveAutoTask, setCveAutoTask] = useState(true);
-  const [cveStatusFilter, setCveStatusFilter] = useState<'ACTIVE' | 'ALL' | 'DISMISSED' | 'RESOLVED'>('ACTIVE');
-  const [cveProjectFilterIds, setCveProjectFilterIds] = useState<string[]>(() =>
-    activeProjectId ? [activeProjectId] : []
+  const [cveStatusFilter, setCveStatusFilter] = useState<CveStatusFilter>(() =>
+    urlStatus && CVE_STATUS_FILTERS.includes(urlStatus) ? urlStatus : 'ACTIVE'
   );
+  const [cveProjectFilterIds, setCveProjectFilterIds] = useState<string[]>(() =>
+    urlProjectId ? [urlProjectId] : activeProjectId ? [activeProjectId] : []
+  );
+  const lastActiveProjectRef = useRef(activeProjectId);
   const [gdprProjectFilterIds, setGdprProjectFilterIds] = useState<string[]>(() =>
     activeProjectId ? [activeProjectId] : []
   );
@@ -76,9 +86,12 @@ export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr'
   const [ignoreReason, setIgnoreReason] = useState('');
 
   useEffect(() => {
-    setCveProjectFilterIds(activeProjectId ? [activeProjectId] : []);
     setGdprProjectFilterIds(activeProjectId ? [activeProjectId] : []);
-  }, [activeProjectId]);
+    // Projekt aus dem Deep-Link behalten, bis das aktive Projekt tatsächlich wechselt.
+    if (urlProjectId && lastActiveProjectRef.current === activeProjectId) return;
+    lastActiveProjectRef.current = activeProjectId;
+    setCveProjectFilterIds(activeProjectId ? [activeProjectId] : []);
+  }, [activeProjectId, urlProjectId]);
 
   const loadData = async () => {
     setLoading(true);
@@ -468,7 +481,8 @@ export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr'
           <div className="flex flex-column gap-2">
             <div className="flex flex-wrap align-items-center justify-content-between gap-2 pb-2 border-bottom-1 surface-border">
               <span className="text-xs text-600">
-                CI-Builds (npm &amp; pip-audit) melden CVEs automatisch und dedupliziert. Ignorierte CVEs werden bei künftigen Builds nicht neu angelegt.
+                CI-Builds (npm &amp; pip-audit) melden alle CVEs automatisch und dedupliziert, auch mittlere und niedrige.
+                Nur HIGH/CRITICAL legen einen Task an; Ausnahmen erscheinen als „Ignoriert“, nicht mehr auftretende Funde werden auf main als behoben markiert.
               </span>
               <div className="flex flex-wrap align-items-center gap-2">
                 <MultiSelect
@@ -523,6 +537,9 @@ export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr'
                 <div>
                   <span className="font-semibold text-900 block">{row.package_name}</span>
                   <span className="text-xs font-mono text-500">{row.cve_id || 'Security Advisory'}</span>
+                  {row.source === 'CI_AUDIT' && (
+                    <Tag value="CI-Audit" severity="secondary" className="text-xs ml-2" />
+                  )}
                 </div>
               )}
             />
@@ -559,13 +576,22 @@ export const CompliancePage: React.FC<CompliancePageProps> = ({ section = 'gdpr'
             />
             <Column
               field="patched_version"
-              header="Gepatchte Version"
+              header="Fix-Version"
               sortable
-              body={(row: SecurityAlert) => (
-                <span className="text-xs font-mono text-green-700 bg-green-50 px-1.5 py-0.5 border-round font-semibold">
-                  {row.patched_version || 'Update empfohlen'}
-                </span>
-              )}
+              body={(row: SecurityAlert) =>
+                row.patched_version ? (
+                  <span className="text-xs font-mono text-green-700 bg-green-50 px-1.5 py-0.5 border-round font-semibold">
+                    {row.patched_version}
+                  </span>
+                ) : (
+                  <Tag
+                    value="noch kein Fix"
+                    severity="warning"
+                    className="text-xs"
+                    data-testid="cve-no-fix"
+                  />
+                )
+              }
               style={{ width: '150px' }}
             />
             <Column

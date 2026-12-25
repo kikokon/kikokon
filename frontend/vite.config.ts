@@ -3,7 +3,6 @@ import { cpSync, createReadStream, existsSync, readFileSync, statSync } from 'no
 import { join, normalize, resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { formatBuildStamp } from './src/utils/buildStamp';
 
 // Private Prüfbegriffe für die Neutralitätstests (TW-439). Die Datei liegt nur im privaten
 // Repository; im öffentlichen Export bleibt die Liste leer.
@@ -12,14 +11,20 @@ function readPrivatePatterns(): string {
   return existsSync(file) ? readFileSync(file, 'utf-8') : '';
 }
 
-function resolveAppBuildLabel(): string {
-  let pkgVersion = '1.0.0';
+// Einzige Quelle der Versionsnummer ist backend/VERSION (TW-503). Das Frontend-Image kopiert die Datei
+// dafür nach /backend/VERSION (docker/frontend.Dockerfile); package.json wird per Test synchron gehalten.
+function resolveAppVersion(): string {
   try {
-    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8'));
-    if (pkg?.version) pkgVersion = pkg.version;
+    const value = readFileSync(new URL('../backend/VERSION', import.meta.url), 'utf-8').trim();
+    if (/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/.test(value)) return value;
   } catch {
     // ignore
   }
+  return '0.0.0';
+}
+
+function resolveAppBuildLabel(): string {
+  const appVersion = resolveAppVersion();
 
   let sha = (process.env.VITE_APP_COMMIT || process.env.GITHUB_SHA || process.env.CI_COMMIT_SHA || '').slice(0, 7);
   if (!sha) {
@@ -32,8 +37,9 @@ function resolveAppBuildLabel(): string {
     }
   }
 
-  const stamp = formatBuildStamp(new Date());
-  return sha ? `v${pkgVersion} · ${sha} (${stamp})` : `v${pkgVersion} (${stamp})`;
+  // Der Build-Zeitpunkt steht separat in __APP_BUILT_AT__ und wird zur Laufzeit in der Zeitzone
+  // der Instanz formatiert (TW-223, utils/buildStamp.ts).
+  return sha ? `v${appVersion} · ${sha}` : `v${appVersion}`;
 }
 
 /**
@@ -71,6 +77,7 @@ export default defineConfig({
   plugins: [react(), excalidrawAssets()],
   define: {
     __APP_BUILD_LABEL__: JSON.stringify(resolveAppBuildLabel()),
+    __APP_BUILT_AT__: JSON.stringify(new Date().toISOString()),
   },
   server: {
     host: '0.0.0.0',

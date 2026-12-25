@@ -23,7 +23,8 @@ except ImportError:  # pragma: no cover - auf dem Worker / in python:3.12-alpine
     yaml = None
 
 SCENARIO_DIR_REL = Path(".kikokon") / "simulator"
-# TW-491-Übergang (entfernen ab 2027-03-31): alter Ordner gilt, solange es den neuen nicht gibt.
+# Bestandsdaten (TW-505, nur lesend): ältere Anwendungs-Repos tragen ihre Szenarien noch im alten
+# Ordner; er gilt nur, solange es den neuen nicht gibt.
 LEGACY_SCENARIO_DIR_REL = Path(".threadweaver") / "simulator"
 
 

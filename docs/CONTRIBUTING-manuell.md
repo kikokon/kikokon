@@ -13,9 +13,10 @@ KIKokon (`backend/apps/ai_assistant/sandbox_service.py`, `TaskWorktreeService`) 
 - **Branch:** `ai/tw-<Tasknummer>`, z. B. `ai/tw-72`
 - **Worktree-Ordner:** `<Elternordner des Repos>/.kikokon-worktrees/<Repo-Name>-tw-<Tasknummer>`
   - Beispiel für den Klon `~/repos/mein-service`: `~/repos/.kikokon-worktrees/mein-service-tw-72`
-  - Der frühere Ordnername `.threadweaver-worktrees` wird weiter erkannt. Existiert ein Worktree
-    unter `.kikokon-worktrees`, hat er Vorrang. Neue Worktrees der KI können während der
-    Übergangszeit noch unter `.threadweaver-worktrees` entstehen.
+  - Der frühere Ordnername `.threadweaver-worktrees` wird dauerhaft weiter erkannt (TW-505: dort
+    liegen bestehende Task-Worktrees, der Ordner wird nicht verschoben). Existiert ein Worktree
+    unter `.kikokon-worktrees`, hat er Vorrang; sonst entstehen neue Worktrees der KI weiter im
+    früheren Ordner.
 - **Repository:** der Klon unter dem *Repo-Pfad* der Anwendung bzw. des Projekts in KIKokon. Freigeben und Pushen laufen über den Worker. Liegt
   er auf einem Worker-Host, muss auch der Worktree dort liegen. Arbeite dann per Remote-IDE
   (z. B. VS Code Remote-SSH) auf dem Worker. Ein Worktree nur auf deinem eigenen PC ist für

@@ -29,14 +29,22 @@ def validate_base_release_id(base_release_id: UUID | None, current_release_id: U
 
 
 @transaction.atomic
-def update_release_metadata(release: ProjectRelease, payload: ProjectReleaseUpdateIn) -> ProjectRelease:
+def update_release_metadata(release: ProjectRelease, payload: ProjectReleaseUpdateIn, actor: str = "") -> ProjectRelease:
     release = get_object_or_404(ProjectRelease.objects.select_for_update(), pk=release.pk)
     updates = payload.dict(exclude_unset=True)
+    # TW-418: Wer den Enduser-Bericht ändert, wird mit Zeitpunkt vermerkt (nur bei echter Änderung)
+    notes = updates.get("release_notes_user")
+    if notes is not None and notes != release.release_notes_user:
+        release.release_notes_updated_by = (actor or "").strip()[:150] or "unbekannt"
+        release.release_notes_updated_at = timezone.now()
+        updates_info = ["release_notes_updated_by", "release_notes_updated_at"]
+    else:
+        updates_info = []
     if "base_release_id" in updates:
         validate_base_release_id(updates["base_release_id"], current_release_id=release.id)
 
     nullable_fields = {"order", "target_date", "base_release_id"}
-    changed_fields = ["updated_at"]
+    changed_fields = ["updated_at", *updates_info]
     for attr, value in updates.items():
         if value is None and attr not in nullable_fields:
             continue
@@ -68,6 +76,11 @@ def update_release_metadata(release: ProjectRelease, payload: ProjectReleaseUpda
         if ProjectRelease.objects.filter(owners, version=release.version).exclude(pk=release.pk).exists():
             raise HttpError(409, f"Version '{release.version}' existiert bereits für dieses Projekt bzw. diese Anwendung.")
         raise
+    if updates.get("status") == "DEPLOYED_PROD":
+        from .release_artifacts import capture_on_promote
+
+        capture_on_promote(release.pk)
+        release.refresh_from_db()
     return release
 
 

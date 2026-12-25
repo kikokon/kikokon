@@ -16,8 +16,7 @@ STOP_WORDS = {
     "geht", "haben", "hier", "ich", "ist", "kann", "können", "machen", "mit", "muss",
     "oder", "soll", "sollen", "sieht", "wie", "wird", "wir", "und", "von", "was", "wenn",
     "wo", "werden", "the", "and", "for", "with", "from", "that", "this", "how", "what",
-    # "threadweaver": alter Produktname in Bestandstexten (TW-491-Übergang, entfernen ab 2027-03-31)
-    "frontend", "kikokon", "threadweaver", "konzeptthread", "konzept", "umsetzung", "implementierung",
+    "frontend", "kikokon", "konzeptthread", "konzept", "umsetzung", "implementierung",
     "src", "apps", "backend", "index", "init", "main",
 }
 

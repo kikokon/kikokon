@@ -11,6 +11,9 @@ Automatisch mit `scripts/generate_third_party_licenses.py` aus den CycloneDX-SBO
 | khroma 2.1.0 | Verwenden (MIT). Copyright (c) 2019-present Fabio Spampinato, Andrew Maney. Die Datei `license` im npm-Paket enthält den MIT-Text. | [npm-Paket 2.1.0](https://www.npmjs.com/package/khroma/v/2.1.0), [Upstream](https://github.com/fabiospampinato/khroma) |
 | caniuse-lite 1.0.30001826 | Verwenden (CC-BY-4.0). Namensnennung: caniuse-lite von Ben Briggs und den Browserslist-Mitwirkenden, basierend auf Can I use von Alexis Deveria und Mitwirkenden. Komprimierte Browser-Kompatibilitätsdaten; von KIKokon unverändert bezogen. | [caniuse-lite](https://github.com/browserslist/caniuse-lite), [Can I use](https://github.com/Fyrd/caniuse), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | certifi 2026.11.20 | Verwenden (MPL-2.0). Das CA-Bundle beruht auf Mozillas NSS-Root-Zertifikaten; die MPL-Hinweise und der Quellbezug bleiben erhalten. Bei Weitergabe des Wheels dessen Lizenzdatei mitliefern und den entsprechenden Quellcode zugänglich machen. | [PyPI](https://pypi.org/project/certifi/2026.11.20/), [LICENSE](https://github.com/certifi/python-certifi/blob/master/LICENSE) |
+| paho-mqtt 2.2.0 | Verwenden unter BSD-3-Clause (Eclipse Distribution License 1.0; angebotene Alternative EPL-2.0). Copyright (c) Eclipse Foundation und Mitwirkende. Lizenzhinweise des Wheels bei Weitergabe erhalten. | [PyPI-Paket 2.2.0](https://pypi.org/project/paho-mqtt/2.2.0/), [Lizenz](https://github.com/eclipse-paho/paho.mqtt.python/blob/master/LICENSE.txt) |
+| pywebpush 2.5.0, py-vapid 1.9.6 | Verwenden (MPL-2.0) für den Web-Push-Kanal der Benachrichtigungen (TW-417). Copyright (c) Mozilla Foundation und Mitwirkende. Unverändert als Wheel bezogen; bei Weitergabe die Lizenzdateien der Wheels mitliefern und den entsprechenden Quellcode zugänglich machen. | [pywebpush 2.5.0](https://pypi.org/project/pywebpush/2.5.0/), [py-vapid 1.9.6](https://pypi.org/project/py-vapid/1.9.6/), [Quellcode](https://github.com/web-push-libs/pywebpush) |
+| cffi 2.1.1 | Verwenden (MIT-0, MIT ohne Namensnennungspflicht). Abhängigkeit von cryptography, als fertiges Wheel (auch arm64) bezogen. | [PyPI-Paket 2.1.1](https://pypi.org/project/cffi/2.1.1/), [Quellcode](https://github.com/python-cffi/cffi) |
 | Watchtower (`nickfedor/watchtower:1.25.1`) | Verwenden als separat bezogenes Container-Image, aus dem Quellcodeexport ausschließen. Der referenzierte Fork von Nicholas Fedor steht unter Apache-2.0; Release v1.25.1 ist in beiden Compose-Dateien mit dem Multi-Arch-Digest fixiert. Bei einem Image-Export muss dessen Digest/Revision und die zugehörige Lizenz geprüft werden. | [Watchtower-Fork und Lizenz](https://github.com/nicholas-fedor/watchtower), [Release v1.25.1](https://github.com/nicholas-fedor/watchtower/releases/tag/v1.25.1), [Image](https://hub.docker.com/r/nickfedor/watchtower) |
 | Oracle JDBC `ojdbc11` 23.26.4.0.0 | Ausschließen (Oracle Free Use Terms and Conditions, FUTC). Oracle America, Inc. Die Jakarta-Vorlage referenziert den Maven-Download und prüft beim lokalen Container-Build dessen SHA-256. | [Maven-Artefakt](https://central.sonatype.com/artifact/com.oracle.database.jdbc/ojdbc11/23.26.4.0.0), [Oracle-Lizenz](https://www.oracle.com/downloads/licenses/oracle-free-license.html), [Oracle Maven Guide](https://www.oracle.com/database/technologies/maven-central-guide.html) |
 
@@ -564,26 +567,40 @@ Public License instead of this License.
 
 | Paket | Version | Lizenz | Quelle |
 |---|---|---|---|
+| aiohappyeyeballs | 2.7.1 | PSF-2.0 | [Paketquelle](https://pypi.org/project/aiohappyeyeballs/2.7.1/) |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT | [Paketquelle](https://pypi.org/project/aiohttp/3.14.5/) |
+| aiosignal | 1.4.0 | Apache-2.0 | [Paketquelle](https://pypi.org/project/aiosignal/1.4.0/) |
 | annotated-types | 0.8.0 | MIT | [Paketquelle](https://pypi.org/project/annotated-types/0.8.0/) |
 | anyio | 4.16.0 | MIT | [Paketquelle](https://pypi.org/project/anyio/4.16.0/) |
 | asgiref | 3.14.0 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/asgiref/3.14.0/) |
+| attrs | 26.1.0 | MIT | [Paketquelle](https://pypi.org/project/attrs/26.1.0/) |
 | certifi | 2026.11.20 | MPL-2.0 | [Paketquelle](https://pypi.org/project/certifi/2026.11.20/) |
+| cffi | 2.1.1 | MIT-0 | [Paketquelle](https://pypi.org/project/cffi/2.1.1/) |
 | charset-normalizer | 3.5.3 | MIT | [Paketquelle](https://pypi.org/project/charset-normalizer/3.5.3/) |
 | coverage | 7.18.0 | Apache-2.0 | [Paketquelle](https://pypi.org/project/coverage/7.18.0/) |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | [Paketquelle](https://pypi.org/project/cryptography/51.0.1/) |
 | django | 5.2.20 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/django/5.2.20/) |
 | django-cors-headers | 4.9.0 | MIT | [Paketquelle](https://pypi.org/project/django-cors-headers/4.9.0/) |
 | django-ninja | 1.8.0 | MIT | [Paketquelle](https://pypi.org/project/django-ninja/1.8.0/) |
+| frozenlist | 1.8.0 | Apache-2.0 | [Paketquelle](https://pypi.org/project/frozenlist/1.8.0/) |
 | gunicorn | 27.0.1 | MIT | [Paketquelle](https://pypi.org/project/gunicorn/27.0.1/) |
 | h11 | 0.16.0 | MIT | [Paketquelle](https://pypi.org/project/h11/0.16.0/) |
+| http-ece | 1.2.3 | MIT | [Paketquelle](https://pypi.org/project/http-ece/1.2.3/) |
 | httpcore | 1.0.9 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/httpcore/1.0.9/) |
 | httpx | 0.29.0 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/httpx/0.29.0/) |
 | idna | 3.22 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/idna/3.22/) |
+| multidict | 7.3.0 | Apache-2.0 | [Paketquelle](https://pypi.org/project/multidict/7.3.0/) |
+| paho-mqtt | 2.2.0 | EPL-2.0 OR BSD-3-Clause | [Paketquelle](https://pypi.org/project/paho-mqtt/2.2.0/) |
 | pillow | 13.0.0 | MIT-CMU | [Paketquelle](https://pypi.org/project/pillow/13.0.0/) |
+| propcache | 0.5.4 | Apache-2.0 | [Paketquelle](https://pypi.org/project/propcache/0.5.4/) |
 | psycopg | 3.3.10 | LGPL-3.0-only | [Paketquelle](https://pypi.org/project/psycopg/3.3.10/) |
 | psycopg-binary | 3.3.10 | LGPL-3.0-only | [Paketquelle](https://pypi.org/project/psycopg-binary/3.3.10/) |
+| py-vapid | 1.9.6 | MPL-2.0 | [Paketquelle](https://pypi.org/project/py-vapid/1.9.6/) |
+| pycparser | 3.12 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/pycparser/3.12/) |
 | pydantic | 2.14.4 | MIT | [Paketquelle](https://pypi.org/project/pydantic/2.14.4/) |
 | pydantic-core | 2.50.5 | MIT | [Paketquelle](https://pypi.org/project/pydantic-core/2.50.5/) |
 | pypdf | 7.4.2 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/pypdf/7.4.2/) |
+| pywebpush | 2.5.0 | MPL-2.0 | [Paketquelle](https://pypi.org/project/pywebpush/2.5.0/) |
 | pyyaml | 6.0.5 | MIT | [Paketquelle](https://pypi.org/project/pyyaml/6.0.5/) |
 | requests | 2.34.2 | Apache-2.0 | [Paketquelle](https://pypi.org/project/requests/2.34.2/) |
 | sqlparse | 0.6.1 | BSD-3-Clause | [Paketquelle](https://pypi.org/project/sqlparse/0.6.1/) |
@@ -592,6 +609,7 @@ Public License instead of this License.
 | typing-inspection | 0.4.5 | MIT | [Paketquelle](https://pypi.org/project/typing-inspection/0.4.5/) |
 | tzdata | 2026.6 | Apache-2.0 | [Paketquelle](https://pypi.org/project/tzdata/2026.6/) |
 | urllib3 | 2.8.1 | MIT | [Paketquelle](https://pypi.org/project/urllib3/2.8.1/) |
+| yarl | 1.25.1 | Apache-2.0 | [Paketquelle](https://pypi.org/project/yarl/1.25.1/) |
 
 ## Frontend (npm)
 

@@ -1030,6 +1030,101 @@ def get_ci_state(
     }
 
 
+CI_LOG_MAX_BYTES = 4 * 1024 * 1024
+_JOB_SUFFIX_RE = re.compile(r"\s*\((?:pull_request|push|workflow_dispatch|schedule)[^)]*\)\s*$")
+
+
+def _read_log_body(resp) -> str:
+    """Liest höchstens CI_LOG_MAX_BYTES (bei längeren Logs zählt das Ende mit der Fehlermeldung)."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        for chunk in resp.iter_content(chunk_size=65536):
+            if not chunk:
+                continue
+            chunks.append(chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace"))
+            total += len(chunks[-1])
+            while total > CI_LOG_MAX_BYTES and len(chunks) > 1:
+                total -= len(chunks.pop(0))
+    except (TypeError, RequestException):
+        chunks = []
+    finally:
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+    if not chunks:
+        text = getattr(resp, "text", "")
+        return text[-CI_LOG_MAX_BYTES:] if isinstance(text, str) else ""
+    return b"".join(chunks)[-CI_LOG_MAX_BYTES:].decode("utf-8", "replace")
+
+
+def _looks_like_log(resp) -> bool:
+    content_type = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "").lower()
+    return resp.status_code == 200 and "text/html" not in content_type
+
+
+def _job_short_name(name: str) -> str:
+    """„CI / Secret-Scan … (pull_request)“ → „Secret-Scan …“ (Statuskontext → Job-Name)."""
+    text = _JOB_SUFFIX_RE.sub("", str(name or "").strip())
+    return text.split(" / ", 1)[1].strip() if " / " in text else text
+
+
+def fetch_ci_job_log(task: Task, run_url: str, job_name: str = "") -> str:
+    """Holt das Log des fehlgeschlagenen CI-Jobs aus Forgejo (nur lesend, TW-514).
+
+    Erst die Log-Route des Jobs aus dem Statuslink (…/actions/runs/{run}/jobs/{job}/logs), sonst die Actions-API
+    (Jobs des Laufs → …/actions/jobs/{id}/logs). Nur Links in das Repo des Tasks werden abgerufen.
+    """
+    api, base_url, owner, repo, headers = _api_parts(task)
+    target = urlsplit(_normalize_forgejo_url(run_url, base_url) or "")
+    same_host = target.netloc.lower() == urlsplit(base_url).netloc.lower() and target.scheme == urlsplit(base_url).scheme
+    path = target.path if same_host else ""
+    match = re.fullmatch(
+        rf"/{re.escape(owner)}/{re.escape(repo)}/actions/runs/(\d+)(?:/jobs/(\d+))?(?:/.*)?", path or "",
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        raise ForgejoSyncError("Kein Link auf einen CI-Lauf dieses Repos vorhanden.")
+    run_id, job_index = match.group(1), match.group(2)
+    read_headers = {"Authorization": headers["Authorization"], "Accept": "text/plain, application/json"}
+    if job_index is not None:
+        try:  # Web-Route; leitet sie z. B. zur Anmeldung um, folgt die Actions-API
+            resp = forgejo_request(
+                requests.get, f"{base_url}/{owner}/{repo}/actions/runs/{run_id}/jobs/{job_index}/logs",
+                headers=read_headers, timeout=20, stream=True,
+            )
+        except ForgejoSyncError:
+            resp = None
+        if resp is not None and _looks_like_log(resp):
+            return _read_log_body(resp)
+    resp = forgejo_request(requests.get, f"{api}/actions/runs/{run_id}/jobs", headers=headers, timeout=10)
+    if resp.status_code != 200:
+        raise ForgejoSyncError(f"Jobs des CI-Laufs nicht abrufbar (HTTP {resp.status_code}).")
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise ForgejoSyncError("Forgejo hat keine gültige Jobliste geliefert.") from exc
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    jobs = [j for j in (jobs or []) if isinstance(j, dict) and isinstance(j.get("id"), int)]
+    wanted = _job_short_name(job_name).lower()
+    failed = [
+        j for j in jobs
+        if str(j.get("conclusion") or j.get("status") or "").lower() in ("failure", "error", "timed_out", "cancelled")
+    ]
+    chosen = next((j for j in failed if wanted and str(j.get("name") or "").strip().lower() == wanted), None)
+    chosen = chosen or next((j for j in jobs if wanted and str(j.get("name") or "").strip().lower() == wanted), None)
+    chosen = chosen or (failed[0] if failed else None)
+    if chosen is None:
+        raise ForgejoSyncError("Kein fehlgeschlagener Job im CI-Lauf gefunden.")
+    resp = forgejo_request(
+        requests.get, f"{api}/actions/jobs/{chosen['id']}/logs",
+        headers=read_headers, timeout=20, stream=True,
+    )
+    if not _looks_like_log(resp):
+        raise ForgejoSyncError(f"Job-Log nicht abrufbar (HTTP {resp.status_code}).")
+    return _read_log_body(resp)
+
+
 def merge_pr(task: Task, head_sha: str) -> None:
     api, headers = _api(task)
     resp = forgejo_request(

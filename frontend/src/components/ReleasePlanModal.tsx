@@ -284,7 +284,7 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
         const notes = rel.release_notes_user ? `\n${rel.release_notes_user.trim()}\n` : '';
         const taskLines =
           rel.tasks.length > 0
-            ? `\n**Enthaltene Tasks (${rel.tasks.length}):**\n${rel.tasks.map((t) => `- ${t.title}`).join('\n')}`
+            ? `\n**Enthaltene Tasks (${rel.tasks.length}):**\n${rel.tasks.map((t) => `- ${t.task_key ? `${t.task_key}: ` : ''}${t.title}`).join('\n')}`
             : '';
         return `${header}${notes}${taskLines}`;
       })
@@ -1366,7 +1366,12 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
         )}
       </div>
       <ReleaseHistoryDetailDialog release={historyDetail} onHide={() => setHistoryDetailId(null)}
-        actions={historyDetail ? releaseActions(historyDetail) : undefined} />
+        actions={historyDetail ? releaseActions(historyDetail) : undefined}
+        projectId={applicationId ? undefined : projectId} applicationId={applicationId}
+        onReleaseUpdated={(updated) => {
+          setReleases((previous) => previous.map((release) => release.id === updated.id ? { ...release, ...updated } : release));
+          onUpdated?.();
+        }} />
       <Dialog header={editRelease ? `Release bearbeiten · ${editRelease.version}` : 'Release bearbeiten'}
         visible={Boolean(editRelease)} onHide={() => !busy && setEditRelease(null)} modal style={{ width: 'min(90vw, 600px)' }}>
         <form onSubmit={handleSaveMetadata} className="flex flex-column gap-3">

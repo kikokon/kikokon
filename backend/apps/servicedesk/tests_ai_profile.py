@@ -19,11 +19,11 @@ class TicketAnalysisProfileTests(TestCase):
         self.project = Project.objects.create(name="TW", repo_path="/home/runner/repos/tw")
 
     def _send(self, **extra):
-        body = {"helix_ticket_id": f"INC{ServiceDeskTicket.objects.count():06d}", "title": "Fehler", "description": "geht nicht",
+        body = {"external_ticket_id": f"INC{ServiceDeskTicket.objects.count():06d}", "title": "Fehler", "description": "geht nicht",
                 "project_id": str(self.project.id), **extra}
         with override_settings(WEBHOOK_SECRET="servicedesk-profile-secret"):
             return self.client.post(
-                "/api/v1/servicedesk/webhook/helix",
+                "/api/v1/servicedesk/webhook/generic",
                 json.dumps(body),
                 content_type="application/json",
                 headers={"X-Webhook-Secret": "servicedesk-profile-secret"},

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Card } from 'primereact/card';
 import { Button } from 'primereact/button';
 import { Tag } from 'primereact/tag';
@@ -7,7 +7,8 @@ import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { useActiveProject } from '../context/ProjectContext';
 import { useSettings } from '../context/SettingsContext';
-import { Task, PromptLog, PipelineStatus, Project } from '../types';
+import { Task, PromptLog, PipelineStatus, Project, DashboardOverview } from '../types';
+import { DashboardStatusCards } from '../components/DashboardStatusCards';
 
 export const DashboardPage: React.FC = () => {
   const { activeProjectId } = useActiveProject();
@@ -19,8 +20,29 @@ export const DashboardPage: React.FC = () => {
   const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployResult, setDeployResult] = useState<string | null>(null);
+  const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [overviewFailed, setOverviewFailed] = useState(false);
+  const overviewRequest = useRef(0);
+
+  const loadOverview = () => {
+    // TW-411: eigene Anfrage, damit ein Ausfall der Statuskarten das übrige Dashboard nicht betrifft
+    const requestId = ++overviewRequest.current;
+    api
+      .getDashboardOverview(activeProjectId)
+      .then((data) => {
+        if (requestId !== overviewRequest.current) return; // Antwort zu einer älteren Projektauswahl
+        setOverview(data);
+        setOverviewFailed(false);
+      })
+      .catch(() => {
+        if (requestId !== overviewRequest.current) return;
+        setOverview(null);
+        setOverviewFailed(true);
+      });
+  };
 
   const loadData = () => {
+    loadOverview();
     Promise.all([
       api.getTasks(activeProjectId ? { project_id: activeProjectId } : undefined).catch(() => []),
       api.getProjects().catch(() => []),
@@ -193,6 +215,9 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </div>
       </div>
+
+      {/* TW-411: Statuskarten Automatik, KI-Läufe, Warteschlange und nächste Releases */}
+      <DashboardStatusCards data={overview} failed={overviewFailed} projectId={activeProjectId} />
 
       {/* CI/CD & Deployment Hub Card */}
       <Card title="CI/CD Pipeline & Watchtower Deployment" className="shadow-1 border-1 surface-border">

@@ -75,7 +75,9 @@ class PromptDataTests(TestCase):
         self.task.tags = ["vorschau-feedback"]
         self.task.save()
         Comment.objects.create(task=self.task, author_name="Kunde", content="Weitere Rückmeldung")
-        prompt = enrich_task_prompt(self.task, build_implementation_prompt(self.task), "none", in_worktree=False)
+        prompt = enrich_task_prompt(
+            self.task, build_implementation_prompt(self.task), "none", in_worktree=False, include_comments=True,
+        )
         self.assert_data_only(prompt, "Fremde Aufgabe", "Weitere Rückmeldung")
 
 
@@ -122,7 +124,10 @@ class CommentAuthorityTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["author_name"], self.po.username)
         comment = Comment.objects.get()
-        self.assertIn("ANWEISUNG · po-test", add_task_comments("Auftrag", self.task))
+        # TW-513: Auch eine bestätigte Anweisung geht nur als Fremddaten in den Prompt
+        prompt = add_task_comments("Auftrag", self.task)
+        self.assertIn("<fremddaten>\n- po-test", prompt)
+        self.assertNotIn("ANWEISUNG · po-test", prompt)
         url = f"/api/v1/collaboration/comments/{comment.pk}"
         self.client.force_login(self.dev)
         response = self.client.patch(url, {"content": "Manipulation"}, content_type="application/json")

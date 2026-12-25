@@ -42,7 +42,7 @@ describe('CommentStream Retry & 1-Klick-Aktionen', () => {
     apiMock.getApplications.mockResolvedValue([
       { id: 'app-hof', name: 'hof-notfall', git_url: 'http://192.0.2.221:3030/team/hof-notfall.git' },
     ]);
-    apiMock.getProjects.mockResolvedValue([{ id: 'proj-tw', name: 'Threadweaver' }]);
+    apiMock.getProjects.mockResolvedValue([{ id: 'proj-tw', name: 'KIKokon' }]);
     apiMock.retryCommentAi.mockResolvedValue({ success: true, source_comment_id: 'c-user', mentions: ['antigravity'] });
     apiMock.updateTask.mockResolvedValue({ id: 'task-147' });
     apiMock.createTask.mockResolvedValue({ id: 'task-152', task_key: 'TW-152', title: 'Folgetask' });
@@ -89,7 +89,7 @@ describe('CommentStream Retry & 1-Klick-Aktionen', () => {
         content:
           'Hier sind die Aktionen:\n```actions\n[\n' +
           '  {"type":"set_task_application","label":"Ziel-Anwendung auf hof-notfall setzen","application_name":"hof-notfall"},\n' +
-          '  {"type":"create_task","label":"Folgetask anlegen","title":"Ziel-Anwendung wählbar machen","project_name":"Threadweaver","priority":"MEDIUM"},\n' +
+          '  {"type":"create_task","label":"Folgetask anlegen","title":"Ziel-Anwendung wählbar machen","project_name":"KIKokon","priority":"MEDIUM"},\n' +
           '  {"type":"update_task_status","label":"Diesen Task auf Verworfen setzen","status":"WONT_DO"}\n' +
           ']\n```',
         mentioned_usernames: ['morgan'],

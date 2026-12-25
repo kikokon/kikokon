@@ -243,6 +243,7 @@ class ProjectCrudAndMetricsTests(TestCase):
                 "sbom_report_url": "",
                 "sbom_commit_sha": "",
                 "sbom_updated_at": None,
+                "sbom_has_components": False,
             },
         )
         self.assertEqual(

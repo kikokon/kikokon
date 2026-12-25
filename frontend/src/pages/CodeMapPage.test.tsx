@@ -9,7 +9,7 @@ const SAMPLE_MAP: ProjectCodeMap = {
   project_name: 'KIKokon',
   has_repo_path: true,
   has_git_url: true,
-  repo_path: '/home/runner/repos/ai-taskmanager',
+  repo_path: '/home/runner/repos/kikokon',
   cache: {
     has_scan: true,
     scanned_at: '2026-12-02T06:00:00Z',
@@ -157,7 +157,7 @@ vi.mock('../context/ProjectContext', () => ({
         name: 'KIKokon',
         description: '',
         git_url: 'http://forgejo.test/tw.git',
-        repo_path: '/home/runner/repos/ai-taskmanager',
+        repo_path: '/home/runner/repos/kikokon',
         status: 'ACTIVE',
         is_self: true,
         stages: [],

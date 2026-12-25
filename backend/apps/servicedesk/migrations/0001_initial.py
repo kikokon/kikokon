@@ -19,7 +19,7 @@ class Migration(migrations.Migration):
             name='ServiceDeskTicket',
             fields=[
                 ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
-                ('helix_ticket_id', models.CharField(help_text='z. B. INC00001048291', max_length=50, unique=True, verbose_name='BMC Helix Incident-ID')),
+                ('helix_ticket_id', models.CharField(help_text='z. B. INC00001048291', max_length=50, unique=True, verbose_name='Externe Ticket-ID')),
                 ('title', models.CharField(max_length=255, verbose_name='Ticket-Titel / Kurzbeschreibung')),
                 ('description', models.TextField(verbose_name='Detaillierte Fehlerbeschreibung')),
                 ('submitter_email', models.EmailField(blank=True, default='', max_length=254, verbose_name='Melder E-Mail')),
@@ -36,8 +36,8 @@ class Migration(migrations.Migration):
                 ('project', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='helix_tickets', to='projects.project', verbose_name='Zugeordnetes Projekt')),
             ],
             options={
-                'verbose_name': 'BMC Helix Ticket',
-                'verbose_name_plural': 'BMC Helix Tickets',
+                'verbose_name': 'Service-Desk-Ticket',
+                'verbose_name_plural': 'Service-Desk-Tickets',
                 'ordering': ['-created_at'],
             },
         ),

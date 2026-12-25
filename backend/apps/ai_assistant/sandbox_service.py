@@ -7,17 +7,19 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-from config.legacy_names import LEGACY_REPO_META_DIR, REPO_META_DIR
+from config.legacy_names import HISTORIC_REPO_META_DIR, REPO_META_DIR
 
 # TW-491: Neue Worktree- und Markerverzeichnisse. Worker und Backend akzeptieren beide Namen.
-# TW-491-Übergang (entfernen ab 2027-03-31): Solange ältere Worker-Agenten nur den alten
-# Namen kennen, entstehen neue Worktrees weiter unter LEGACY_WORKTREES_DIR; ein vorhandener
-# Worktree unter WORKTREES_DIR hat Vorrang. Ein Build-Profil unter .kikokon/ hat Vorrang.
+# TW-505: LEGACY_WORKTREES_DIR bleibt bewusst als Rückfall. Auf dem Worker liegen dort die
+# laufenden Task-Worktrees (u. a. offener PRs); der Ordner wird laut Anleitung nicht verschoben
+# (docs/TW-491_TECHNISCHE_BEZEICHNER.md, Schritt E). Ein vorhandener Worktree unter
+# WORKTREES_DIR hat Vorrang. Ein Build-Profil unter .kikokon/ hat Vorrang vor dem historischen
+# Ordner in älteren Anwendungs-Repos (HISTORIC_REPO_META_DIR).
 WORKTREES_DIR = ".kikokon-worktrees"
 LEGACY_WORKTREES_DIR = ".threadweaver-worktrees"
 WORKTREE_DIRS = (WORKTREES_DIR, LEGACY_WORKTREES_DIR)
 BUILD_PROFILE_FILE = f"{REPO_META_DIR}/build-profile"
-LEGACY_BUILD_PROFILE_FILE = f"{LEGACY_REPO_META_DIR}/build-profile"
+LEGACY_BUILD_PROFILE_FILE = f"{HISTORIC_REPO_META_DIR}/build-profile"
 
 
 def worktree_path(repo_path: Path, slug: str) -> Path:
@@ -416,7 +418,9 @@ class TaskWorktreeService:
             "message": f"Änderungen aus {branch} freigegeben und in {base_branch} übernommen ({merge_sha}).",
         }
 
-    def publish_branch(self, task, commit_message: Optional[str] = None, build_check: str = "") -> Dict[str, Any]:
+    def publish_branch(
+        self, task, commit_message: Optional[str] = None, build_check: str = "", merge_remote: bool = False,
+    ) -> Dict[str, Any]:
         """Committet den Worktree und pusht den Task-Zweig nach origin (Grundlage für den Pull-Request).
 
         Erfolg nur bei bestätigtem Push. Nur über den Worker (dort liegen Worktrees und Zugangsdaten).
@@ -436,6 +440,7 @@ class TaskWorktreeService:
                 "commit_message": commit_message or f"feat({self._task_slug(task).upper()}): {getattr(task, 'title', '')[:72]}",
                 "build_check": build_check,
                 "build_timeout_sec": timeout_seconds(),
+                "merge_remote": bool(merge_remote and not build_check),
             },
             timeout=180,
         )
@@ -443,6 +448,51 @@ class TaskWorktreeService:
         remote["pushed"] = bool(remote.get("success") and remote.get("pushed"))
         remote["success"] = remote["pushed"]
         return remote
+
+    def squash_branch(self, task, expected_head: str = "") -> Dict[str, Any]:
+        """Fasst die Commits des Task-Zweigs zusammen und pusht mit --force-with-lease (TW-514, nur Worker).
+
+        Der Worker prüft: nur ai/<slug>, nie der Zielbranch; Tree unverändert; Secret-Scan des neuen Commits
+        ohne Fund; Lease gegen expected_head (PR-Head auf Forgejo). Danach steht der Worktree auf dem neuen Commit.
+        """
+        raw_repo = self._raw_repo_path(task)
+        if not raw_repo:
+            return {"success": False, "pushed": False, "message": "Am Projekt ist kein Repo-Pfad (Worker) eingetragen."}
+        branch = self._branch_name(task)
+        base = self.release_base_branch(task)
+        if branch in ("main", "master") or (base and branch == base):
+            return {"success": False, "pushed": False, "message": "Zusammenfassen ist für den Zielbranch nicht erlaubt."}
+        remote = self._call_remote_worktree(
+            "squash",
+            {
+                "repo_path": raw_repo,
+                "branch": branch,
+                "slug": self._task_slug(task),
+                "base_branch": base,
+                "expected_head": expected_head,
+                "commit_message": f"feat({self._task_slug(task).upper()}): {getattr(task, 'title', '')[:72]}",
+            },
+            timeout=420,
+        )
+        remote = remote or {}
+        remote["success"] = bool(remote.get("success") and remote.get("pushed"))
+        return remote
+
+    def secret_scan_head(self, task) -> Dict[str, Any]:
+        """Secret-Scan über den committeten Stand des Task-Zweigs als ein Commit (TW-514, nur lesend)."""
+        raw_repo = self._raw_repo_path(task)
+        if not raw_repo:
+            return {"supported": False, "message": "Am Projekt ist kein Repo-Pfad (Worker) eingetragen."}
+        return self._call_remote_worktree(
+            "secret-scan",
+            {
+                "repo_path": raw_repo,
+                "branch": self._branch_name(task),
+                "slug": self._task_slug(task),
+                "base_branch": self.release_base_branch(task),
+            },
+            timeout=150,
+        ) or {"supported": False}
 
     def repo_health(self, repo_path: str) -> Dict[str, Any]:
         """Zustand des Worker-Klons: lokales main vs. Forgejo, Worktrees, Migrations-Kollisionen."""

@@ -229,7 +229,7 @@ class ProfilePrecedenceTests(SimpleTestCase):
 
 
 class LegacyInstanceModeMappingTests(SimpleTestCase):
-    def test_legacy_threadweaver_instance_modes_map_to_profiles(self):
+    def test_legacy_instance_modes_map_to_profiles(self):
         expected = {
             "local-pc": "entwicklung",
             "raspberry-pi": "heimserver",
@@ -238,16 +238,21 @@ class LegacyInstanceModeMappingTests(SimpleTestCase):
         self.assertEqual(INSTANCE_MODE_TO_PROFILE, expected)
 
         for legacy_mode, expected_profile in expected.items():
-            with self.subTest(env_var="THREADWEAVER_INSTANCE_MODE", mode=legacy_mode):
-                cfg = load_config(environ={"THREADWEAVER_INSTANCE_MODE": legacy_mode})
+            with self.subTest(env_var="KIKOKON_INSTANCE_MODE", mode=legacy_mode):
+                cfg = load_config(environ={"KIKOKON_INSTANCE_MODE": legacy_mode})
                 self.assertEqual(cfg.profile, expected_profile)
                 self.assertEqual(cfg.instance_mode, legacy_mode)
 
-    def test_legacy_antigravity_and_plain_instance_mode_aliases(self):
+    def test_plain_instance_mode_alias_and_removed_tw491_aliases(self):
         self.assertEqual(
-            resolve_profile({"ANTIGRAVITY_INSTANCE_MODE": "raspberry-pi"}),
+            resolve_profile({"KIKOKON_INSTANCE_MODE": "raspberry-pi"}),
             "heimserver",
         )
+        # TW-505: die früheren Namen aus TW-491/TW-492 werden nicht mehr gelesen.
+        for old in ("THREADWEAVER_INSTANCE_MODE", "ANTIGRAVITY_INSTANCE_MODE"):
+            with self.subTest(old=old):
+                self.assertEqual(resolve_profile({old: "raspberry-pi"}), DEFAULT_PROFILE)
+                self.assertEqual(load_config(environ={old: "raspberry-pi"}).profile, DEFAULT_PROFILE)
         self.assertEqual(
             resolve_profile({"INSTANCE_MODE": "openshift"}),
             "organisation",
@@ -255,7 +260,7 @@ class LegacyInstanceModeMappingTests(SimpleTestCase):
         self.assertEqual(resolve_profile({}), DEFAULT_PROFILE)
 
     def test_legacy_custom_mode_preserves_instance_mode_and_uses_default_profile(self):
-        cfg = load_config(environ={"ANTIGRAVITY_INSTANCE_MODE": "staging"})
+        cfg = load_config(environ={"KIKOKON_INSTANCE_MODE": "staging"})
         self.assertEqual(cfg.profile, DEFAULT_PROFILE)
         self.assertEqual(cfg.instance_mode, "staging")
 
@@ -263,7 +268,7 @@ class LegacyInstanceModeMappingTests(SimpleTestCase):
         cfg = load_config(
             environ={
                 "KIKOKON_PROFILE": "organisation",
-                "THREADWEAVER_INSTANCE_MODE": "local-pc",
+                "KIKOKON_INSTANCE_MODE": "local-pc",
             }
         )
         self.assertEqual(cfg.profile, "organisation")
@@ -271,7 +276,7 @@ class LegacyInstanceModeMappingTests(SimpleTestCase):
         self.assertTrue(cfg.explicit_profile)
 
     def test_legacy_instance_mode_marks_explicit_profile_false(self):
-        cfg = load_config(environ={"THREADWEAVER_INSTANCE_MODE": "raspberry-pi"})
+        cfg = load_config(environ={"KIKOKON_INSTANCE_MODE": "raspberry-pi"})
         self.assertEqual(cfg.profile, "heimserver")
         self.assertFalse(cfg.explicit_profile)
 
@@ -329,7 +334,7 @@ class HealthEndpointProfileTests(SimpleTestCase):
                 # Nur minimale Statusfelder, keinerlei Konfigurationswerte oder Dateipfade
                 self.assertEqual(
                     set(data.keys()),
-                    {"status", "service", "instance_mode", "profile", "stage", "gemini_configured"},
+                    {"status", "service", "instance_mode", "profile", "stage", "gemini_configured", "time_zone"},
                 )
                 self.assertIn(data["stage"], VALID_STAGES)
                 raw_body = resp.content.decode("utf-8")
@@ -337,6 +342,13 @@ class HealthEndpointProfileTests(SimpleTestCase):
                 self.assertNotIn(url_sentinel, raw_body)
                 self.assertNotIn(host_sentinel, raw_body)
                 self.assertNotIn("config_file", raw_body.lower())
+
+    def test_health_reports_instance_time_zone(self):
+        for tz in ("Europe/Vienna", "UTC", "America/New_York"):
+            with self.subTest(tz=tz), override_settings(TIME_ZONE=tz):
+                resp = self.client.get("/api/v1/health")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["time_zone"], tz)
 
     def test_health_reports_explicit_stage(self):
         for stage in VALID_STAGES:
@@ -395,14 +407,14 @@ class StageSwitchAndCapabilitiesTests(SimpleTestCase):
         self.assertEqual(INSTANCE_MODE_TO_STAGE["openshift"], "produktion")
         self.assertEqual(INSTANCE_MODE_TO_STAGE["local-pc"], "test")
 
-        self.assertEqual(resolve_stage({"ANTIGRAVITY_INSTANCE_MODE": "staging"}), "staging")
-        self.assertEqual(resolve_stage({"ANTIGRAVITY_INSTANCE_MODE": "preview-stage"}), "test")
-        self.assertEqual(resolve_stage({"ANTIGRAVITY_INSTANCE_MODE": "raspberry-pi"}), "produktion")
+        self.assertEqual(resolve_stage({"KIKOKON_INSTANCE_MODE": "staging"}), "staging")
+        self.assertEqual(resolve_stage({"KIKOKON_INSTANCE_MODE": "preview-stage"}), "test")
+        self.assertEqual(resolve_stage({"KIKOKON_INSTANCE_MODE": "raspberry-pi"}), "produktion")
 
         # Explizites KIKOKON_STAGE schlägt alten Instanzmodus
         cfg = load_config(
             environ={
-                "ANTIGRAVITY_INSTANCE_MODE": "raspberry-pi",
+                "KIKOKON_INSTANCE_MODE": "raspberry-pi",
                 "KIKOKON_STAGE": "staging",
             }
         )
@@ -495,15 +507,17 @@ class NoInstanceModeCheckOutsideProfilesTests(SimpleTestCase):
         )
 
     @private_only("scripts/imac-preview-stage.sh", "scripts/imac_worker_preview_slots.py")
-    def test_preview_and_staging_scripts_set_threadweaver_stage(self):
+    def test_preview_and_staging_scripts_set_kikokon_stage(self):
         staging_script = (self.REPO_ROOT / "scripts" / "imac-preview-stage.sh").read_text(encoding="utf-8")
         preview_script = (self.REPO_ROOT / "scripts" / "imac_worker_preview_slots.py").read_text(encoding="utf-8")
 
         self.assertIn("KIKOKON_STAGE=staging", staging_script)
         self.assertNotIn("ANTIGRAVITY_INSTANCE_MODE=staging", staging_script)
+        self.assertNotIn("THREADWEAVER_STAGE", staging_script)
 
         self.assertIn("KIKOKON_STAGE=test", preview_script)
         self.assertNotIn("ANTIGRAVITY_INSTANCE_MODE=preview-stage", preview_script)
+        self.assertNotIn("THREADWEAVER_STAGE", preview_script)
 
 
 class NeutralBackendDefaultsTests(SimpleTestCase):
@@ -659,7 +673,7 @@ class NeutralBackendDefaultsTests(SimpleTestCase):
 
             self.assertEqual(cicd_services._registry_prefix(), "pi.example.org:3030/home-org")
             self.assertTrue(
-                cicd_services._is_self_backend_image("pi.example.org:3030/home-org/ai-taskmanager-backend:staging")
+                cicd_services._is_self_backend_image("pi.example.org:3030/home-org/kikokon-backend:staging")
             )
 
             with patch("apps.projects.services_rollback.requests.head", return_value=MagicMock(status_code=200)) as head:
@@ -667,7 +681,7 @@ class NeutralBackendDefaultsTests(SimpleTestCase):
                 self.assertEqual(head.call_count, 2)
                 self.assertEqual(
                     head.call_args_list[0].args[0],
-                    "http://pi.example.org:3030/v2/home-org/ai-taskmanager-backend/manifests/staging",
+                    "http://pi.example.org:3030/v2/home-org/kikokon-backend/manifests/staging",
                 )
 
     def test_neutral_defaults_fail_safely_without_private_config(self):
@@ -709,7 +723,7 @@ class NeutralBackendDefaultsTests(SimpleTestCase):
 
             self.assertEqual(cicd_services._registry_prefix(), "")
             self.assertFalse(
-                cicd_services._is_self_backend_image("registry.example.org/org/ai-taskmanager-backend:staging")
+                cicd_services._is_self_backend_image("registry.example.org/org/kikokon-backend:staging")
             )
 
             with patch("apps.projects.services_rollback.requests.head") as head:

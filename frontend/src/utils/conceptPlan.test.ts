@@ -100,7 +100,7 @@ describe('Export und Import', () => {
     expect(() => parseConceptExport('{"format": "kikokon-concept-plan", "plan": {"threads": []}}')).toThrow('keinen Plan');
   });
 
-  it('liest Exporte im alten Format weiter (TW-491-Übergang)', () => {
+  it('liest Exporte im alten Format weiter (Bestandsdaten, TW-505)', () => {
     const exp = buildConceptExport({ thread_key: 'TH-3', title: 'K', objective: 'Z', documentation_markdown: '' }, draft());
     expect(exp.format).toBe('kikokon-concept-plan');
     const legacy = { ...exp, format: 'threadweaver-concept-plan' };

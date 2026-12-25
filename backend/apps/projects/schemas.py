@@ -87,6 +87,7 @@ class ProjectThreadOut(Schema):
     position: Optional[int] = None
     source_concept_id: Optional[UUID] = None
     blocked_by_ids: list[UUID] = []
+    public_summary: str = ""
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -103,6 +104,8 @@ class ProjectThreadIn(Schema):
     documentation_markdown: str = ""
     runbook_markdown: str = ""
     training_markdown: str = ""
+    # TW-510: Fehlt das Feld, bleibt der gespeicherte Text erhalten
+    public_summary: Optional[str] = Field(default=None, max_length=600)
 
 
 class ThreadDocsOut(Schema):
@@ -155,6 +158,7 @@ class ProjectOut(Schema):
     sbom_report_url: str = ""
     sbom_commit_sha: str = ""
     sbom_updated_at: Optional[datetime] = None
+    sbom_has_components: bool = False
     stages: list[ProjectStageOut] = []
     threads: list[ProjectThreadOut] = []
     applications: list[ProjectApplicationLinkOut] = []
@@ -189,9 +193,16 @@ class ProjectTestMetricsOut(Schema):
 
 
 class ProjectSbomMetricsIn(Schema):
-    """Aggregierte SBOM-/Scan-Kennzahlen aus der CI (Trivy, Grype, JFrog Xray, ...)."""
+    """Aggregierte SBOM-/Scan-Kennzahlen aus der CI (Trivy, Grype, JFrog Xray, ...).
+
+    TW-470: Mit ``components`` (Name, Version, Typ, Lizenz, purl, license_issue, vulnerabilities[{id, severity}])
+    speichert KIKokon die Liste und berechnet Komponentenzahl und CVE-Zahlen daraus. ``application_id``
+    ordnet die Meldung einer Anwendung statt einem Projekt zu.
+    """
     project_id: Optional[UUID] = None
+    application_id: Optional[UUID] = None
     git_url: Optional[str] = None
+    components: Optional[list[dict]] = Field(default=None, max_length=20000)
     scanner: str = Field(..., min_length=1, max_length=40)
     sbom_format: Optional[str] = Field(default=None, max_length=40)
     components_total: Optional[int] = Field(default=None, ge=0)
@@ -206,8 +217,11 @@ class ProjectSbomMetricsIn(Schema):
 
 class ProjectSbomMetricsOut(Schema):
     success: bool
-    project_id: UUID
-    project_name: str
+    project_id: Optional[UUID] = None
+    project_name: str = ""
+    application_id: Optional[UUID] = None
+    application_name: str = ""
+    sbom_has_components: bool = False
     sbom_components_total: Optional[int] = None
     sbom_vuln_critical: Optional[int] = None
     sbom_vuln_high: Optional[int] = None
@@ -219,6 +233,34 @@ class ProjectSbomMetricsOut(Schema):
     sbom_report_url: str = ""
     sbom_commit_sha: str = ""
     sbom_updated_at: Optional[datetime] = None
+
+
+class SbomVulnerabilityOut(Schema):
+    id: str
+    severity: str
+
+
+class SbomComponentOut(Schema):
+    name: str
+    version: str = ""
+    type: str = ""
+    license: str = ""
+    purl: str = ""
+    license_issue: Optional[bool] = None
+    vulnerabilities: list[SbomVulnerabilityOut] = []
+
+
+class SbomComponentsOut(Schema):
+    """TW-470: Gespeicherte SBOM-Komponentenliste eines Projekts oder einer Anwendung."""
+    owner_kind: str
+    owner_id: UUID
+    owner_name: str
+    commit_sha: str = ""
+    scanner: str = ""
+    sbom_format: str = ""
+    updated_at: Optional[datetime] = None
+    has_document: bool = False
+    components: list[SbomComponentOut] = []
 
 
 class ProjectIn(Schema):
@@ -438,6 +480,12 @@ class ProjectReleaseOut(Schema):
     delete_block_reason: str = ""
     status: str
     release_notes_user: str = ""
+    # TW-418: Änderungsinfo zum Bericht, gesichertes Diagramm und Stand der KI-Nacherzeugung
+    release_notes_updated_by: str = ""
+    release_notes_updated_at: Optional[datetime] = None
+    history_diagram: str = ""
+    history_captured_at: Optional[datetime] = None
+    history_generation_status: str = "NONE"
     git_tag: str = ""
     forgejo_milestone_id: Optional[int] = None
     deployed_test_at: Optional[datetime] = None
@@ -454,6 +502,11 @@ class ProjectReleaseOut(Schema):
     order_warnings: list[str] = []
     created_at: datetime
     updated_at: datetime
+
+
+class ReleaseHistoryArtifactsIn(Schema):
+    """TW-418: Bericht und Diagramm per KI erzeugen; vorhandene nur mit ausdrücklicher Bestätigung ersetzen."""
+    overwrite: bool = False
 
 
 class ReleaseOrderIn(Schema):

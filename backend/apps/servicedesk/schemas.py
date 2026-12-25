@@ -5,23 +5,6 @@ from uuid import UUID
 from ninja import Schema
 
 
-class HelixWebhookPayload(Schema):
-    """Abwärtskompatibles Webhook-Schema für den BMC-Helix-Alias (/webhook/helix)."""
-
-    helix_ticket_id: str
-    title: str
-    description: str
-    submitter_email: str = ""
-    ticket_type: str = "INCIDENT"
-    severity: str = "3_MEDIUM"
-    project_id: Optional[UUID] = None
-    target_route: str = "/tasks"
-    prefilled_state: Dict[str, Any] = {}
-    auto_reproduce_with_ai: bool = True
-    # Worker-Profil für die KI-Aufbereitung; leer = Route „Service-Desk-Analyse“ aus den Einstellungen
-    ai_profile_id: str = ""
-
-
 class TicketAdapterInfoOut(Schema):
     """Beschreibung eines registrierten Ticketsystem-Adapters."""
 
@@ -36,7 +19,7 @@ class TicketAdapterInfoOut(Schema):
 class ServiceDeskTicketOut(Schema):
     id: UUID
     external_ticket_id: str
-    # Abwärtskompatibler Alias auf external_ticket_id für bestehende Clients und Helix-Tests
+    # Abwärtskompatibler Alias auf external_ticket_id für bestehende Clients
     helix_ticket_id: str
     title: str
     description: str

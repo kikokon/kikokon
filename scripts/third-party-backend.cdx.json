@@ -5,6 +5,61 @@
   "components": [
     {
       "type": "library",
+      "name": "aiohappyeyeballs",
+      "version": "2.7.1",
+      "purl": "pkg:pypi/aiohappyeyeballs@2.7.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "PSF-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/aiohappyeyeballs/2.7.1/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "aiohttp",
+      "version": "3.14.5",
+      "purl": "pkg:pypi/aiohttp@3.14.5",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 AND MIT"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/aiohttp/3.14.5/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "aiosignal",
+      "version": "1.4.0",
+      "purl": "pkg:pypi/aiosignal@1.4.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/aiosignal/1.4.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "annotated-types",
       "version": "0.8.0",
       "purl": "pkg:pypi/annotated-types@0.8.0",
@@ -62,6 +117,25 @@
     },
     {
       "type": "library",
+      "name": "attrs",
+      "version": "26.1.0",
+      "purl": "pkg:pypi/attrs@26.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/attrs/26.1.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "certifi",
       "version": "2026.11.20",
       "purl": "pkg:pypi/certifi@2026.11.20",
@@ -76,6 +150,25 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/certifi/2026.11.20/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cffi",
+      "version": "2.1.1",
+      "purl": "pkg:pypi/cffi@2.1.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT-0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/cffi/2.1.1/"
         }
       ]
     },
@@ -114,6 +207,23 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/coverage/7.18.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "cryptography",
+      "version": "51.0.1",
+      "purl": "pkg:pypi/cryptography@51.0.1",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR BSD-3-Clause"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/cryptography/51.0.1/"
         }
       ]
     },
@@ -176,6 +286,25 @@
     },
     {
       "type": "library",
+      "name": "frozenlist",
+      "version": "1.8.0",
+      "purl": "pkg:pypi/frozenlist@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/frozenlist/1.8.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "gunicorn",
       "version": "27.0.1",
       "purl": "pkg:pypi/gunicorn@27.0.1",
@@ -209,6 +338,25 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/h11/0.16.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "http-ece",
+      "version": "1.2.3",
+      "purl": "pkg:pypi/http-ece@1.2.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/http-ece/1.2.3/"
         }
       ]
     },
@@ -271,6 +419,42 @@
     },
     {
       "type": "library",
+      "name": "multidict",
+      "version": "7.3.0",
+      "purl": "pkg:pypi/multidict@7.3.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/multidict/7.3.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "paho-mqtt",
+      "version": "2.2.0",
+      "purl": "pkg:pypi/paho-mqtt@2.2.0",
+      "licenses": [
+        {
+          "expression": "EPL-2.0 OR BSD-3-Clause"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/paho-mqtt/2.2.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "pillow",
       "version": "13.0.0",
       "purl": "pkg:pypi/pillow@13.0.0",
@@ -285,6 +469,25 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/pillow/13.0.0/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "propcache",
+      "version": "0.5.4",
+      "purl": "pkg:pypi/propcache@0.5.4",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/propcache/0.5.4/"
         }
       ]
     },
@@ -331,6 +534,44 @@
         {
           "type": "license",
           "url": "https://github.com/psycopg/psycopg/blob/master/LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "py-vapid",
+      "version": "1.9.6",
+      "purl": "pkg:pypi/py-vapid@1.9.6",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/py-vapid/1.9.6/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pycparser",
+      "version": "3.12",
+      "purl": "pkg:pypi/pycparser@3.12",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pycparser/3.12/"
         }
       ]
     },
@@ -388,6 +629,25 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/pypdf/7.4.2/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "pywebpush",
+      "version": "2.5.0",
+      "purl": "pkg:pypi/pywebpush@2.5.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MPL-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/pywebpush/2.5.0/"
         }
       ]
     },
@@ -544,6 +804,25 @@
         {
           "type": "distribution",
           "url": "https://pypi.org/project/urllib3/2.8.1/"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "yarl",
+      "version": "1.25.1",
+      "purl": "pkg:pypi/yarl@1.25.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "distribution",
+          "url": "https://pypi.org/project/yarl/1.25.1/"
         }
       ]
     }

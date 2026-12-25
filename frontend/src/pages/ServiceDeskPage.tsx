@@ -26,24 +26,25 @@ export function getExternalTicketId(ticket: { external_ticket_id?: string; helix
   return ticket.external_ticket_id || ticket.helix_ticket_id || '';
 }
 
-const FALLBACK_ADAPTERS: TicketAdapterInfo[] = [
+/** Fallback, falls die Adapterliste nicht geladen werden kann: jedes Ticketsystem spricht per generischem JSON-Webhook (TW-508). */
+export const FALLBACK_ADAPTERS: TicketAdapterInfo[] = [
   {
     id: 'generic',
     name: 'Generisches JSON',
-    description: 'Allgemeiner JSON-Webhook-Adapter',
+    description: 'Allgemeiner JSON-Webhook-Adapter für beliebige Ticketsysteme',
     aliases: ['generic-json', 'json'],
     webhook_path: '/api/v1/servicedesk/webhook/generic',
     example_payload: {},
   },
-  {
-    id: 'helix',
-    name: 'BMC Helix ITSM',
-    description: 'Adapter für BMC Helix ITSM Webhooks',
-    aliases: ['bmc-helix'],
-    webhook_path: '/api/v1/servicedesk/webhook/helix',
-    example_payload: {},
-  },
 ];
+
+/** Nutzdaten des Webhook-Simulators: alle Adapter verstehen `external_ticket_id` (TW-508). */
+export function buildSimulatorWebhookPayload(
+  ticketId: string,
+  commonPayload: Record<string, unknown>,
+): Record<string, unknown> {
+  return { external_ticket_id: ticketId, ...commonPayload };
+}
 
 /** Auswahl des Modells für die KI-Aufbereitung eines Tickets (TW-75): Standard zuerst, dann die aktiven CLI-Profile. */
 export function buildTicketAiProfileOptions(
@@ -193,16 +194,10 @@ export const ServiceDeskPage: React.FC = () => {
         },
         ...ticketAiPayload(simAiEnabled, simAiProfileId),
       };
-      const createdTicket =
-        simAdapterId === 'helix'
-          ? await api.sendHelixWebhook({
-              helix_ticket_id: simTicketId,
-              ...commonPayload,
-            })
-          : await api.sendTicketWebhook(simAdapterId, {
-              external_ticket_id: simTicketId,
-              ...commonPayload,
-            });
+      const createdTicket = await api.sendTicketWebhook(
+        simAdapterId,
+        buildSimulatorWebhookPayload(simTicketId, commonPayload),
+      );
       if (simPendingImages.length > 0) {
         for (const img of simPendingImages) {
           await api.uploadAttachment(img, {
@@ -213,11 +208,7 @@ export const ServiceDeskPage: React.FC = () => {
       }
       setSimulatorVisible(false);
       // Reset fields for next simulation
-      setSimTicketId(
-        simAdapterId === 'helix'
-          ? `INC000${Math.floor(100000 + Math.random() * 900000)}`
-          : `TICKET-${Math.floor(100000 + Math.random() * 900000)}`
-      );
+      setSimTicketId(`TICKET-${Math.floor(100000 + Math.random() * 900000)}`);
       setSimTitle('');
       setSimDescription('');
       setSimEmail('');

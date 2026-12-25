@@ -1,0 +1,37 @@
+name: Feature request
+description: An idea or suggestion to improve KIKokon.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for your idea! For open questions or early ideas, please start a
+        [discussion](https://github.com/kikokon/kikokon/discussions) first.
+
+        Requests in German are welcome too (*Wünsche auf Deutsch sind ebenfalls willkommen*).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: Which problem should be solved? Who is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What could the solution look like?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Which other approaches have you considered?
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I would contribute a pull request for this.

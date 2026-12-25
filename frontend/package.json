@@ -1,7 +1,7 @@
 {
   "name": "kikokon-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,9 @@
     "lint": "oxlint",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "verify": "oxlint src && tsc --noEmit && vitest run && vite build"
+    "verify": "oxlint src && tsc --noEmit && vitest run && vite build",
+    "audit:ui": "bash ../scripts/ui-audit/run.sh",
+    "audit:ui:test": "node --test ../scripts/ui-audit/ui-audit.test.mjs"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",

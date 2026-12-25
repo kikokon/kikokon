@@ -9,8 +9,8 @@ Ohne gesetztes ``KIKOKON_PROFILE`` wird der alte Instanzmodus
     - ``raspberry-pi`` -> ``heimserver``
     - ``openshift``    -> ``organisation``
 
-Alte Schlüssel ``THREADWEAVER_*`` (und ``ANTIGRAVITY_INSTANCE_MODE``) gelten als Rückfall
-für die neuen ``KIKOKON_*``-Schlüssel, siehe ``config.legacy_names`` (TW-491).
+Alte Worker-Schlüssel ``IMAC_WORKER_*`` gelten bis 2027-06-30 als Rückfall für ``WORKER_*``,
+siehe ``config.legacy_names`` (TW-493). Die TW-491-Rückfälle sind mit TW-505 entfernt.
 
 Alle Werte in diesem Modul sind strikt neutral (keine privaten IPs, Konten oder Landesinhalte).
 """
@@ -127,8 +127,7 @@ NEUTRAL_DEFAULTS: dict[str, Any] = {
     "KIKOKON_API_TOKEN_USER": "api-token",
     "KIKOKON_TRUSTED_PROXIES": [],
     "KIKOKON_PROXY_GROUP_ROLES": {},
-    # TW-491-Übergang (entfernen ab 2027-03-31): Standard bleibt der alte Image-Name, bis der Stack umgestellt ist.
-    "KIKOKON_IMAGE_NAME_PREFIX": "ai-taskmanager",
+    "KIKOKON_IMAGE_NAME_PREFIX": "kikokon",
     "WEBHOOK_SECRET": "",
     "WEBHOOK_SECRET_OPTIONAL": False,
     "WORKER_HOST": "",

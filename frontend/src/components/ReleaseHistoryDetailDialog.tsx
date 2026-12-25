@@ -2,13 +2,17 @@ import React from 'react';
 import { Dialog } from 'primereact/dialog';
 import { Tag } from 'primereact/tag';
 import type { ProjectRelease, ReleaseStageDeployment, ReleaseTaskSummary } from '../types';
-import { MarkdownViewer } from './MarkdownViewer';
+import { ReleaseHistoryArtifacts } from './ReleaseHistoryArtifacts';
 
 interface Props {
   /** null = geschlossen. */
   release: ProjectRelease | null;
   onHide: () => void;
   actions?: React.ReactNode;
+  /** TW-418: Projekt bzw. Anwendung; damit lassen sich Bericht bearbeiten und Artefakte per KI erzeugen. */
+  projectId?: string;
+  applicationId?: string;
+  onReleaseUpdated?: (release: ProjectRelease) => void;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -98,7 +102,7 @@ function StageProof({ dep }: { dep: ReleaseStageDeployment }) {
  * Detailansicht eines Release aus der Historie (TW-193).
  * Der Releaseplan kann Aktionen zur Metadatenpflege einblenden.
  */
-export function ReleaseHistoryDetailDialog({ release, onHide, actions }: Props) {
+export function ReleaseHistoryDetailDialog({ release, onHide, actions, projectId, applicationId, onReleaseUpdated }: Props) {
   const rollback = release?.rollback || {};
   const backmerge = release?.backmerge || {};
   const hasRollback = Boolean(rollback.at);
@@ -157,6 +161,9 @@ export function ReleaseHistoryDetailDialog({ release, onHide, actions }: Props) 
                 {release.tasks.map((t) => (
                   <li key={t.id} className="flex flex-wrap align-items-center gap-2 text-sm" data-testid="history-task">
                     <Tag value={t.status} severity={taskSeverity(t.status)} className="text-xs" />
+                    {t.task_key ? (
+                      <code className="font-mono text-xs text-600" data-testid="history-task-key">{t.task_key}</code>
+                    ) : null}
                     <span className="text-800">{t.title}</span>
                     {t.forgejo_pr_number ? (
                       t.forgejo_pr_url ? (
@@ -195,16 +202,8 @@ export function ReleaseHistoryDetailDialog({ release, onHide, actions }: Props) 
             )}
           </section>
 
-          <section className="flex flex-column gap-2">
-            <span className="font-bold text-sm">Release-Notes für Nutzer</span>
-            {release.release_notes_user.trim() ? (
-              <div className="surface-50 border-round border-1 surface-border p-2">
-                <MarkdownViewer content={release.release_notes_user} />
-              </div>
-            ) : (
-              <span className="text-sm text-500">Keine Release-Notes hinterlegt.</span>
-            )}
-          </section>
+          <ReleaseHistoryArtifacts release={release} projectId={projectId} applicationId={applicationId}
+            onReleaseUpdated={onReleaseUpdated} />
 
           {(hasRollback || hasBackmerge) && (
             <section className="flex flex-column gap-2">

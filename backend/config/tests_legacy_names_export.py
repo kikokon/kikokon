@@ -4,8 +4,9 @@ Der Test prüft den Baum, der öffentlich exportiert wird (ohne die Pfade aus
 ``scripts/public-exclude.txt``), außerhalb von Tests und Migrationen. Erlaubt sind nur
 die unten aufgeführten, dokumentierten Ausnahmen (siehe ``docs/TW-501_ALTNAMEN.md``):
 
-- Rückfälle aus TW-491 und TW-493 (alte Umgebungsvariablen, Header, Ordner, Profil-IDs,
-  Unit- und Skriptnamen auf dem Worker-Host, Volumes, Labels) bis zum Ende der Übergangsphase,
+- Rückfälle aus TW-493 (alte Worker-Umgebungsvariablen, Profil-IDs, Unit- und Skriptnamen auf
+  dem Worker-Host) bis zum Ende der Übergangsphase; die TW-491-Rückfälle sind seit TW-505 entfernt,
+- dauerhafte Ausnahmen aus TW-491 (Volumes, Stack-Name, Labels, Worktree-Ordner),
 - Bestandsdaten, die sich nicht umbenennen lassen (z. B. Schlüsselableitung der Secret-Box),
 - Fremdmarken (Google Antigravity CLI, Mention ``@antigravity``, Apple iMac als Gerätename),
 - Task-Protokolle, die die Umbenennung selbst beschreiben.
@@ -24,7 +25,7 @@ from django.test import SimpleTestCase, TestCase
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXCLUDE_FILE = REPO_ROOT / "scripts" / "public-exclude.txt"
 
-LEGACY_NAME = re.compile(r"threadweaver|antigravity|imac", re.IGNORECASE)
+LEGACY_NAME = re.compile(r"threadweaver|antigravity|imac|ai[-_]?taskmanager", re.IGNORECASE)
 
 # Nur ohne Git (Exportbaum): lokale Artefakte wie Abhängigkeiten, Builds, Daten und Logs überspringen.
 SKIP_DIRS = {
@@ -32,23 +33,18 @@ SKIP_DIRS = {
     "data", "media", "staticfiles", "htmlcov", ".pytest_cache",
 }
 
-# Ausnahmen, die überall gelten: genau benannte Rückfälle und Fremdmarken.
+# Ausnahmen, die überall gelten: genau benannte Bestandsdaten, Rückfälle und Fremdmarken.
+# TW-505: Die TW-491-Übergänge (THREADWEAVER_*-Variablen, X-ThreadWeaver-Header, Local-Storage-Präfix,
+# Worker-Pfade, alter Installer, Seed- und Skill-Alias, Image-Name ai-taskmanager) sind entfernt und
+# dürfen nicht zurückkommen. Übrig bleiben nur die dauerhaften Ausnahmen.
 GLOBAL_ALLOWED: tuple[tuple[str, str], ...] = (
-    # TW-491-Übergang (entfernen ab 2027-03-31)
-    (r"\bTHREADWEAVER_[A-Z0-9_]*", "TW-491: alte Umgebungsvariablen/YAML-Schlüssel als Rückfall"),
-    (r"\bANTIGRAVITY_INSTANCE_MODE\b", "TW-491: alter Instanzmodus als Rückfall"),
-    (r"\bX-ThreadWeaver-[A-Za-z-]*", "TW-491: alte HTTP-Header werden angenommen"),
-    (r"\.threadweaver(?:-worktrees)?\b", "TW-491: alter Repo-Metadaten- und Worktree-Ordner"),
-    (r"\bthreadweaver_(?=['`])", "TW-491: alter Local-Storage-Präfix"),
-    (r"/\.?(?:cache|config|lib|state|opt|etc)/threadweaver\b[\w/.-]*", "TW-491: alte Pfade auf Pi und Worker-Host"),
+    # Dauerhafte Ausnahmen aus TW-491 (docs/TW-491_TECHNISCHE_BEZEICHNER.md Abschnitt 3)
+    (r"\.threadweaver-worktrees\b", "TW-505: Worktree-Ordner mit laufenden Task-Worktrees, wird nicht verschoben"),
+    (r"\.threadweaver\b(?!-)", "Bestandsdaten: Repo-Metadaten-Ordner älterer Anwendungs-Repos (nur lesend)"),
+    (r"/(?:opt|etc)/threadweaver\b", "Bestandsdaten: bestehende Pi-Diagnose-Installation (Schritt D optional)"),
     (r"\bthreadweaver-(?:data(?:-pvc)?|docs|pi(?:_default)?)\b", "TW-491: Volumes, PVC, Stack-Name und Stack-Netz bleiben dauerhaft"),
     (r"\bio\.threadweaver\.digest-[a-z-]*", "TW-491: Container-Labels des Digest-Dienstes bleiben dauerhaft"),
-    (r"\bthreadweaver-(?:install-worker|worker-install)\b", "TW-491: alter root-Installer auf dem Worker-Host"),
-    (r"\bthreadweaver\.log\b", "TW-491: alte Logdatei bleibt liegen"),
-    (r"\bthreadweaver-backend\b", "TW-491: Containername bis zur Stack-Umstellung"),
-    (r"\bthreadweaver-help\b", "TW-491: alte Skill-Kennung (Datenmigration ai_assistant/0024)"),
-    (r"\bthreadweaver-concept-plan\b", "TW-491: altes Konzept-Exportformat wird importiert"),
-    (r"\bseed_threadweaver_self\b", "TW-491: alter Management-Befehl als Alias"),
+    (r"\bthreadweaver-concept-plan\b", "Bestandsdaten: Konzept-Exportdateien älterer Versionen bleiben importierbar"),
     (r"\bantigravity-dev-insecure-key[\w-]*", "TW-491: alter Dev-Schlüssel bleibt als unsicher erkannt"),
     # TW-493-Übergang (entfernen ab 2027-06-30)
     (r"\bIMAC_(?:WORKER_[A-Z_*]*|\b)", "TW-493: alte Worker-Umgebungsvariablen als Rückfall"),
@@ -77,10 +73,11 @@ FILE_ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("frontend/src/components/CommentStream.tsx", r"'antigravity'", "Fremdmarke: Mention-Alias der Google Antigravity CLI"),
     ("backend/apps/ai_assistant/worker_service.py", r"[\"']antigravity[\"']", "Fremdmarke: Adapter-Alias der Google Antigravity CLI"),
     ("backend/apps/ai_assistant/router.py", r"[\"']antigravity[\"']", "Fremdmarke: Adapter-Alias der Google Antigravity CLI"),
-    ("backend/apps/ai_assistant/repo_context.py", r"\"threadweaver\"", "TW-491: alter Produktname in Bestandstexten"),
     ("backend/apps/ai_assistant/task_comments.py", r"ThreadWeaver Guard", "Bestandsdaten: Autor alter Systemkommentare"),
     ("backend/apps/projects/secret_box.py", r"threadweaver/secret-box/(?:enc|mac)/v1", "Bestandsdaten: Schlüsselableitung gespeicherter Secrets"),
-    ("deploy/digest-service/prod_runtime.py", r"threadweaver-\{name\}|ThreadWeaver Backend", "TW-491: laufender Prod-Stack bis zur Stack-Umstellung"),
+    ("deploy/digest-service/prod_runtime.py", r"threadweaver-\{name\}|ThreadWeaver Backend", "Bestandsdaten: Container-/Health-Namen älterer Prod-Stände"),
+    ("backend/config/legacy_names.py", r"HISTORIC_IMAGE_NAME_PREFIX = \"ai-taskmanager\"|HISTORIC_REPO_META_DIR = \"\.threadweaver\"",
+     "Bestandsdaten: historische Image-Tags (Rollback vor DRAFT-31) und Repo-Metadaten"),
     ("backend/apps/servicedesk/router.py", r"LEGACY_ANALYSIS_MARKER = \"Antigravity CLI", "Bestandsdaten: Marker laufender Analysen aus der Zeit vor TW-492"),
     ("backend/apps/projects/inventory_import.py", r"\"imac\"", "Fremdmarke: Apple-Gerätename in fremden Inventarlisten"),
 )
@@ -182,15 +179,32 @@ class LegacyNamesExportTreeTests(SimpleTestCase):
     def test_documented_fallbacks_are_allowed(self):
         allowed = _allowed_patterns("backend/apps/beispiel.py")
         for line in (
-            'os.getenv("THREADWEAVER_PROFILE")',
             '"imac-claude": "worker-claude",',
-            "Header X-ThreadWeaver-User",
+            "- threadweaver-data:/app/data",
             "label: 'Google Antigravity CLI'",
         ):
             rest = line
             for pattern in allowed:
                 rest = pattern.sub("", rest)
             self.assertNotRegex(rest, LEGACY_NAME, line)
+
+    def test_removed_tw491_fallbacks_are_no_longer_allowed(self):
+        """TW-505: Die entfernten Übergänge gelten wieder als undokumentierte Altnamen."""
+        allowed = _allowed_patterns("backend/apps/beispiel.py")
+        for line in (
+            'os.getenv("THREADWEAVER_PROFILE")',
+            "Header X-ThreadWeaver-User",
+            "localStorage.getItem('threadweaver_current_user')",
+            "/usr/local/sbin/threadweaver-install-worker",
+            "~/.config/threadweaver/worker-token",
+            "manage.py seed_threadweaver_self",
+            "skill threadweaver-help",
+            "registry/ns/ai-taskmanager-backend:staging",
+        ):
+            rest = line
+            for pattern in allowed:
+                rest = pattern.sub("", rest)
+            self.assertRegex(rest, LEGACY_NAME, line)
 
     def test_tests_and_migrations_are_out_of_scope(self):
         for rel in (

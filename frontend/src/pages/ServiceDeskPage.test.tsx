@@ -1,7 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import { buildTaskDeepLinkUrl, buildTicketAiProfileOptions, getExternalTicketId, getTicketStatusMeta, ticketAiPayload } from './ServiceDeskPage';
+import {
+  FALLBACK_ADAPTERS,
+  buildSimulatorWebhookPayload,
+  buildTaskDeepLinkUrl,
+  buildTicketAiProfileOptions,
+  getExternalTicketId,
+  getTicketStatusMeta,
+  ticketAiPayload,
+} from './ServiceDeskPage';
 
 describe('ServiceDeskPage helpers', () => {
+  it('falls back to the vendor-neutral generic webhook adapter only (TW-508)', () => {
+    expect(FALLBACK_ADAPTERS.map((a) => a.id)).toEqual(['generic']);
+    expect(FALLBACK_ADAPTERS[0].webhook_path).toBe('/api/v1/servicedesk/webhook/generic');
+  });
+
+  it('sends every simulated ticket with external_ticket_id to the general webhook (TW-508)', () => {
+    expect(buildSimulatorWebhookPayload('TICKET-1', { title: 'T', description: 'D' })).toEqual({
+      external_ticket_id: 'TICKET-1',
+      title: 'T',
+      description: 'D',
+    });
+  });
+
   it('builds a direct task deep-link URL with return breadcrumb to Service Desk', () => {
     const taskId = '11111111-2222-3333-4444-555555555555';
     const url = buildTaskDeepLinkUrl(taskId);

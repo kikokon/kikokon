@@ -6,6 +6,7 @@ import { AppShell } from './AppShell';
 import { ThemeProvider } from '../context/ThemeContext';
 import { NAV_GROUPS } from './navigation';
 import { api } from '../api/client';
+import { getInstanceTimeZone, resetInstanceTimeZone } from '../utils/timeZone';
 import type { RoleProfile } from '../types';
 import { ROLE_START_REDIRECT_STORAGE_KEY } from '../utils/roleProfile';
 
@@ -282,5 +283,22 @@ describe('AppShell Rollenprofil-Navigation & Startseiten-Umleitung', () => {
     await waitFor(() => {
       expect(screen.getAllByText('Staging').length).toBeGreaterThan(0);
     });
+  });
+
+  it('übernimmt die Zeitzone der Instanz aus /health (TW-223)', async () => {
+    vi.spyOn(api, 'getRoleProfile').mockRejectedValue(new Error('404'));
+    vi.spyOn(api, 'getHealth').mockResolvedValue({
+      status: 'ok',
+      service: 'KIKokon Backend',
+      stage: 'test',
+      time_zone: 'America/New_York',
+    });
+
+    try {
+      renderAppShell('/tasks');
+      await waitFor(() => expect(getInstanceTimeZone()).toBe('America/New_York'));
+    } finally {
+      resetInstanceTimeZone();
+    }
   });
 });

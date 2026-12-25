@@ -62,7 +62,7 @@ class BuildBranchTests(TestCase):
         self.assertEqual(repeated.pk, build.pk)
         legacy = process_build_event({
             "commit_sha": SHA, "branch": "hotfix/1.0.1", "workflow_name": "Forgejo Actions (Hotfix)",
-            "image_tag": "192.0.2.221:3030/team/ai-taskmanager-backend:hotfix-1.0.1",
+            "image_tag": "192.0.2.221:3030/team/kikokon-backend:hotfix-1.0.1",
         })
         self.assertEqual(legacy.application, app)
 

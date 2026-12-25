@@ -467,6 +467,10 @@ def record_release_import(job: ApexJob) -> None:
                 from .services_release_deploy import mark_release_tasks_done
 
                 done_count = mark_release_tasks_done(rel, now, is_prod=False)
+    if stage.role == "PROD":
+        from .release_artifacts import capture_on_promote
+
+        capture_on_promote(rel.pk)  # TW-418
     if not verified:
         note = (job.result or {}).get("version_set_error") or f"zurückgelesen: „{readback or '–'}“"
         job.message = f"{job.message} Version nicht bestätigt ({note})."[:2000]
@@ -678,7 +682,8 @@ def _feedback_text(job: ApexJob) -> str:
 def report_failure_to_tasks(job: ApexJob) -> int:
     """Fehler eines Imports/DB-Skript-Laufs/Smoke-Tests als Kommentar an die zugehörigen Tasks.
 
-    Die Kommentare stehen in den nächsten KI-Läufen dieser Tasks im Prompt (task_comments), damit die KI
+    Die Kommentare stehen in den nächsten KI-Läufen dieser Tasks im Prompt, wenn der PO beim Start Kommentare
+    mitgibt (task_comments, TW-513), damit die KI
     gezielt nachbessert. Je Auftrag und Task höchstens ein Kommentar.
     """
     from apps.collaboration.models import Comment

@@ -10,9 +10,9 @@ class ServiceDeskTests(TestCase):
         self.client = Client()
         self.project = Project.objects.create(name="Fleet Management", is_self=True)
 
-    def test_helix_webhook_creates_ticket_and_task(self):
+    def test_generic_webhook_creates_ticket_and_task(self):
         payload = {
-            "helix_ticket_id": "INC0000998811",
+            "external_ticket_id": "INC0000998811",
             "title": "ESP32 Sensor liefert ungültige CRC-Prüfsumme",
             "description": "Nach Update auf Firmware 2.1 liefert der Flur-Sensor CRC Errors im Sekundentakt.",
             "submitter_email": "operator@hausverwaltung.at",
@@ -22,16 +22,16 @@ class ServiceDeskTests(TestCase):
             "prefilled_state": {"category": "HARDWARE", "priority": "HIGH"},
             "auto_reproduce_with_ai": False,
         }
-        with override_settings(WEBHOOK_SECRET="helix-test-secret"):
+        with override_settings(WEBHOOK_SECRET="servicedesk-test-secret"):
             resp = self.client.post(
-                "/api/v1/servicedesk/webhook/helix",
+                "/api/v1/servicedesk/webhook/generic",
                 json.dumps(payload),
                 content_type="application/json",
-                headers={"X-Webhook-Secret": "helix-test-secret"},
+                headers={"X-Webhook-Secret": "servicedesk-test-secret"},
             )
         self.assertEqual(resp.status_code, 201)
         data = resp.json()
-        self.assertEqual(data["helix_ticket_id"], "INC0000998811")
+        self.assertEqual(data["external_ticket_id"], "INC0000998811")
         self.assertIsNotNone(data["created_task_id"])
 
         # Check created Task
@@ -232,16 +232,16 @@ class ServiceDeskTests(TestCase):
 
 
 class ServiceDeskApiTests(TestCase):
-    def test_helix_webhook_list_and_assistant_help(self):
+    def test_generic_webhook_list_and_assistant_help(self):
         import json
         from apps.projects.models import Project
 
         proj = Project.objects.create(name="Support App")
-        with override_settings(WEBHOOK_SECRET="helix-api-secret"):
+        with override_settings(WEBHOOK_SECRET="servicedesk-api-secret"):
             res = self.client.post(
-                "/api/v1/servicedesk/webhook/helix",
+                "/api/v1/servicedesk/webhook/generic",
                 data=json.dumps({
-                    "helix_ticket_id": "INC-9001",
+                    "external_ticket_id": "INC-9001",
                     "title": "Login schlägt sporadisch fehl",
                     "description": "HTTP 502 nach Timeout",
                     "severity": "2_HIGH",
@@ -249,10 +249,10 @@ class ServiceDeskApiTests(TestCase):
                     "project_id": str(proj.id),
                 }),
                 content_type="application/json",
-                headers={"X-Webhook-Secret": "helix-api-secret"},
+                headers={"X-Webhook-Secret": "servicedesk-api-secret"},
             )
         self.assertEqual(res.status_code, 201)
-        self.assertEqual(res.json()["helix_ticket_id"], "INC-9001")
+        self.assertEqual(res.json()["external_ticket_id"], "INC-9001")
 
         lst = self.client.get("/api/v1/servicedesk/tickets")
         self.assertEqual(lst.status_code, 200)

@@ -47,6 +47,7 @@ from apps.ai_assistant.schemas import (
     ClaudeAuditOut,
     AgentExecutionRunOut,
     AgentRunResolveIn,
+    IncidentFollowupIn,
     WorkerStatusOut,
     WorkerModelsOut,
     WorkerProfileTestOut,
@@ -247,6 +248,23 @@ def _finish_worker_run(run_id, res: Dict[str, Any], ctx: Dict[str, Any]) -> None
         )
         if verdict["title"]:
             add_step("WARNING" if verdict["status"] != "SUCCESS" else "INFO", verdict["title"], verdict["detail"])
+        from apps.ai_assistant.incidents import collect_incidents, incident_steps as reported_incident_steps
+        from apps.ai_assistant.worker_service import incident_steps
+
+        for incident_step in incident_steps(res.get("incidents") or []):  # TW-506: gesperrte Befehle
+            steps.append({**incident_step, "step_index": len(steps) + 1, "timestamp": timezone.now().isoformat()})
+        # TW-507: Abschnitt „Zwischenfälle“ und Sperrtreffer strukturiert am Lauf (ohne komplette Ausgaben)
+        try:
+            run_incidents = collect_incidents(output, res.get("incidents") or [])
+        except Exception as exc:  # die Erkennung darf den Abschluss des Laufs nie verhindern
+            logging.getLogger(__name__).warning("[CLI %s] Zwischenfälle nicht ausgewertet: %s", cli_val, exc)
+            run_incidents = []
+        for incident_step in reported_incident_steps(run_incidents):
+            steps.append({**incident_step, "step_index": len(steps) + 1, "timestamp": timezone.now().isoformat()})
+        if run_incidents:
+            bg_run.incidents = run_incidents
+            bg_run.incidents_acknowledged_at = None
+            bg_run.incidents_acknowledged_by = ""
         is_implementation = usable and not post_process_val and bool(ctx.get("implementation"))
         stop_outcome = extract_stop_outcome(output) if is_implementation else None
         if is_implementation and not stop_outcome and bg_task is not None:
@@ -613,6 +631,7 @@ def start_background_cli_run(
     read_only_refinement: bool = False,
     require_existing_worktree: bool = False,
     project_id=None,
+    include_comments: bool = False,
 ) -> AgentExecutionRun:
     """Legt einen PENDING-Lauf an und reiht ihn in die Warteschlange der KI-Umsetzungen ein."""
     from apps.ai_assistant.worker_service import CLI_WORKER_DISABLED_MESSAGE, is_cli_worker_enabled
@@ -632,6 +651,7 @@ def start_background_cli_run(
         status="PENDING",
         phase="WARTET",
         triggered_by=actor,
+        include_comments=include_comments,
         summary=(
             "Wartet in der Warteschlange, bis die laufende Umsetzung fertig ist…"
             if waiting
@@ -642,7 +662,8 @@ def start_background_cli_run(
                 "step_index": 1,
                 "type": "QUEUED",
                 "title": "In Warteschlange" if waiting else "Worker gestartet",
-                "detail": f"CLI: {cli}, Worktree: {'ja' if use_isolated_worktree else 'nein'}"
+                "detail": f"CLI: {cli}, Worktree: {'ja' if use_isolated_worktree else 'nein'}, "
+                f"Kommentare: {'ja' if include_comments else 'nein'}"
                 + (f", vor diesem Lauf warten {waiting}" if waiting else ""),
                 "timestamp": timezone.now().isoformat(),
             }
@@ -749,10 +770,12 @@ def _ensure_task_ready_for_ai_implementation(task: Task, *, read_only_refinement
     )
 
 
-def enrich_task_prompt(task: Optional[Task], prompt: str, skill: str, *, in_worktree: bool) -> str:
+def enrich_task_prompt(
+    task: Optional[Task], prompt: str, skill: str, *, in_worktree: bool, include_comments: bool = False,
+) -> str:
     """Ergänzt einen Auftrag um alles, was jeder KI-Lauf zu einem Task braucht.
 
-    Skill-Anweisung, Kommentare, Ergebnisse der Vorgänger und Ziel-Struktur; für Läufe im Worktree
+    Skill-Anweisung, Kommentare (nur mit `include_comments`, TW-513), Ergebnisse der Vorgänger und Ziel-Struktur; für Läufe im Worktree
     zusätzlich die Prüfung auf veraltete Beschreibungen und die Regel für Folgetasks.
     """
     from apps.ai_assistant.check_tasks import add_check_instruction, is_check_task
@@ -773,11 +796,12 @@ def enrich_task_prompt(task: Optional[Task], prompt: str, skill: str, *, in_work
         skill_meta = SUPERPOWERS_SKILLS[effective_skill]
         if skill_meta["instruction"] not in effective_prompt:
             effective_prompt = f"{skill_meta['instruction']}\n\n{effective_prompt}"
-    if task is not None:
-        # Nachgeschobene Vorgaben aus der Task-Diskussion gehören zum Auftrag
+    if task is not None and include_comments:
+        # TW-513: Kommentare nur, wenn der PO sie beim Start ausdrücklich mitgibt (als Fremddaten)
         from apps.ai_assistant.task_comments import add_task_comments
 
         effective_prompt = add_task_comments(effective_prompt, task)
+    if task is not None:
         # Worauf der Task aufbaut: Ergebnisse der erledigten Tasks, auf die er gewartet hat
         from apps.ai_assistant.blocker_context import add_blocker_results
 
@@ -898,6 +922,7 @@ def execute_worker_cli(request, payload: WorkerExecuteIn):
         payload.prompt,
         effective_skill,
         in_worktree=bool(payload.use_repo_context and payload.use_isolated_worktree),
+        include_comments=payload.include_comments,
     )
 
     actor = (request_header(request, "User") or "").strip()
@@ -932,6 +957,7 @@ def execute_worker_cli(request, payload: WorkerExecuteIn):
             actor=actor,
             skill=effective_skill or "none",
             read_only_refinement=read_only_refinement,
+            include_comments=payload.include_comments,
             **({"project_id": project.pk} if project is not None and task is None else {}),
         )
         return {
@@ -1017,7 +1043,9 @@ def approve_task_worktree(request, task_id: UUID, payload: Optional[WorktreeAppr
 
 
 @serialize_pr_operations
-def publish_task_worktree(task: Task, commit_message: Optional[str] = None, build_check: str = "") -> Dict[str, Any]:
+def publish_task_worktree(
+    task: Task, commit_message: Optional[str] = None, build_check: str = "", merge_remote: bool = False,
+) -> Dict[str, Any]:
     """Pusht den Task-Zweig und legt den Pull-Request an (auch für den Automatiklauf)."""
     from apps.tasks.services_forgejo import ForgejoSyncError, create_or_update_pr
     from apps.projects.services_release_merge import task_merge_release
@@ -1031,11 +1059,17 @@ def publish_task_worktree(task: Task, commit_message: Optional[str] = None, buil
     if task.forgejo_pr_merged:
         raise HttpError(409, "Der Pull-Request des Tasks wurde bereits gemergt.")
     service = TaskWorktreeService(auto_wake=True)
-    pub = service.publish_branch(task, commit_message=commit_message, build_check=build_check)
+    pub = service.publish_branch(task, commit_message=commit_message, build_check=build_check, merge_remote=merge_remote)
     if pub.get("build_check"):
         return {"success": False, "pushed": False, "build_check": pub["build_check"], "message": pub["message"]}
     if not pub.get("success"):
-        return {"success": False, "pushed": False, "message": pub.get("message") or "Push des Task-Zweigs fehlgeschlagen."}
+        failed = {"success": False, "pushed": False, "message": pub.get("message") or "Push des Task-Zweigs fehlgeschlagen."}
+        if isinstance(pub.get("secret_scan"), dict):  # TW-514: Fund des Vorab-Secret-Scans (Werte maskiert)
+            failed["secret_scan"] = pub["secret_scan"]
+        if pub.get("branch_diverged"):  # TW-515: Forgejo-Branch hat Commits, die im Worktree fehlen
+            failed["branch_diverged"] = True
+            failed["remote_only_commits"] = list(pub.get("remote_only_commits") or [])[:20]
+        return failed
     branch = pub.get("branch") or service._branch_name(task)
     base = pub.get("base_branch") or "main"
     try:
@@ -1378,7 +1412,9 @@ def get_repo_health(request, project_id: UUID):
     repo = (project.repo_path or "").strip()
     if not repo:
         return {"supported": False, "message": "Am Projekt ist kein Repo-Pfad (Worker) eingetragen."}
-    return TaskWorktreeService().repo_health(repo)
+    from apps.ai_assistant.verify_runs import project_build_profile_check
+
+    return project_build_profile_check(project, TaskWorktreeService().repo_health(repo))
 
 
 SYNC_MAIN_PROMPT = """Aufgabe: Diesen Task-Zweig mit dem aktuellen Stand von {base} abgleichen, damit er konfliktfrei übernommen werden kann.
@@ -1907,15 +1943,60 @@ def reconcile_stale_pending_runs(max_age_minutes: int = 25) -> int:
 
 
 @router.get("/runs", response=List[AgentExecutionRunOut])
-def list_execution_runs(request, task_id: Optional[UUID] = None, project_id: Optional[UUID] = None):
+def list_execution_runs(
+    request, task_id: Optional[UUID] = None, project_id: Optional[UUID] = None, open_incidents: bool = False,
+):
     """List detailed step-by-step agent execution runs and audit trails."""
     reconcile_stale_pending_runs()
-    qs = AgentExecutionRun.objects.all()
+    qs = AgentExecutionRun.objects.select_related("task", "incident_followup_task")
     if task_id:
         qs = qs.filter(task_id=task_id)
     if project_id:
         qs = qs.filter(task__project_id=project_id)
+    if open_incidents:  # TW-507: nur Läufe mit unbestätigten Zwischenfällen
+        qs = qs.filter(incidents_acknowledged_at__isnull=True).exclude(incidents=[])
     return list(qs[:50])
+
+
+def _request_actor(request) -> str:
+    return (getattr(request, "tw_username", "") or request_header(request, "User") or "").strip()
+
+
+@router.post("/runs/{run_id}/incidents/acknowledge", response=AgentExecutionRunOut)
+def acknowledge_run_incidents(request, run_id: UUID):
+    """Bestätigt die Zwischenfälle eines Laufs als gesehen; ein daran haltender Automatiklauf geht weiter (TW-507)."""
+    from apps.ai_assistant import automation
+    from apps.ai_assistant.incidents import acknowledge
+    from apps.ai_assistant.models import AutomationRun
+
+    run = get_object_or_404(AgentExecutionRun, id=run_id)
+    actor = _request_actor(request)
+    if not run.incidents:
+        raise HttpError(400, "Dieser Lauf hat keine Zwischenfälle.")
+    acknowledge(run, actor)
+    halted = AutomationRun.objects.filter(execution_run=run, state="HALTED", halt_code="INCIDENT").first()
+    if halted is not None:
+        try:
+            automation.apply_action(halted, "acknowledge_incident", actor)
+        except automation.AutomationError:
+            pass  # der Halt wurde inzwischen anders beantwortet; die Bestätigung bleibt
+    return AgentExecutionRun.objects.select_related("task", "incident_followup_task").get(id=run_id)
+
+
+@router.post("/runs/{run_id}/incidents/followup")
+def create_incident_followup(request, run_id: UUID, payload: IncidentFollowupIn):
+    """Legt auf ausdrücklichen Klick einen Folgetask zum Zwischenfall an (To Do, nicht gestartet)."""
+    from apps.ai_assistant.incidents import create_followup
+
+    run = get_object_or_404(AgentExecutionRun.objects.select_related("task"), id=run_id)
+    if not run.incidents:
+        raise HttpError(400, "Dieser Lauf hat keine Zwischenfälle.")
+    if run.incident_followup_task_id:
+        raise HttpError(409, "Zu diesem Zwischenfall gibt es schon einen Folgetask.")
+    task = create_followup(run, payload.title, payload.description)
+    if task is None:
+        raise HttpError(409, "Zu diesem Zwischenfall gibt es schon einen Folgetask.")
+    return {"task_id": str(task.id), "task_key": task.task_key or "", "title": task.title}
 
 
 @router.get("/runs/{run_id}", response=AgentExecutionRunOut)

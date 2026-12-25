@@ -26,11 +26,15 @@ from .schemas import (
     DataProcessingRecordOut,
     SecurityAlertIn,
     SecurityAlertOut,
+    SecurityAlertResolveIn,
+    SecurityAlertResolveOut,
     SecurityAlertUpdateIn,
     AcceptanceProtocolOut,
 )
 
 router = Router(tags=["compliance"])
+
+EXCEPTION_MARKER = "[Ausnahme]:"
 
 
 # ==============================================================================
@@ -123,6 +127,7 @@ def _serialize_security_alert(alert: SecurityAlert) -> SecurityAlertOut:
         patched_version=alert.patched_version,
         severity=alert.severity,
         status=alert.status,
+        source=alert.source,
         summary=alert.summary,
         created_task_id=alert.created_task_id,
         created_at=alert.created_at,
@@ -141,23 +146,83 @@ def list_security_alerts(request, project_id: Optional[UUID] = None, status: Opt
     return [_serialize_security_alert(alert) for alert in qs]
 
 
+def _alert_key(cve_id: str, package_name: str, vulnerable_version: str) -> tuple[str, str, str]:
+    """Deduplizierungsschlüssel wie im Ingest: Paket + CVE, ohne CVE Paket + Version."""
+    cve = (cve_id or "").strip().lower()
+    pkg = (package_name or "").strip().lower()
+    return (pkg, cve, "") if cve else (pkg, "", (vulnerable_version or "").strip())
+
+
+def _resolve_alert_project(project_id: Optional[UUID]) -> Optional[Project]:
+    if project_id:
+        return get_object_or_404(Project, id=project_id)
+    return Project.objects.filter(is_self=True).first()
+
+
+def _close_created_task_as_wont_do(alert: SecurityAlert) -> None:
+    task = alert.created_task
+    if task and task.status not in ('DONE', 'WONT_DO'):
+        task.status = 'WONT_DO'
+        task.save(update_fields=['status', 'updated_at'])
+
+
+def _create_cve_task(project, clean_pkg: str, clean_cve: str, clean_vuln: str, payload: SecurityAlertIn) -> Task:
+    task_title = f"🛡️ CVE-Behebung: {clean_pkg} ({clean_cve or payload.severity})"
+    task_desc = (
+        f"Automatischer Sicherheits-Patch für Abhängigkeit '{clean_pkg}'.\n\n"
+        f"- Verwundbare Version: {clean_vuln or 'Unbekannt'}\n"
+        f"- Gepatchte Zielversion: {payload.patched_version or 'Aktuellste'}\n"
+        f"- Severity: {payload.severity}\n"
+        f"- Details: {payload.summary}\n\n"
+        f"Vorgehen:\n"
+        f"1. Test-Driven Development (TDD): Tests ausführen\n"
+        f"2. Paket aktualisieren\n"
+        f"3. Regressionstest & Audit durchführen"
+    )
+    return Task.objects.create(
+        title=task_title,
+        description=task_desc,
+        priority='CRITICAL' if payload.severity in ('CRITICAL', 'HIGH') else 'HIGH',
+        category='GENERAL',
+        required_skill='refactoring-clean-code',
+        project=project,
+        tags=['security', 'cve', 'dependabot', clean_pkg],
+    )
+
+
+def _dismissed_by_ci_exception(alert: SecurityAlert) -> bool:
+    """TW-504: Vom CI-Audit per Ausnahme ignoriert (nicht manuell durch den PO)."""
+    return (
+        alert.source == 'CI_AUDIT'
+        and EXCEPTION_MARKER in alert.summary
+        and "[Ignoriert]:" not in alert.summary
+    )
+
+
 @router.post("/security-alerts", response={200: SecurityAlertOut, 201: SecurityAlertOut})
 def ingest_security_alert(request, payload: SecurityAlertIn):
     """
     Idempotenter Ingest für Sicherheitswarnungen (CI-Audit / Dependabot).
     Verhindert Duplikate bei wiederholten Builds und respektiert 'DISMISSED' (Ignoriert).
+    TW-504: Das CI-Audit meldet alle Stufen; per Ausnahme unterdrückte Funde kommen mit
+    status=DISMISSED und Begründung, erneut gemeldete behobene Funde werden wieder geöffnet.
     """
-    project = None
-    if payload.project_id:
-        project = get_object_or_404(Project, id=payload.project_id)
-    elif Project.objects.filter(is_self=True).exists():
-        project = Project.objects.filter(is_self=True).first()
+    incoming_status = (payload.status or "OPEN").strip().upper()
+    if incoming_status not in ('OPEN', 'DISMISSED'):
+        raise HttpError(400, "Ungültiger Status für den Ingest. Erlaubt: OPEN, DISMISSED")
+    source = (payload.source or "MANUAL").strip().upper()
+    if source not in dict(SecurityAlert.SOURCE_CHOICES):
+        raise HttpError(400, "Ungültige Quelle. Erlaubt: MANUAL, CI_AUDIT")
+    dismiss_reason = (payload.dismiss_reason or "").strip()
+    reason_line = f"{EXCEPTION_MARKER} {dismiss_reason}" if dismiss_reason else ""
+
+    project = _resolve_alert_project(payload.project_id)
 
     clean_cve = (payload.cve_id or "").strip()
     clean_pkg = (payload.package_name or "").strip()
     clean_vuln = (payload.vulnerable_version or "").strip()
 
-    existing_qs = SecurityAlert.objects.select_related('project').filter(
+    existing_qs = SecurityAlert.objects.select_related('project', 'created_task').filter(
         project=project,
         package_name__iexact=clean_pkg,
     )
@@ -167,42 +232,61 @@ def ingest_security_alert(request, payload: SecurityAlertIn):
         existing = existing_qs.filter(cve_id="", vulnerable_version=clean_vuln).first()
 
     if existing:
-        if existing.status == 'DISMISSED':
+        reopen_expired_exception = (
+            existing.status == 'DISMISSED'
+            and source == 'CI_AUDIT'
+            and incoming_status == 'OPEN'
+            and _dismissed_by_ci_exception(existing)
+        )
+        if existing.status == 'DISMISSED' and not reopen_expired_exception:
             return 200, _serialize_security_alert(existing)
-        changed = False
-        if payload.patched_version and existing.patched_version != payload.patched_version:
+        update_fields = set()
+        if payload.patched_version != existing.patched_version and (
+            payload.patched_version or source == 'CI_AUDIT'
+        ):
+            # CI-Audit ist maßgeblich: ein zurückgezogener Fix wird wieder als „kein Fix“ gezeigt.
             existing.patched_version = payload.patched_version
-            changed = True
-        if payload.summary and existing.summary != payload.summary:
+            update_fields.add('patched_version')
+        if source == 'CI_AUDIT' and payload.severity and payload.severity != existing.severity:
+            # Neu bewertete Stufe übernehmen, damit CVE-Ansicht und SBOM-Kennzahlen übereinstimmen.
+            existing.severity = payload.severity
+            update_fields.add('severity')
+        if payload.summary and not existing.summary.startswith(payload.summary):
             existing.summary = payload.summary
-            changed = True
-        if changed:
-            existing.save(update_fields=['patched_version', 'summary', 'updated_at'])
+            update_fields.add('summary')
+        if incoming_status == 'DISMISSED':
+            existing.status = 'DISMISSED'
+            update_fields.add('status')
+            if reason_line and reason_line not in existing.summary:
+                existing.summary = f"{existing.summary.rstrip()}\n\n{reason_line}"
+                update_fields.add('summary')
+            _close_created_task_as_wont_do(existing)
+        elif reopen_expired_exception:
+            # Ausnahme abgelaufen/entfernt -> Fund wieder offen; blockierende erhalten einen Task.
+            existing.status = 'OPEN'
+            existing.summary = "\n".join(
+                line for line in existing.summary.splitlines() if not line.startswith(EXCEPTION_MARKER)
+            ).rstrip()
+            update_fields.update({'status', 'summary'})
+            task = existing.created_task
+            if payload.auto_create_task and (task is None or task.status in ('DONE', 'WONT_DO')):
+                existing.created_task = _create_cve_task(project, clean_pkg, clean_cve, clean_vuln, payload)
+                update_fields.add('created_task')
+        elif existing.status == 'RESOLVED' and source == 'CI_AUDIT':
+            # Fund tritt erneut auf (z. B. Downgrade) -> wieder offen, ohne neuen Task.
+            existing.status = 'OPEN'
+            update_fields.add('status')
+        if update_fields:
+            existing.save(update_fields=[*sorted(update_fields), 'updated_at'])
         return 200, _serialize_security_alert(existing)
 
     created_task = None
-    if payload.auto_create_task:
-        task_title = f"🛡️ CVE-Behebung: {clean_pkg} ({clean_cve or payload.severity})"
-        task_desc = (
-            f"Automatischer Sicherheits-Patch für Abhängigkeit '{clean_pkg}'.\n\n"
-            f"- Verwundbare Version: {clean_vuln or 'Unbekannt'}\n"
-            f"- Gepatchte Zielversion: {payload.patched_version or 'Aktuellste'}\n"
-            f"- Severity: {payload.severity}\n"
-            f"- Details: {payload.summary}\n\n"
-            f"Vorgehen:\n"
-            f"1. Test-Driven Development (TDD): Tests ausführen\n"
-            f"2. Paket aktualisieren\n"
-            f"3. Regressionstest & Audit durchführen"
-        )
-        created_task = Task.objects.create(
-            title=task_title,
-            description=task_desc,
-            priority='CRITICAL' if payload.severity in ('CRITICAL', 'HIGH') else 'HIGH',
-            category='GENERAL',
-            required_skill='refactoring-clean-code',
-            project=project,
-            tags=['security', 'cve', 'dependabot', clean_pkg],
-        )
+    if payload.auto_create_task and incoming_status == 'OPEN':
+        created_task = _create_cve_task(project, clean_pkg, clean_cve, clean_vuln, payload)
+
+    summary = payload.summary
+    if incoming_status == 'DISMISSED' and reason_line:
+        summary = f"{summary.rstrip()}\n\n{reason_line}"
 
     alert = SecurityAlert.objects.create(
         project=project,
@@ -211,11 +295,42 @@ def ingest_security_alert(request, payload: SecurityAlertIn):
         vulnerable_version=clean_vuln,
         patched_version=payload.patched_version,
         severity=payload.severity,
-        summary=payload.summary,
+        status=incoming_status,
+        source=source,
+        summary=summary,
         created_task=created_task,
     )
 
     return 201, _serialize_security_alert(alert)
+
+
+@router.post("/security-alerts/resolve-missing", auth=None, response=SecurityAlertResolveOut)
+def resolve_missing_security_alerts(request, payload: SecurityAlertResolveIn):
+    """
+    TW-504: Setzt offene, vom CI-Audit gemeldete Einträge auf RESOLVED, die im aktuellen
+    Audit-Lauf (Liste ``active``) nicht mehr auftreten. Manuell angelegte Einträge und
+    ignorierte (DISMISSED) bleiben unberührt; verknüpfte Tasks ändert nur der PO.
+    """
+    from config.auth import verify_webhook_secret
+
+    verify_webhook_secret(request)
+    source = (payload.source or "").strip().upper()
+    if source != 'CI_AUDIT':
+        raise HttpError(400, "Automatisches Auflösen ist nur für die Quelle CI_AUDIT erlaubt.")
+    project = _resolve_alert_project(payload.project_id)
+    active_keys = {_alert_key(k.cve_id, k.package_name, k.vulnerable_version) for k in payload.active}
+
+    resolved_ids = []
+    candidates = SecurityAlert.objects.filter(
+        project=project, source='CI_AUDIT', status__in=('OPEN', 'IN_PROGRESS')
+    )
+    for alert in candidates:
+        if _alert_key(alert.cve_id, alert.package_name, alert.vulnerable_version) in active_keys:
+            continue
+        alert.status = 'RESOLVED'
+        alert.save(update_fields=['status', 'updated_at'])
+        resolved_ids.append(alert.id)
+    return SecurityAlertResolveOut(resolved=len(resolved_ids), resolved_ids=resolved_ids)
 
 
 @router.put("/security-alerts/{alert_id}", response=SecurityAlertOut)

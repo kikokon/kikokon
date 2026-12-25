@@ -113,8 +113,11 @@ AUTH_NONE_EXCEPTIONS: Dict[EndpointKey, str] = {
     ("POST", "/projects/sbom-metrics"): (
         "Eingehender CI-SBOM-Metrik-Webhook; geschützt durch verify_webhook_secret (X-Webhook-Secret)."
     ),
-    ("POST", "/servicedesk/webhook/helix"): (
-        "Eingehender BMC-Helix-Webhook (Alias); geschützt durch verify_webhook_secret (X-Webhook-Secret)."
+    ("POST", "/projects/sbom-upload"): (
+        "Eingehender CI-Upload einer CycloneDX-SBOM-Datei (TW-470); geschützt durch verify_webhook_secret, Größe begrenzt."
+    ),
+    ("POST", "/compliance/security-alerts/resolve-missing"): (
+        "CI-Audit löst nicht mehr auftretende CVE-Einträge auf (TW-504); geschützt durch verify_webhook_secret."
     ),
     ("POST", "/servicedesk/webhook/{adapter_id}"): (
         "Allgemeiner Service-Desk-Webhook für Ticketsystem-Adapter; geschützt durch verify_webhook_secret (X-Webhook-Secret)."
@@ -729,11 +732,8 @@ class ApiPermissionsMatrixTests(TestCase):
             ("POST", "/api/v1/cicd/webhook", {"commit_sha": "a" * 40, "status": "SUCCESS"}),
             ("POST", "/api/v1/projects/test-metrics", {"backend_tests_total": 1}),
             ("POST", "/api/v1/projects/sbom-metrics", {"scanner": "trivy"}),
-            (
-                "POST",
-                "/api/v1/servicedesk/webhook/helix",
-                {"helix_ticket_id": "INC-1", "title": "Test", "description": "Desc"},
-            ),
+            ("POST", "/api/v1/projects/sbom-upload", {"bomFormat": "CycloneDX"}),
+            ("POST", "/api/v1/compliance/security-alerts/resolve-missing", {"source": "CI_AUDIT", "active": []}),
             (
                 "POST",
                 "/api/v1/servicedesk/webhook/generic",

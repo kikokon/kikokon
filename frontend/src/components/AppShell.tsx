@@ -13,6 +13,8 @@ import { useActiveProject } from '../context/ProjectContext';
 import { useSettings } from '../context/SettingsContext';
 import { useUser } from '../context/UserContext';
 import { brandLogoUrl, brandProductName, DEFAULT_BRAND } from '../utils/branding';
+import { formatBuildLabel } from '../utils/buildStamp';
+import { setInstanceTimeZone, useInstanceTimeZone } from '../utils/timeZone';
 import { useTheme } from '../context/ThemeContext';
 import {
   applyRoleProfile,
@@ -41,6 +43,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [workerBusy, setWorkerBusy] = useState(false);
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
   const [stage, setStage] = useState<'test' | 'staging' | 'produktion'>('test');
+  const instanceTimeZone = useInstanceTimeZone();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [inboxCount, setInboxCount] = useState<number>(0);
   const [versionDialogOpen, setVersionDialogOpen] = useState(false);
@@ -146,6 +149,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         if (h.stage === 'produktion' || h.stage === 'staging' || h.stage === 'test') {
           setStage(h.stage);
         }
+        setInstanceTimeZone(h.time_zone);
       })
       .catch(() => null);
 
@@ -272,8 +276,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }
   };
 
-  const appBuildLabel =
-    typeof __APP_BUILD_LABEL__ !== 'undefined' ? __APP_BUILD_LABEL__ : 'v1.0.0';
+  const appBuildLabel = formatBuildLabel(
+    typeof __APP_BUILD_LABEL__ !== 'undefined' ? __APP_BUILD_LABEL__ : 'v0.0.0',
+    typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : undefined,
+    instanceTimeZone,
+  );
   const stageLabel =
     stage === 'produktion' ? 'Produktion' : stage === 'staging' ? 'Staging' : 'Test';
   const stageColor =

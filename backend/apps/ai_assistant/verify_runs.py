@@ -121,6 +121,45 @@ def verification_context(task, worktree=None) -> Dict[str, Any]:
     }
 
 
+def project_build_profile_check(project, health: Dict[str, Any]) -> Dict[str, Any]:
+    """TW-230: Vom Worker gemeldetes Repo-Profil mit den Prüfbefehlen des Projekts abgleichen.
+
+    Ergänzt ``health`` um ``build_profile`` (Repo, Worker), ``project_build_profile`` (aus den
+    Prüfbefehlen) und eine Warnung, wenn beide auseinanderlaufen. Ältere Worker ohne Profil-Feld
+    bleiben unverändert, damit kein Fehlalarm entsteht.
+    """
+    from apps.ai_assistant.skills_registry import JAKARTA_ANGULAR_VERIFY, _project_has_jakarta_angular
+
+    if not health.get("supported"):
+        return health
+    result = dict(health)
+    expected = "jakarta-angular" if _project_has_jakarta_angular(project) else ""
+    result["project_build_profile"] = expected
+    error = (result.get("build_profile_error") or "").strip()
+    warning = ""
+    if error:
+        warning = f"Build-Profil im Repo nicht auswertbar: {error}"
+    elif "build_profile" in result:
+        actual = result.get("build_profile") or ""
+        if actual == "jakarta-angular" and not expected:
+            warning = (
+                f"Das Repo meldet das Build-Profil „{actual}“, in den Prüfbefehlen des Projekts fehlt aber "
+                f"`{JAKARTA_ANGULAR_VERIFY}`. Bitte die Projekteinstellung ergänzen."
+            )
+        elif expected and not actual:
+            warning = (
+                f"Die Prüfbefehle des Projekts enthalten `{JAKARTA_ANGULAR_VERIFY}`, das Repo hat aber kein "
+                "Build-Profil (.kikokon/build-profile). Bitte Repo oder Projekteinstellung angleichen."
+            )
+    warnings = list(result.get("warnings") or [])
+    if warning:
+        warnings.append(warning)
+    result["build_profile_warning"] = warning
+    result["warnings"] = warnings
+    result["ok"] = bool(result.get("ok", True)) and not warnings
+    return result
+
+
 def commands_for(task, worktree=None) -> List[str]:
     return verification_context(task, worktree)["commands"]
 

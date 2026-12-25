@@ -8,6 +8,7 @@ import { Tag } from 'primereact/tag';
 import { api } from '../api/client';
 import { AgentQuestionAnswer } from './AgentQuestionAnswer';
 import { CiStatusDetails } from './CiStatusDetails';
+import { CiLogExcerptView } from './CiLogExcerptView';
 import { DeliveryStatus } from './DeliveryStatus';
 import { OverlapCheckPanel } from './OverlapCheckPanel';
 import { ReleaseRequiredDialog } from './ReleaseRequiredDialog';
@@ -23,7 +24,12 @@ interface Props {
   onTaskChanged?: () => void;
   /** Öffnet die PR-Details mit dem bestehenden Merge-Dialog. */
   onOpenPullRequest?: () => void;
+  /** Von außen neu laden (z. B. nachdem ein Zwischenfall am Task bestätigt wurde). */
+  refreshKey?: number;
 }
+
+// Halte, die als deutliche Warnung (rot, role=alert) erscheinen
+const ALERT_HALTS = new Set(['MERGE_BLOCKED', 'INCIDENT', 'SECRET_FOUND', 'SECRET_HISTORY']);
 
 const STATE_TAG: Record<AutomationRun['state'], { label: string; severity: 'info' | 'warning' | 'success' | 'secondary' }> = {
   ACTIVE: { label: 'läuft', severity: 'info' },
@@ -44,7 +50,7 @@ const STEP_ICON: Record<AutomationRunStep['status'], string> = {
  * Automatiklauf am Task: startet die Pipeline bis zum Pull-Request und zeigt, wo sie steht.
  * Hält der Lauf an, stehen hier der Grund und die passenden Aktionen. Gemergt wird nie von selbst.
  */
-export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest }: Props) {
+export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest, refreshKey }: Props) {
   const notify = useNotify();
   const { settings } = useSettings();
   const [state, setState] = useState<AutomationTaskState | null>(null);
@@ -80,7 +86,7 @@ export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest }: P
 
   useEffect(() => {
     void load();
-  }, [load, task.status]);
+  }, [load, task.status, refreshKey]);
 
   const run = state?.run ?? null;
   const isActive = run?.state === 'ACTIVE';
@@ -161,23 +167,41 @@ export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest }: P
           {run.state === 'HALTED' && (
             <div
               className={
-                run.halt_code === 'MERGE_BLOCKED'
+                ALERT_HALTS.has(run.halt_code)
                   ? 'p-2 border-round bg-red-50 border-1 border-red-300 text-red-900'
                   : 'p-2 border-round bg-orange-50 border-1 border-orange-200'
               }
-              role={run.halt_code === 'MERGE_BLOCKED' ? 'alert' : 'status'}
+              role={ALERT_HALTS.has(run.halt_code) ? 'alert' : 'status'}
               data-halt-code={run.halt_code || undefined}
             >
               <div className="font-semibold mb-1">
                 {run.halt_code === 'MERGE_BLOCKED' && (
                   <i className="pi pi-exclamation-triangle mr-1 text-red-600" aria-hidden="true" />
                 )}
-                Halt: {run.step_label}
+                {run.halt_code === 'INCIDENT' && <i className="pi pi-shield mr-1 text-red-600" aria-hidden="true" />}
+                {run.halt_code === 'INCIDENT' ? 'Zwischenfall – Halt bis zur Bestätigung' : `Halt: ${run.step_label}`}
               </div>
               {run.halt_code === 'CI_FAILED' && run.ci_failure ? (
                 <div className="flex flex-column gap-2">
                   <div>{run.halt_reason.split('\n')[0]}</div>
                   <CiStatusDetails details={run.ci_failure} emphasis="failure" />
+                </div>
+              ) : (run.halt_code === 'SECRET_FOUND' || run.halt_code === 'SECRET_HISTORY') && run.secret_scan ? (
+                <div className="flex flex-column gap-2">
+                  <div>{run.halt_reason.split('\n')[0]}</div>
+                  <div className="p-2 border-round bg-white border-1 border-red-200 text-xs">
+                    <CiLogExcerptView
+                      excerpt={{
+                        kind: 'secret_scan',
+                        job: '',
+                        secret_findings: run.secret_scan.findings,
+                        audit_findings: [],
+                        lines: [],
+                        history_only: run.secret_scan.state === 'history',
+                        error: '',
+                      }}
+                    />
+                  </div>
                 </div>
               ) : (
                 <div
@@ -233,8 +257,8 @@ export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest }: P
                       key={a.id}
                       type="button"
                       size="small"
-                      outlined={a.id !== 'merge' && a.id !== 'approve_current_head'}
-                      severity={a.id === 'merge' ? 'success' : 'info'}
+                      outlined={a.id !== 'merge' && a.id !== 'approve_current_head' && a.id !== 'acknowledge_incident'}
+                      severity={a.id === 'merge' ? 'success' : a.id === 'acknowledge_incident' ? 'danger' : 'info'}
                       label={a.label}
                       disabled={busy}
                       onClick={() => a.id === 'merge' ? setConfirmMerge(true) : void act(a.id)}

@@ -600,12 +600,10 @@ export const TasksPage: React.FC = () => {
   ];
 
   const isBugTask = (t: Task) => {
-    const titleLower = t.title.toLowerCase();
     const tagsLower = (t.tags || []).map((x) => x.toLowerCase());
     return (
       t.title.includes('🐞') ||
-      titleLower.includes('bmc inc') ||
-      tagsLower.some((tag) => tag.includes('bug') || tag.includes('incident') || tag.includes('bmc'))
+      tagsLower.some((tag) => tag.includes('bug') || tag.includes('incident') || tag === 'service-desk')
     );
   };
 

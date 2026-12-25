@@ -1,11 +1,11 @@
 import type { Task, TaskPriority } from '../types';
-import { BUILD_STAMP_TIME_ZONE } from './buildStamp';
+import { getInstanceTimeZone } from './timeZone';
 
 export interface TqlEvalContext {
   isTaskHeld?: (task: Task) => boolean;
   /** „Jetzt“ für relative Datumsangaben (heute, -7d …); Standard ist die aktuelle Zeit. */
   now?: Date;
-  /** Zeitzone für Tagesgrenzen; Standard ist die Zeitzone der Instanz (TW-216), nicht die des Browsers. */
+  /** Zeitzone für Tagesgrenzen; Standard ist die Zeitzone der Instanz (TIME_ZONE im Backend, TW-223), nicht die des Browsers. */
   timeZone?: string;
 }
 
@@ -71,9 +71,6 @@ const DATE_FIELDS: Record<string, 'created_at' | 'updated_at' | 'completed_at'> 
 export const TQL_DATE_HELP =
   'Datum als 2026-12-01 oder 01.12.2026, relativ als -7d, -2w, -3m, -1y, oder heute, gestern, woche, monat, jahr.';
 
-/** Zeitzone der Instanz (TIME_ZONE im Backend); bestimmt die Tagesgrenzen der Datumsfelder. */
-export const TQL_TIME_ZONE = BUILD_STAMP_TIME_ZONE;
-
 /** Kalendertag (Monat 0-basiert) ohne Zeitzone; Über-/Unterläufe werden wie bei Date normalisiert. */
 interface CalendarDay {
   y: number;
@@ -136,7 +133,7 @@ function startOfDayInZone(day: CalendarDay, timeZone: string): Date {
 export function parseTqlDate(
   raw: string,
   now: Date = new Date(),
-  timeZone: string = TQL_TIME_ZONE
+  timeZone: string = getInstanceTimeZone()
 ): { start: Date; end: Date } | null {
   const value = raw.trim().toLowerCase();
   const today = dayInZone(now, timeZone);
@@ -182,7 +179,7 @@ function compareDate(
   op: TqlOp,
   raw: string,
   now: Date,
-  timeZone: string = TQL_TIME_ZONE
+  timeZone: string = getInstanceTimeZone()
 ): boolean {
   const range = parseTqlDate(raw, now, timeZone);
   if (!range) return false;

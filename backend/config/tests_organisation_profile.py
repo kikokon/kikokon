@@ -246,7 +246,7 @@ class OrganisationStartupValidationTests(SimpleTestCase):
             validate_startup_config(load_config(environ=env_http), environ=env_http)
 
     def test_rejects_missing_weak_or_optional_webhook_secret(self):
-        for bad_secret in (None, "", "kurz", "bitte-durch-zufaelliges-webhook-secret-fuer-cicd-und-helix-ersetzen"):
+        for bad_secret in (None, "", "kurz", "bitte-durch-zufaelliges-webhook-secret-fuer-cicd-und-ticketsysteme-ersetzen"):
             with self.subTest(webhook_secret=bad_secret):
                 env = _valid_org_env(self, WEBHOOK_SECRET=bad_secret)
                 with self.assertRaisesRegex(ImproperlyConfigured, "WEBHOOK_SECRET"):

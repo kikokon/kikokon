@@ -149,7 +149,10 @@ export const sortByPosition = <T extends { position?: number | null }>(items: T[
     .map(({ item }) => item);
 
 export const CONCEPT_EXPORT_FORMAT = 'kikokon-concept-plan';
-/** TW-491-Übergang (entfernen ab 2027-03-31): Exporte älterer Versionen bleiben importierbar. */
+/**
+ * Bestandsdaten (TW-505, dauerhaft): Exportdateien älterer Versionen liegen bei Anwendern als
+ * Dateien und bleiben importierbar. Exportiert wird nur noch CONCEPT_EXPORT_FORMAT.
+ */
 export const LEGACY_CONCEPT_EXPORT_FORMATS = ['threadweaver-concept-plan'];
 
 export interface ConceptExport {

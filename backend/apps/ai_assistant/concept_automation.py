@@ -17,6 +17,7 @@ from django.utils import timezone
 from apps.ai_assistant import automation
 from apps.ai_assistant.automation import NEXT, STOP, WAIT, AutomationError
 from apps.ai_assistant.models import AutomationRun, ConceptAutomationRun, task_control_conflict
+from apps.notifications import service as notifications
 from apps.tasks.models import Task
 from apps.tasks.plan_order import concept_tasks, is_settled, waiting_for
 
@@ -176,26 +177,36 @@ def _commit(run: ConceptAutomationRun) -> bool:
     )
 
 
+# Halt-Codes, die nur den Halt des Task-Laufs weitergeben (keine eigene Benachrichtigung, TW-412)
+MIRRORED_HALT_CODES = frozenset({"TASK"})
+
+
 def _halt(run: ConceptAutomationRun, code: str, reason: str, actions: List[str]) -> str:
     run.state, run.halt_code = "HALTED", code
     run.halt_reason = (reason or "").strip()[:2000]
     run.halt_actions = [a for a in actions if a != "cancel"] + ["cancel"]
     _log(run, f"Halt: {run.halt_reason}", "HALT")
-    ConceptAutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
+    halted = ConceptAutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
         state="HALTED", halt_code=code, halt_reason=run.halt_reason, halt_actions=run.halt_actions,
         current_task=run.current_task, current_run=run.current_run, context=run.context, history=run.history,
         updated_at=timezone.now(),
     )
+    if halted and code not in MIRRORED_HALT_CODES:  # gespiegelte Halts meldet bereits der Task-Lauf
+        notifications.emit("halt", run, code=code, text=run.halt_reason, aktionen=run.halt_actions)
     return STOP
 
 
 def _finish(run: ConceptAutomationRun, note: str) -> str:
     run.state = "DONE"
     _log(run, note, "DONE")
-    ConceptAutomationRun.objects.filter(pk=run.pk, state__in=OPEN_STATES).update(
+    done = ConceptAutomationRun.objects.filter(pk=run.pk, state__in=OPEN_STATES).update(
         state="DONE", halt_code="", halt_reason="", halt_actions=[], current_task=None, current_run=None,
         context=run.context, history=run.history, finished_at=timezone.now(), updated_at=timezone.now(),
     )
+    if done:
+        notifications.halt_ended(run, "erledigt")
+        run.current_task = None
+        notifications.emit("fertig", run, code="DONE", text=note, gruppe="info")
     return STOP
 
 
@@ -422,6 +433,7 @@ def apply_action(
             updated_at=timezone.now(),
         )
         run.refresh_from_db()
+        notifications.halt_ended(run, "abgebrochen")
         return run
     if run.state != "HALTED" or action not in (run.halt_actions or []):
         raise AutomationError("Diese Aktion passt nicht zum aktuellen Halt.")
@@ -448,6 +460,7 @@ def apply_action(
     if not changed:
         raise AutomationError("Der Halt wurde inzwischen schon beantwortet.")
     run.refresh_from_db()
+    notifications.halt_ended(run, "fortgesetzt")
     _spawn(run)
     return run
 

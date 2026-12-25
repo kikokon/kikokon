@@ -16,7 +16,8 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 from config.legacy_names import canonical_profile_id, same_profile_id
@@ -524,7 +525,35 @@ def _ids(values: Iterable) -> List[str]:
     return [str(v) for v in values]
 
 
+def _lock_task(task_id) -> Task:
+    """
+    Sperrt die Task-Zeile für die laufende Transaktion und liefert den frischen DB-Stand.
+
+    Das No-op-UPDATE holt vor dem Lesen die Schreibsperre – auf PostgreSQL die Zeilensperre,
+    auf SQLite (dort ignoriert ``select_for_update``) die Datenbank-Schreibsperre. So liest eine
+    zweite gleichzeitige Entscheidung erst, wenn die erste festgeschrieben ist.
+    """
+    Task.objects.filter(pk=task_id).update(overlap_decision=F("overlap_decision"))
+    return Task.objects.select_for_update().select_related("project").get(pk=task_id)
+
+
 def decide(task: Task, action: str, task_ids: List[str], reason: str, actor: str = "") -> Dict[str, Any]:
+    """
+    Speichert die PO-Entscheidung atomar: Verknüpfungen, Statuswechsel und Historie gemeinsam
+    in einer Transaktion auf dem gesperrten, frisch gelesenen Task (TW-256). Gleichzeitige
+    Entscheidungen für denselben Task laufen nacheinander und hängen beide an die Historie an.
+    """
+    with transaction.atomic():
+        locked = _lock_task(task.pk)
+        _decide_locked(locked, action, task_ids, reason, actor)
+    # Aufrufer-Instanz auf den gespeicherten Stand bringen (kein veraltetes overlap_decision).
+    task.overlap_decision = locked.overlap_decision
+    task.status = locked.status
+    task.completed_at = locked.completed_at
+    return overlap_state(locked, with_worktrees=action in ("SEQUENTIAL", "PARALLEL"))
+
+
+def _decide_locked(task: Task, action: str, task_ids: List[str], reason: str, actor: str) -> None:
     cfg = _settings()
     reason = (reason or "").strip()
     ids = _ids(task_ids)
@@ -539,7 +568,8 @@ def decide(task: Task, action: str, task_ids: List[str], reason: str, actor: str
     elif action == "COMBINE":
         if len(others) != 1:
             raise OverlapDecisionError("Zusammenlegen geht nur mit genau einem anderen Task.")
-        target = others[0]
+        target = Task.objects.select_for_update().get(pk=others[0].pk)
+        others = [target]
         addition = (
             f"\n\n---\nZusammengelegt aus {task.task_key or task.title} ({now[:10]}{', ' + actor if actor else ''}):\n"
             f"{task.title}\n{task.description or ''}"
@@ -575,7 +605,6 @@ def decide(task: Task, action: str, task_ids: List[str], reason: str, actor: str
     history.append(entry)
     task.overlap_decision = {**decision, **entry, "history": history[-20:], "parallel_task_ids": sorted(parallel_ids)}
     task.save()
-    return overlap_state(task, with_worktrees=action in ("SEQUENTIAL", "PARALLEL"))
 
 
 

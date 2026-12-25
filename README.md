@@ -67,11 +67,40 @@ The optional AI worker for agent runs, builds and previews is described in [docs
   and a plain-language change report for end users.
 - **Code map and specifications:** Repository overview, specifications, whiteboard and documentation
   next to the tasks they belong to.
-- **Quality and compliance:** SBOM and vulnerability overview, records of processing activities and a service desk.
+- **Quality and compliance:** SBOM and vulnerability overview, records of processing activities and a service desk that any ticket system can feed via webhook.
 - **Self-hosted and open:** Django and React, SQLite or PostgreSQL, runs on a Raspberry Pi as well as on
   a server; integrates with Forgejo and its Actions.
 
 The user interface is currently in German.
+
+### Connecting ticket systems via webhook
+
+Any ticket system or service desk can talk to KIKokon via webhook. Incoming tickets show up under
+`/servicedesk`; KIKokon creates a development task for each one and recognises repeated deliveries of
+the same ticket ID (no duplicate task). The generic JSON adapter is the default:
+
+```bash
+curl -X POST https://kikokon.example.org/api/v1/servicedesk/webhook/generic \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Secret: $WEBHOOK_SECRET" \
+  -d '{
+        "external_ticket_id": "TICKET-2026-0042",
+        "title": "Export fails for umlauts",
+        "description": "The CSV export aborts with HTTP 500.",
+        "reporter": {"email": "reporter@example.org"},
+        "priority": "high",
+        "type": "incident"
+      }'
+```
+
+- Endpoint: `POST /api/v1/servicedesk/webhook/{adapter}`, protected by the `X-Webhook-Secret` header
+  (same value as `WEBHOOK_SECRET`).
+- The generic adapter also accepts `ticket_id`/`id`, `subject`/`summary`, `body`/`message`,
+  `severity`/`priority` and `metadata` as prefilled context, so any ticket system's webhook
+  configuration can usually map its fields directly.
+- Adapters for a specific format can be added as a module in `backend/apps/servicedesk/adapters/optional/`
+  (list `ADAPTERS`); they are then reachable at `/api/v1/servicedesk/webhook/<id>`.
+  `GET /api/v1/servicedesk/adapters` lists all registered adapters with example payloads.
 
 ## Documentation
 
@@ -82,15 +111,19 @@ The user interface is currently in German.
 | Operation, CI, public export and maintenance (German) | [README.de.md](README.de.md) |
 | Container templates and environment variables | [deploy/compose.env.example](deploy/compose.env.example), [openshift/README.md](openshift/README.md) |
 | Brand kit | [docs/brand/README.md](docs/brand/README.md) |
+| Architecture decisions (ADRs, German) | [docs/entscheidungen/](docs/entscheidungen/README.md) |
 
 ## Contributing
 
 Contributions are welcome: bug reports, documentation fixes and pull requests. Workflow, code style,
-tests and the DCO sign-off are described in [CONTRIBUTING.md](CONTRIBUTING.md) (German and English),
+tests and the DCO sign-off are described in [CONTRIBUTING.md](CONTRIBUTING.md) (English and German),
 manual work in an IDE in [docs/CONTRIBUTING-manuell.md](docs/CONTRIBUTING-manuell.md). Templates for
 [issues](.github/ISSUE_TEMPLATE/) and [pull requests](.github/pull_request_template.md) and the required
 reviewers in [CODEOWNERS](.github/CODEOWNERS) live under `.github/`. How maintainers take over external
 pull requests is explained in [docs/BEITRAEGE_UEBERNEHMEN.md](docs/BEITRAEGE_UEBERNEHMEN.md).
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Questions and ideas are welcome in
+[GitHub Discussions](https://github.com/kikokon/kikokon/discussions); changes per release are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 Before opening a pull request, run the checks locally:
 

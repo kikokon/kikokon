@@ -134,6 +134,13 @@ class AgentQuestionTests(TestCase):
         self.assertTrue(args[8])  # derselbe Worktree des Tasks
         for expected in ("Soll alt_status bleiben?", "Antwort von morgan: Behalten", "alt_status wird noch gelesen"):
             self.assertIn(expected, args[4])
+        # TW-513: Die Antwort steht im Anweisungsteil; die als Kommentar gespeicherte Antwort geht nicht mit
+        from apps.ai_assistant.task_comments import SECTION_MARKER
+
+        self.assertTrue(Comment.objects.filter(task=self.task, content__contains="Behalten").exists())
+        self.assertNotIn(SECTION_MARKER, args[4])
+        self.assertEqual(args[4].count("Antwort von morgan: Behalten"), 1)
+        self.assertFalse(followup.include_comments)
         asking.refresh_from_db()
         self.assertEqual(asking.phase, "")
         self.assertTrue(Comment.objects.filter(task=self.task, kind="ANWEISUNG", content__contains="Behalten").exists())

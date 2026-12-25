@@ -67,9 +67,39 @@ Den optionalen KI-Worker für Agentenläufe, Builds und Vorschauen beschreibt [d
   und ein leicht lesbarer Änderungsbericht für Endanwender.
 - **Code-Karte und Spezifikationen:** Repository-Überblick, Spezifikationen, Whiteboard und Dokumentation
   direkt bei den zugehörigen Tasks.
-- **Qualität und Compliance:** SBOM- und Schwachstellenübersicht, Verarbeitungsverzeichnis und Service Desk.
+- **Qualität und Compliance:** SBOM- und Schwachstellenübersicht, Verarbeitungsverzeichnis und Service Desk, an den sich beliebige Ticketsysteme per Webhook anbinden lassen.
 - **Selbst gehostet und offen:** Django und React, SQLite oder PostgreSQL, läuft auf einem Raspberry Pi ebenso
   wie auf einem Server; angebunden an Forgejo und Forgejo Actions.
+
+### Ticketsysteme per Webhook anbinden
+
+Jedes Ticketsystem bzw. jeder Service Desk kann per Webhook mit KIKokon reden. Eingehende Tickets
+landen unter `/servicedesk`; KIKokon legt daraus einen Entwicklungs-Task an und erkennt wiederholte
+Zustellungen derselben Ticket-ID (kein doppelter Task). Standard ist der generische JSON-Adapter:
+
+```bash
+curl -X POST https://kikokon.example.org/api/v1/servicedesk/webhook/generic \
+  -H "Content-Type: application/json" \
+  -H "X-Webhook-Secret: $WEBHOOK_SECRET" \
+  -d '{
+        "external_ticket_id": "TICKET-2026-0042",
+        "title": "Export schlägt bei Umlauten fehl",
+        "description": "Beim CSV-Export bricht der Download mit HTTP 500 ab.",
+        "reporter": {"email": "melder@example.org"},
+        "priority": "high",
+        "type": "incident"
+      }'
+```
+
+- Endpunkt: `POST /api/v1/servicedesk/webhook/{adapter}`, abgesichert über den Header `X-Webhook-Secret`
+  (gleicher Wert wie `WEBHOOK_SECRET`).
+- Der generische Adapter versteht auch `ticket_id`/`id`, `subject`/`summary`, `body`/`message`,
+  `severity`/`priority` und `metadata` als vorbefüllten Kontext; die Feldnamen lassen sich damit
+  meist direkt in der Webhook-Konfiguration des Ticketsystems abbilden.
+- Weitere Adapter für ein bestimmtes Format lassen sich als Modul in
+  `backend/apps/servicedesk/adapters/optional/` ergänzen (Liste `ADAPTERS`); sie sind dann unter
+  `/api/v1/servicedesk/webhook/<kennung>` erreichbar. `GET /api/v1/servicedesk/adapters` listet alle
+  registrierten Adapter mit Beispiel-Nutzdaten.
 
 ## Dokumentation
 
@@ -80,15 +110,19 @@ Den optionalen KI-Worker für Agentenläufe, Builds und Vorschauen beschreibt [d
 | Betrieb, CI, öffentlicher Export und Pflege | [Abschnitt „Betrieb und Pflege“](#betrieb-und-pflege) |
 | Container-Vorlagen und Umgebungsvariablen | [deploy/compose.env.example](deploy/compose.env.example), [openshift/README.md](openshift/README.md) |
 | Brandkit | [docs/brand/README.md](docs/brand/README.md) |
+| Architekturentscheidungen (ADRs) | [docs/entscheidungen/](docs/entscheidungen/README.md) |
 
 ## Mitwirken
 
 Beiträge sind willkommen: Fehlermeldungen, Doku-Verbesserungen und Pull-Requests. Ablauf, Code-Stil, Tests und
-DCO-Sign-off stehen in [CONTRIBUTING.md](CONTRIBUTING.md) (Deutsch/English), die Arbeit von Hand in der IDE in
+DCO-Sign-off stehen in [CONTRIBUTING.md](CONTRIBUTING.md) (English/Deutsch), die Arbeit von Hand in der IDE in
 [docs/CONTRIBUTING-manuell.md](docs/CONTRIBUTING-manuell.md). Vorlagen für [Issues](.github/ISSUE_TEMPLATE/) und
 [Pull-Requests](.github/pull_request_template.md) sowie die Pflicht-Reviewer in [CODEOWNERS](.github/CODEOWNERS)
 liegen unter `.github/`. Wie Fremd-PRs geprüft und übernommen werden, beschreibt
 [docs/BEITRAEGE_UEBERNEHMEN.md](docs/BEITRAEGE_UEBERNEHMEN.md).
+Für alle Beteiligten gilt der [Verhaltenskodex](CODE_OF_CONDUCT.md). Fragen und Ideen sind in den
+[GitHub Discussions](https://github.com/kikokon/kikokon/discussions) willkommen; die Änderungen je Release stehen in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Sicherheit
 
@@ -172,9 +206,12 @@ Die CI/CD läuft über Forgejo Actions:
 bash scripts/export-public.sh /pfad/zum/leeren/ziel                # exportiert main, Archiv /pfad/zum/leeren/ziel.tar.gz
 bash scripts/export-public.sh --ref HEAD --no-archive /tmp/export   # wie in der CI
 bash scripts/export-public.sh --run-tests /pfad/zum/leeren/ziel     # zusätzlich Backend-Tests und npm run verify im Exportbaum
+bash scripts/export-public.sh --roadmap-veraltet-ok /tmp/export     # veraltete docs/ROADMAP.md nur als Warnung melden
 ```
 
 Das Skript exportiert den eingecheckten Stand ohne Git-Historie und ohne die Pfade aus `scripts/public-exclude.txt`. Danach prüft es den Baum mit `scripts/ci_public_scan.py` und bricht bei privaten Bezügen ohne Archiv ab. Das reproduzierbare `.tar.gz` dient als Inhalt des ersten Commits im öffentlichen Repository. Das Skript pusht nichts, ändert keine Remotes und legt kein Repository an.
+
+Vor dem Export prüft das Skript die Themen-Roadmap (TW-510): Das Stand-Datum in `docs/ROADMAP.md` (*Last updated*) und `docs/ROADMAP.de.md` (*Stand*) muss in beiden Dateien gleich sein, darf nicht vor dem letzten Release-Tag `vX.Y.Z` im exportierten Stand liegen und höchstens 60 Tage vor dem Commit-Datum des Export-Refs. Sonst bricht der Export mit Hinweis ab; `--roadmap-veraltet-ok` lässt ihn bewusst mit Warnung weiterlaufen. Das Skript erzeugt den Roadmap-Text nicht selbst, es arbeitet offline auf dem Git-Stand. Der Inhalt der Roadmap läuft wie jede andere Datei durch den Export-Scan.
 
 #### Build-Pins aktualisieren (TW-467)
 
@@ -207,6 +244,19 @@ python3 scripts/generate_third_party_licenses.py --check
 Die Frontend-SBOM wird aus `package-lock.json` erzeugt. Die Backend-SBOM `scripts/third-party-backend.cdx.json` enthält die geprüften Lizenzmetadaten beider Python-Lockfiles (einschließlich der optionalen Organisationsabhängigkeiten). Bei Backend-Updates die SBOM mit `cyclonedx-py requirements backend/requirements-organisation.lock --of JSON -o /tmp/sbom-backend.cdx.json` aktualisieren und die Lizenzfelder anhand der jeweiligen Wheel-`METADATA` und Lizenzdateien ergänzen. Unbekannte Lizenzen und Abweichungen zwischen SBOM und Lockfiles führen zum Abbruch. Alternativ können beide CycloneDX-Dateien mit `--sbom-backend` und `--sbom-frontend` übergeben werden. Änderungen an Lizenzentscheidungen und Schriften in `scripts/third-party-license-decisions.md` und `frontend/public/third-party-font-licenses.md` pflegen.
 
 `scripts/export-public.sh` erzeugt das Verzeichnis erneut aus dem exportierten Commit. Der Export enthält außerdem die Schriftlizenzdatei, die Vite bei jedem Frontend-Build als statische Datei ausliefert.
+
+### Themen-Roadmap `docs/ROADMAP.md` (TW-510)
+
+[docs/ROADMAP.de.md](docs/ROADMAP.de.md) und die englische Fassung [docs/ROADMAP.md](docs/ROADMAP.md) beschreiben die Vorhaben in vier Abschnitten (*Jetzt*, *Als Nächstes*, *Später*, *Ideen und Konzepte*) mit je ein bis zwei Sätzen zum Nutzen, ohne Taskdetails, Sprints oder Termine. Gepflegt wird von Hand; beim Release-Abschluss gehört „Roadmap prüfen und Stand-Datum aktualisieren“ zur Checkliste in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Einen Entwurf erzeugt KIKokon aus offenen Releases (*Jetzt*), Backlog-Themen (Threads und Tasks ohne offenes Release; Priorität hoch oder kritisch → *Als Nächstes*, sonst *Später*) und offenen Konzept-Threads (*Ideen und Konzepte*). Verwendet werden nur Titel bzw. der öffentliche Titel und das Feld „Öffentliche Kurzbeschreibung“ an Thread, Task oder Release, nie Beschreibungen, Ziele, Task-Schlüssel oder Versionen. Jede Zeile läuft durch den Filter der öffentlichen Roadmap; ein Treffer verhindert Schreiben und Pull-Request.
+
+```bash
+cd backend && python manage.py roadmap_entwurf --project KIKokon --output-dir ..   # schreibt docs/ROADMAP.md und docs/ROADMAP.de.md
+cd backend && python manage.py roadmap_entwurf --pull-request                       # eigener Zweig mit Pull-Request nach main (eigene Instanz)
+```
+
+In der Oberfläche: *Einstellungen → Öffentliche Roadmap → Roadmap-Entwurf* (aktives Projekt, nur PRODUCT_OWNER und ADMIN) zeigt den Entwurf und schlägt ihn auf Knopfdruck als Pull-Request vor. Gemergt wird nie automatisch: Ein Mensch prüft, fasst Themen zusammen, übersetzt die englische Fassung und mergt.
 
 ### Öffentliche Roadmap (TW-479)
 
@@ -245,7 +295,7 @@ Das Backend bringt ausschließlich neutrale Standardwerte ohne Heimnetz-Adressen
 4. Lege unter **Environment variables** die Werte nach Vorlage [deploy/compose.env.example](deploy/compose.env.example) an: `KIKOKON_IMAGE_REGISTRY`, `BACKEND_UPSTREAM` (Adresse des Backends aus Sicht des Frontend-Containers), `FORGEJO_BASE_URL`, `OLLAMA_BASE_URL`, `KIKOKON_PROFILE=heimserver`, `KIKOKON_CONFIG_FILE` sowie die Geheimnisse `WATCHTOWER_API_TOKEN` und `WEBHOOK_SECRET` jeweils mit einem langen Zufallswert. Eine ausgefüllte `.env`-Kopie liegt nur außerhalb des Repos (bzw. ist als `deploy/*.env` per `.gitignore` gesperrt). Für OpenShift siehe [openshift/README.md](openshift/README.md).
 5. Klicke auf **Deploy the stack** / **Update the stack**.
 
-> **Wichtig vor dem Ausrollen (Webhooks):** Eingehende Webhooks (`/api/v1/cicd/forgejo-webhook`, `/api/v1/cicd/webhook`, `/api/v1/projects/test-metrics`, `/api/v1/projects/sbom-metrics`, `/api/v1/servicedesk/webhook/helix`) werden mit HTTP `401` abgelehnt, solange kein `WEBHOOK_SECRET` gesetzt ist (beim Start erscheint eine Warnung im Log). Vor dem Ausrollen das gemeinsame Secret sowohl in **Portainer** (Stack-Umgebungsvariable `WEBHOOK_SECRET`) als auch in **Forgejo** (Repository-Secret `WEBHOOK_SECRET` für die CI-Aufrufe sowie im Header `X-Webhook-Secret` konfigurierter Forgejo-/Helix-Webhooks) setzen. Nur für die lokale Entwicklung lässt sich die Prüfung über `WEBHOOK_SECRET_OPTIONAL=true` abschalten.
+> **Wichtig vor dem Ausrollen (Webhooks):** Eingehende Webhooks (`/api/v1/cicd/forgejo-webhook`, `/api/v1/cicd/webhook`, `/api/v1/projects/test-metrics`, `/api/v1/projects/sbom-metrics`, `/api/v1/projects/sbom-upload`, `/api/v1/servicedesk/webhook/{adapter}`) werden mit HTTP `401` abgelehnt, solange kein `WEBHOOK_SECRET` gesetzt ist (beim Start erscheint eine Warnung im Log). Vor dem Ausrollen das gemeinsame Secret sowohl in **Portainer** (Stack-Umgebungsvariable `WEBHOOK_SECRET`) als auch in **Forgejo** (Repository-Secret `WEBHOOK_SECRET` für die CI-Aufrufe sowie im Header `X-Webhook-Secret` konfigurierter Forgejo- und Ticketsystem-Webhooks) setzen. Nur für die lokale Entwicklung lässt sich die Prüfung über `WEBHOOK_SECRET_OPTIONAL=true` abschalten.
 
 #### Updates einspielen (Watchtower statt Portainer-Webhook)
 

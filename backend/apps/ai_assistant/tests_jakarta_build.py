@@ -13,7 +13,9 @@ from unittest import mock, skipUnless
 
 from django.test import SimpleTestCase
 
-from apps.ai_assistant.tests_worker_preview_routes import MODULE_PATH, TEST_WORKER_TOKEN, _FakeHandler, _load, _sh
+from apps.ai_assistant.tests_worker_preview_routes import (
+    MODULE_PATH, TEST_WORKER_TOKEN, _FakeHandler, _load, _remote_heads, _sh,
+)
 from config.private_markers import private_only
 
 SCRIPTS = MODULE_PATH.parent
@@ -173,7 +175,8 @@ class BuildGateEndToEndTests(SimpleTestCase):
         _sh(self.root, "clone", str(self.origin), str(self.repo))
         self.jobs = {}
         env = {"TW_BIN_DIR": str(SCRIPTS), "TW_TOOLS_DIR": str(self.tools),
-               "TW_CHECK_ENV_CACHE": str(self.root / "cache"), "TW_TEST_LOG": str(self.root / "calls.log")}
+               "TW_CHECK_ENV_CACHE": str(self.root / "cache"), "TW_TEST_LOG": str(self.root / "calls.log"),
+               "TW_BUILD_JOB_KEY_FILE": str(self.root / "state/build-job-key")}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -196,7 +199,7 @@ class BuildGateEndToEndTests(SimpleTestCase):
         return handler.json()
 
     def _remote_heads(self):
-        return subprocess.run(["git", "ls-remote", "--heads", str(self.origin)], capture_output=True, text=True).stdout
+        return _remote_heads(self.origin)
 
     def _publish(self, java_source):
         wt = Path(self._post("/worktree/prepare")["worktree_path"])
@@ -217,6 +220,51 @@ class BuildGateEndToEndTests(SimpleTestCase):
         res = self._publish("class App { int x; }\n")
         self.assertTrue(res["pushed"], res)
         self.assertIn(f"{res['head_sha']}\trefs/heads/ai/pilot-1", self._remote_heads())
+
+    def test_build_check_survives_agent_restart(self):
+        """TW-220: Neustart (Self-Update) zwischen Start und Abfrage findet denselben Job wieder."""
+        wt = Path(self._post("/worktree/prepare")["worktree_path"])
+        (wt / "src/App.java").write_text("class App { int y; }\n", encoding="utf-8")
+        with mock.patch.object(self.mod, "_build_job", side_effect=self._fake_job):
+            pending = self._post("/worktree/publish")
+        self.assertFalse(pending["pushed"], pending)
+        old = self.mod
+        self.mod = _load()  # frischer Prozess: Modulzustand neu, Schlüssel nur aus der Datei
+        self.assertIsNone(self.mod._BUILD_JOB_KEY)
+        self.mod.ALLOWED_REPO_ROOTS, self.mod.GIT_ENV = old.ALLOWED_REPO_ROOTS, old.GIT_ENV
+        with mock.patch.object(self.mod, "_build_job", side_effect=self._fake_job):
+            res = self._post("/worktree/publish-checked", build_check=pending["build_check"])
+        self.assertTrue(res["pushed"], res)
+        self.assertEqual(self.mod._build_job_key(), old._build_job_key())
+
+
+@skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")
+class BuildJobKeyTests(SimpleTestCase):
+    """TW-220: Schlüssel wird einmal privat angelegt und nach Neustart wiederverwendet."""
+
+    def test_key_is_persisted_private_and_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key_file = Path(tmp) / "state/kikokon/build-job-key"
+            with mock.patch.dict(os.environ, {"TW_BUILD_JOB_KEY_FILE": str(key_file)}):
+                key = _load()._build_job_key()
+                self.assertEqual(len(key), 32)
+                self.assertEqual(key_file.read_bytes(), key)
+                self.assertEqual(key_file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(_load()._build_job_key(), key)
+                key_file.write_bytes(b"kurz")  # beschädigt -> neu erzeugt
+                fresh = _load()._build_job_key()
+                self.assertNotEqual(fresh, key)
+                self.assertEqual(key_file.read_bytes(), fresh)
+
+    def test_unwritable_location_falls_back_to_volatile_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "datei"
+            blocker.write_text("x", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"TW_BUILD_JOB_KEY_FILE": str(blocker / "build-job-key")}):
+                mod = _load()
+                key = mod._build_job_key()
+                self.assertEqual(len(key), 32)
+                self.assertIs(mod._build_job_key(), key)
 
 
 @skipUnless(MODULE_PATH.exists(), "scripts/ nicht im Image vorhanden")

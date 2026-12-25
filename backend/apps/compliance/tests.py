@@ -102,3 +102,131 @@ class ComplianceTests(TestCase):
         self.assertEqual(r3.status_code, 200)
         self.assertEqual(r3.json()["status"], "DISMISSED")
         self.assertEqual(SecurityAlert.objects.filter(cve_id="CVE-2026-4242").count(), 1)
+
+
+class CiAuditSecurityAlertTests(TestCase):
+    """TW-504: Ingest aller Stufen aus dem CI-Audit und automatisches Auflösen."""
+
+    URL = "/api/v1/compliance/security-alerts"
+
+    def setUp(self):
+        self.project = Project.objects.create(name="KIKokon", status="ACTIVE")
+
+    def _post(self, url, payload, **extra):
+        return self.client.post(url, data=json.dumps(payload), content_type="application/json", **extra)
+
+    def _alert(self, **overrides):
+        payload = {
+            "project_id": str(self.project.id),
+            "cve_id": "CVE-2026-137940",
+            "package_name": "pillow",
+            "vulnerable_version": "13.0.0",
+            "patched_version": "",
+            "severity": "MEDIUM",
+            "summary": "pillow issue",
+            "auto_create_task": False,
+            "source": "CI_AUDIT",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_medium_without_fix_is_listed_without_task(self):
+        resp = self._post(self.URL, self._alert())
+        self.assertEqual(resp.status_code, 201)
+        data = resp.json()
+        self.assertEqual((data["status"], data["source"], data["patched_version"]), ("OPEN", "CI_AUDIT", ""))
+        self.assertIsNone(data["created_task_id"])
+        self.assertEqual(Task.objects.count(), 0)
+        listed = self.client.get(f"{self.URL}?project_id={self.project.id}&status=OPEN").json()
+        self.assertEqual([a["package_name"] for a in listed], ["pillow"])
+
+    def test_high_creates_task_once(self):
+        payload = self._alert(cve_id="CVE-2026-4242", package_name="urllib3", severity="HIGH", auto_create_task=True)
+        self.assertEqual(self._post(self.URL, payload).status_code, 201)
+        self.assertEqual(self._post(self.URL, payload).status_code, 200)
+        self.assertEqual(SecurityAlert.objects.filter(cve_id="CVE-2026-4242").count(), 1)
+        self.assertEqual(Task.objects.count(), 1)
+
+    def test_excepted_finding_is_dismissed_with_reason_and_no_task(self):
+        payload = self._alert(severity="CRITICAL", status="DISMISSED", dismiss_reason="Nur Build-Zeit", auto_create_task=True)
+        resp = self._post(self.URL, payload)
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.json()["status"], "DISMISSED")
+        self.assertIn("[Ausnahme]: Nur Build-Zeit", resp.json()["summary"])
+        self.assertEqual(Task.objects.count(), 0)
+
+    def test_existing_open_alert_becomes_dismissed_when_exception_added(self):
+        first = self._post(self.URL, self._alert(severity="HIGH", auto_create_task=True)).json()
+        resp = self._post(self.URL, self._alert(severity="HIGH", status="DISMISSED", dismiss_reason="bewertet"))
+        self.assertEqual(resp.json()["id"], first["id"])
+        self.assertEqual(resp.json()["status"], "DISMISSED")
+        self.assertEqual(Task.objects.get(id=first["created_task_id"]).status, "WONT_DO")
+
+    def test_expired_exception_reopens_and_creates_task(self):
+        first = self._post(self.URL, self._alert(severity="HIGH", status="DISMISSED", dismiss_reason="bis Q1")).json()
+        self.assertEqual(first["status"], "DISMISSED")
+        resp = self._post(self.URL, self._alert(severity="HIGH", auto_create_task=True))
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual((data["id"], data["status"]), (first["id"], "OPEN"))
+        self.assertNotIn("[Ausnahme]:", data["summary"])
+        self.assertIsNotNone(data["created_task_id"])
+        self.assertEqual(Task.objects.count(), 1)
+
+    def test_manually_ignored_alert_stays_dismissed(self):
+        first = self._post(self.URL, self._alert(severity="HIGH", status="DISMISSED", dismiss_reason="bis Q1")).json()
+        self.client.put(
+            f"{self.URL}/{first['id']}", data=json.dumps({"status": "DISMISSED", "ignore_reason": "PO"}),
+            content_type="application/json",
+        )
+        resp = self._post(self.URL, self._alert(severity="HIGH", auto_create_task=True))
+        self.assertEqual(resp.json()["status"], "DISMISSED")
+        self.assertEqual(Task.objects.count(), 0)
+
+    def test_invalid_status_or_source_rejected(self):
+        self.assertEqual(self._post(self.URL, self._alert(status="RESOLVED")).status_code, 400)
+        self.assertEqual(self._post(self.URL, self._alert(source="ROGUE")).status_code, 400)
+
+    def test_resolve_missing_only_touches_open_ci_audit_entries(self):
+        from django.test import override_settings
+
+        gone = SecurityAlert.objects.create(
+            project=self.project, cve_id="CVE-1", package_name="old", severity="LOW", summary="x", source="CI_AUDIT",
+        )
+        still = SecurityAlert.objects.create(
+            project=self.project, cve_id="CVE-2026-137940", package_name="Pillow", severity="MEDIUM",
+            summary="x", source="CI_AUDIT",
+        )
+        manual = SecurityAlert.objects.create(
+            project=self.project, cve_id="CVE-3", package_name="manual", severity="HIGH", summary="x",
+        )
+        dismissed = SecurityAlert.objects.create(
+            project=self.project, cve_id="CVE-4", package_name="ign", severity="HIGH", summary="x",
+            source="CI_AUDIT", status="DISMISSED",
+        )
+        body = {
+            "project_id": str(self.project.id),
+            "source": "CI_AUDIT",
+            "active": [{"cve_id": "cve-2026-137940", "package_name": "pillow", "vulnerable_version": "13.0.0"}],
+        }
+        with override_settings(WEBHOOK_SECRET="audit-secret"):
+            self.assertEqual(self._post(f"{self.URL}/resolve-missing", body).status_code, 401)
+            self.assertEqual(
+                self._post(f"{self.URL}/resolve-missing", dict(body, source="MANUAL"),
+                           HTTP_X_WEBHOOK_SECRET="audit-secret").status_code,
+                400,
+            )
+            resp = self._post(f"{self.URL}/resolve-missing", body, HTTP_X_WEBHOOK_SECRET="audit-secret")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["resolved"], 1)
+        statuses = {a.id: a.status for a in SecurityAlert.objects.all()}
+        self.assertEqual(statuses[gone.id], "RESOLVED")
+        self.assertEqual(statuses[still.id], "OPEN")
+        self.assertEqual(statuses[manual.id], "OPEN")
+        self.assertEqual(statuses[dismissed.id], "DISMISSED")
+
+        # Taucht der Fund erneut auf, wird er wieder geöffnet (ohne neuen Task).
+        again = self._post(self.URL, self._alert(cve_id="CVE-1", package_name="old", severity="LOW"))
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["status"], "OPEN")
+        self.assertEqual(Task.objects.count(), 0)

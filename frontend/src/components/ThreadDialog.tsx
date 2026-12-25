@@ -93,12 +93,13 @@ export const ThreadDialog: React.FC<ThreadDialogProps> = ({
         phase: thread.phase || 'SPECIFICATION',
         priority: thread.priority,
         tags: thread.tags || [],
+        public_summary: thread.public_summary || '',
       });
       if (visible && projectId) {
         loadThreadTasks(projectId, thread.id);
       }
     } else {
-      setForm({ title: '', description: '', objective: '', status: 'ACTIVE', phase: 'SPECIFICATION', priority: 'MEDIUM', tags: [] });
+      setForm({ title: '', description: '', objective: '', status: 'ACTIVE', phase: 'SPECIFICATION', priority: 'MEDIUM', tags: [], public_summary: '' });
       setThreadTasks([]);
     }
     setNewTaskTitle('');
@@ -232,6 +233,24 @@ export const ThreadDialog: React.FC<ThreadDialogProps> = ({
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
             />
+          </div>
+          <div>
+            <label htmlFor="thread-public-summary" className="block text-xs font-bold text-600 uppercase mb-1">
+              Öffentliche Kurzbeschreibung (optional)
+            </label>
+            <InputTextarea
+              id="thread-public-summary"
+              className="w-full text-sm"
+              rows={2}
+              autoResize
+              maxLength={600}
+              placeholder="z. B. Mehrere Teams planen auf einem gemeinsamen Board."
+              value={form.public_summary ?? ''}
+              onChange={(e) => setForm({ ...form, public_summary: e.target.value })}
+            />
+            <small className="text-500 block mt-1">
+              Ein bis zwei Sätze zum Nutzen für den Roadmap-Entwurf. Leer = nur der Titel erscheint; die Beschreibung wird nie verwendet.
+            </small>
           </div>
 
           {isEdit && thread && (

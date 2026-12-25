@@ -131,7 +131,7 @@ def _scan_via_worker(repo_path: str, max_files: int, auto_wake: bool = False) ->
                 "worker_sleeping": True,
                 "message": "Worker schläft.",
             }
-        wake_res = worker.wake_and_wait(max_wait_seconds=35)
+        wake_res = worker.ensure_awake(max_wait_sec=35)
         if not wake_res.get("is_awake"):
             return {
                 "success": False,

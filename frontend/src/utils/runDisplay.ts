@@ -65,5 +65,8 @@ export function runFacts(run: RunLike): { label: string; value: string }[] {
     facts.push({ label: 'Worktree', value: 'keine Änderung' });
   }
   if (run.test_evidence) facts.push({ label: 'Tests laut CLI', value: run.test_evidence });
+  if (run.include_comments === true || run.include_comments === false) {
+    facts.push({ label: 'Kommentare', value: run.include_comments ? 'als Prompt-Kontext mitgegeben' : 'nicht mitgegeben' });
+  }
   return facts;
 }

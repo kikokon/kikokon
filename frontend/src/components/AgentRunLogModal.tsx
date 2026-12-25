@@ -7,6 +7,7 @@ import { Card } from 'primereact/card';
 import { api } from '../api/client';
 import { MarkdownViewer } from './MarkdownViewer';
 import { RunResultTransfer } from './RunResultTransfer';
+import { RunIncidentNotice } from './RunIncidentNotice';
 import { AgentExecutionRun, ExecutionStep } from '../types';
 import { formatDuration, runFacts, runPhaseLabel } from '../utils/runDisplay';
 
@@ -177,7 +178,7 @@ export const AgentRunLogModal: React.FC<AgentRunLogModalProps> = ({
                 }`}
                 onClick={() => setSelectedRun(r)}
               >
-                <i className="pi pi-bolt mr-1"></i>
+                <i className={r.has_open_incidents ? 'pi pi-shield mr-1 text-red-600' : 'pi pi-bolt mr-1'} aria-label={r.has_open_incidents ? 'Zwischenfall' : undefined}></i>
                 Run #{runs.length - idx}: {r.title.slice(0, 24)}...
                 <Tag
                   value={r.status}
@@ -219,6 +220,17 @@ export const AgentRunLogModal: React.FC<AgentRunLogModalProps> = ({
                 <Tag value={selectedRun.status} severity={getStatusSeverity(selectedRun.status)} />
               )}
             </div>
+          )}
+
+          {/* TW-507: Zwischenfälle des Laufs (Warnung, Folgetask, Bestätigung) */}
+          {selectedRun && (selectedRun.incidents ?? []).length > 0 && (
+            <RunIncidentNotice
+              run={selectedRun}
+              onChanged={(next) => {
+                setRuns((prev) => prev.map((r) => (r.id === next.id ? next : r)));
+                setSelectedRun(next);
+              }}
+            />
           )}
 
           {/* Vollständiges Ergebnis: die Schritte zeigen nur einen Auszug */}

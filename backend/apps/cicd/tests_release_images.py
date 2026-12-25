@@ -120,3 +120,27 @@ class ReleaseImagesWorkflowTests(SimpleTestCase):
             {step["with"]["category"] for step in uploads},
             {f"trivy-{c}-{a}" for c in ("backend", "frontend") for a in ("amd64", "arm64")},
         )
+
+    def test_sarif_upload_only_in_public_repository(self):
+        """TW-502: Privates Repo ohne Advanced Security überspringt den SARIF-Job statt rot zu werden."""
+        self.assertIn("github.event.repository.private == false", self.jobs["sarif"]["if"])
+        notes = [step for step in self.steps if "github.event.repository.private == true" in str(step.get("if", ""))]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("always()", notes[0]["if"])
+        self.assertIn("GITHUB_STEP_SUMMARY", notes[0]["run"])
+        self.assertIn("trivy-${COMPONENT}", notes[0]["run"])
+
+
+class BackendImageTests(SimpleTestCase):
+    """TW-502: Keine Compiler-Pakete im Backend-Image (pip installiert nur Wheels)."""
+
+    def setUp(self):
+        self.dockerfile = (REPO_ROOT / "docker" / "backend.Dockerfile").read_text(encoding="utf-8")
+        self.code = "\n".join(
+            line for line in self.dockerfile.splitlines() if not line.lstrip().startswith("#")
+        )
+
+    def test_no_compiler_packages_and_wheels_only(self):
+        self.assertNotRegex(self.code, r"\b(gcc|g\+\+|libc6-dev|linux-libc-dev|build-essential)\b")
+        self.assertIn("--only-binary=:all:", self.code)
+        self.assertRegex(self.code, r"openssh-client=\S+")

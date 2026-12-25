@@ -30,6 +30,40 @@ KIKokon speichert SBOM- und Schwachstellen-Kennzahlen anbieterneutral am Projekt
 
 > Wird weder `project_id` noch eine bekannte `git_url` übergeben, ordnet KIKokon die Metriken automatisch dem Systemprojekt (`is_self=True`) zu.
 
+### Komponentenliste (TW-470)
+
+Statt nur Kennzahlen kann die CI die Komponenten selbst melden. KIKokon speichert je Projekt bzw. je
+Anwendung den letzten Stand mit Commit und **berechnet daraus** Komponentenzahl und CVE-Zahlen
+(getrennt gemeldete Zahlen werden dann überschrieben). Auf Projekt- und Anwendungsseite öffnet ein Klick
+auf „n Komponenten“ die Liste mit Suche, Lizenz-/Schweregrad-Filter und Download der SBOM-Datei.
+
+- **Liste im Kennzahlen-Aufruf:** Feld `components` in `POST /api/v1/projects/sbom-metrics`:
+
+  ```json
+  {
+    "application_id": "…optional, sonst project_id/git_url…",
+    "scanner": "cyclonedx+audit",
+    "commit_sha": "14787f1",
+    "components": [
+      {"name": "lodash", "version": "4.17.20", "type": "library", "license": "MIT",
+       "purl": "pkg:npm/lodash@4.17.20", "license_issue": false,
+       "vulnerabilities": [{"id": "CVE-2026-1234", "severity": "HIGH"}]}
+    ]
+  }
+  ```
+
+  `license_issue` ist die Bewertung gegen die Lizenz-Positivliste der CI; fehlt sie bei allen Komponenten,
+  gilt der gemeldete `license_issues`-Wert. Werden neue Zahlen **ohne** Liste gemeldet, verwirft KIKokon die alte Liste.
+- **SBOM-Datei hochladen:** `POST /api/v1/projects/sbom-upload?project_id=…|application_id=…|git_url=…&commit_sha=…&scanner=…`
+  mit dem CycloneDX-JSON als Rohdaten (`curl --data-binary @bom.json -H 'Content-Type: application/json'`)
+  oder als multipart-Feld `file`. Komponenten, Lizenzen und `vulnerabilities[].affects` werden ausgewertet,
+  die Originaldatei bleibt für den Download erhalten.
+- **Schutz:** Beide Aufrufe verlangen `X-Webhook-Secret` (wie alle Webhooks) und sind in der Größe begrenzt
+  (Einstellungen → `sbom_max_upload_kb`, Standard 10 MB; Antwort `413`). Der Kennzahlen-Aufruf ist zusätzlich
+  durch das Django-Anfragelimit (2,5 MB) begrenzt, große SBOMs daher als Datei hochladen.
+- **Lesen:** `GET /api/v1/projects/{id}/sbom/components` und `…/sbom/download`, für Anwendungen
+  `GET /api/v1/projects/applications/{id}/sbom/components` bzw. `…/sbom/download`.
+
 ---
 
 ## 2. Homelab-Standard (im Hauptprojekt aktiv)

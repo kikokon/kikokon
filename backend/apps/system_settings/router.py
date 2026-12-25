@@ -66,6 +66,12 @@ def update_settings(request, payload: SystemSettingsIn):
         and not has_capability("cli_worker_enabled")
     ):
         raise HttpError(403, "CLI-Worker ist im aktuellen Betriebsprofil deaktiviert.")
+    if updates.get("automation_default_skill") is not None:
+        from apps.ai_assistant.skills_registry import is_automation_default_skill
+
+        updates["automation_default_skill"] = updates["automation_default_skill"].strip() or "none"
+        if not is_automation_default_skill(updates["automation_default_skill"]):
+            raise HttpError(400, "Als Standard-Skill für Automatikläufe ist nur ein Umsetzungs-Skill oder „kein Skill“ möglich.")
     approvals = dict(settings_obj.approved_credential_targets)
     for field in ("worker_host", "litellm_base_url"):
         if updates.get(field) is None:

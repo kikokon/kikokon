@@ -15,6 +15,10 @@
 #   SHA256-Digest gepinnt (TW-467, Prüfung: scripts/ci_build_pins.py).
 # - Trivy prüft jede Architektur vor dem Push: Secret-Fund oder CRITICAL mit verfügbarem Fix
 #   bricht ab, es wird dann nichts veröffentlicht. Bericht als Artefakt und SARIF.
+# - Ein Tag vX.Y.Z muss genau backend/VERSION entsprechen (TW-503), sonst wird nichts gebaut;
+#   daraus stammt auch das Label org.opencontainers.image.version.
+# - SARIF-Upload nur, solange das Repo öffentlich ist (TW-502): Code-Scanning nimmt Berichte bei
+#   privaten Repos nur mit Advanced Security an. Die Trivy-Berichte bleiben dann als Artefakt.
 name: Release-Images (GitHub Container Registry)
 
 on:
@@ -70,10 +74,20 @@ jobs:
           set -euo pipefail
           image="${IMAGE_NAMESPACE}/kikokon-${COMPONENT}"
           tags="${image}:sha-${GITHUB_SHA::12}"
+          # Einzige Quelle der Versionsnummer (TW-503); dieselbe Datei speist die Anzeige in der App.
+          app_version="$(tr -d '[:space:]' < backend/VERSION)"
+          if ! printf '%s' "$app_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "backend/VERSION enthält keine Version X.Y.Z[-suffix]." >&2
+            exit 1
+          fi
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
             if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
               echo "Tag ${GITHUB_REF_NAME} ist keine Version vX.Y.Z[-suffix]." >&2
+              exit 1
+            fi
+            if [ "$version" != "$app_version" ]; then
+              echo "Tag ${GITHUB_REF_NAME} passt nicht zu backend/VERSION (${app_version})." >&2
               exit 1
             fi
             tags="${tags},${image}:${version}"
@@ -83,6 +97,7 @@ jobs:
           {
             echo "IMAGE=${image}"
             echo "IMAGE_TAGS=${tags}"
+            echo "APP_VERSION=${app_version}"
           } >> "$GITHUB_ENV"
 
       - name: Set up QEMU (ARM64)
@@ -203,6 +218,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.APP_VERSION }}
             org.opencontainers.image.licenses=EUPL-1.2
           tags: ${{ env.IMAGE_TAGS }}
 
@@ -215,7 +231,19 @@ jobs:
             echo ""
             echo "- Digest: \`${IMAGE}@${DIGEST}\`"
             echo "- Tags: \`${IMAGE_TAGS}\`"
+            echo "- Version: ${APP_VERSION}"
             echo "- Plattformen: linux/amd64, linux/arm64 (SBOM als Attestierung)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Hinweis SARIF-Upload übersprungen (privates Repo)
+        if: always() && github.event.repository.private == true
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          {
+            echo "> [!NOTE]"
+            echo "> SARIF-Upload für ${COMPONENT} übersprungen: Das Repository ist privat, Code-Scanning"
+            echo "> braucht dort GitHub Advanced Security. Die Trivy-Berichte liegen im Artefakt trivy-${COMPONENT}."
           } >> "$GITHUB_STEP_SUMMARY"
 
   sarif:
@@ -224,6 +252,7 @@ jobs:
     if: >-
       always()
       && github.repository == 'kikokon/kikokon'
+      && github.event.repository.private == false
       && needs.build.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10

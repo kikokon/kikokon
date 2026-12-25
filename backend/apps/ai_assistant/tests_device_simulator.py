@@ -364,7 +364,7 @@ class DeviceSimBackendIntegrationTests(TestCase):
     def test_skill_prompt_verify_and_ha_url_ssrf_guard(self):
         skills = {s["id"]: s for s in self.client.get("/api/v1/ai/skills").json()}
         self.assertIn("dummy-device-sim", skills)
-        self.assertIn(".threadweaver/simulator/*.yml", skills["dummy-device-sim"]["instruction"])
+        self.assertIn(".kikokon/simulator/*.yml", skills["dummy-device-sim"]["instruction"])
 
         # SSRF-Schutz auf Application.simulator_ha_url
         bad_resp = self.client.post(
@@ -395,7 +395,7 @@ class DeviceSimBackendIntegrationTests(TestCase):
 
         prompt = enrich_task_prompt(task, "Auftrag", "none", in_worktree=True)
         self.assertIn(BUILTIN_SKILLS["dummy-device-sim"]["instruction"], prompt)
-        self.assertIn(".threadweaver/simulator/*.yml", prompt)
+        self.assertIn(".kikokon/simulator/*.yml", prompt)
         self.assertIn("Home Assistant", prompt)
         self.assertEqual(
             verify_runs.commands_for(task),

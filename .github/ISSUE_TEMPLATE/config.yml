@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Sicherheitslücke melden
+  - name: Questions and ideas (GitHub Discussions)
+    url: https://github.com/kikokon/kikokon/discussions
+    about: Ask questions about installation and usage or discuss ideas before opening an issue.
+  - name: Report a security vulnerability
     url: https://github.com/kikokon/kikokon/security/policy
-    about: Sicherheitslücken bitte vertraulich melden, nie als öffentliches Issue (siehe SECURITY.md).
+    about: Please report vulnerabilities privately, never as a public issue (see SECURITY.md).

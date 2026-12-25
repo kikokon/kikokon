@@ -15,6 +15,7 @@ import { useUser } from '../context/UserContext';
 import { PublicRoadmapPanel } from './PublicRoadmapPanel';
 import { AttachmentPanel } from './AttachmentPanel';
 import { AutomationRunPanel } from './AutomationRunPanel';
+import { TaskIncidentNotices } from './RunIncidentNotice';
 import { CommentStream } from './CommentStream';
 import { DeliveryStatus } from './DeliveryStatus';
 import { DesignMockupsGallery } from './DesignMockupsGallery';
@@ -100,6 +101,9 @@ export const TaskDialog: React.FC<TaskDialogProps> = ({
   const changedPhaseTask = useRef<Task | null>(null);
   const [titleError, setTitleError] = useState('');
   const [flowVisible, setFlowVisible] = useState(false);
+  // TW-507: Zwischenfall-Warnung und Automatiklauf gegenseitig neu laden
+  const [incidentStamp, setIncidentStamp] = useState(0);
+  const [automationStamp, setAutomationStamp] = useState(0);
   // Eigene und importierte Skills (TW-11) kommen zu den eingebauten dazu
   const [customSkills, setCustomSkills] = useState<Array<{ label: string; value: TaskRequiredSkill }>>([]);
   useEffect(() => {
@@ -306,6 +310,7 @@ export const TaskDialog: React.FC<TaskDialogProps> = ({
   // Der Automatiklauf ändert Status und Pull-Request des Tasks im Hintergrund: Anzeige nachziehen
   const refreshAfterAutomation = () => {
     if (!task?.id) return;
+    setIncidentStamp((n) => n + 1);
     const snapshotStatus = task.status;
     api
       .getTask(task.id)
@@ -947,6 +952,13 @@ export const TaskDialog: React.FC<TaskDialogProps> = ({
           text={`Hängt ab von: ${openBlockers
             .map((l) => `${l.related_task_key ? `${l.related_task_key} ` : ''}„${l.related_task_title}“ (${taskStatusLabel(l.related_task_status)})`)
             .join(', ')}`}
+        />
+      )}
+      {task?.id && (
+        <TaskIncidentNotices
+          taskId={task.id}
+          refreshKey={incidentStamp}
+          onAcknowledged={() => setAutomationStamp((n) => n + 1)}
         />
       )}
       <div className="grid mt-1">
@@ -1668,6 +1680,7 @@ export const TaskDialog: React.FC<TaskDialogProps> = ({
               <AutomationRunPanel
                 task={{ id: task.id, status: liveAi?.status ?? task.status }}
                 onTaskChanged={refreshAfterAutomation}
+                refreshKey={automationStamp}
                 onOpenPullRequest={onOpenAiImplement ? () => onOpenAiImplement(task) : undefined}
               />
             )}

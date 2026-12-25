@@ -7,10 +7,7 @@ sha="${1:-}"
 tools="${TW_TOOLS_DIR:-/home/runner/opt}"
 export JAVA_HOME="$tools/jdk-21"
 export PATH="$JAVA_HOME/bin:$tools/node/bin:$PATH"
-# TW-491-Übergang (entfernen ab 2027-03-31): vorhandener alter Cache bleibt in Gebrauch.
-default_cache="$HOME/.cache/kikokon"
-if [ ! -e "$default_cache" ] && [ -e "$HOME/.cache/threadweaver" ]; then default_cache="$HOME/.cache/threadweaver"; fi
-cache="${TW_CHECK_ENV_CACHE:-$default_cache}"
+cache="${TW_CHECK_ENV_CACHE:-$HOME/.cache/kikokon}"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$cache/gradle}"
 export npm_config_cache="${npm_config_cache:-$cache/npm}"
 export CI=true

@@ -1,7 +1,7 @@
 import json
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from apps.ai_assistant.models import AgentExecutionRun
 from apps.projects.models import Project, ProjectRelease
@@ -448,3 +448,110 @@ class OverlapModelChoiceTests(TestCase):
         store_analysis_result(self.task, {"success": False, "output": QUOTA_OUTPUT})
         self.assertEqual(bg.call_count, 2)
         self.assertEqual(self._surface()["status"], "RUNNING")
+
+
+@patch("apps.ai_assistant.sandbox_service.TaskWorktreeService.get_worktree_status", return_value=NO_WORKTREE)
+class OverlapDecisionAtomicTests(TestCase):
+    """TW-256: Entscheidungen speichern Verknüpfungen und Historie gemeinsam und verlieren nichts."""
+
+    def setUp(self):
+        self.project = Project.objects.create(name="P", repo_path="/repos/main")
+        surface = _surface(["backend/apps/tasks/router.py"])
+        self.task = Task.objects.create(title="Neu", project=self.project, status="TODO", touch_surface=surface)
+        self.first = Task.objects.create(title="Erster", project=self.project, status="IN_PROGRESS", touch_surface=surface)
+        self.second = Task.objects.create(title="Zweiter", project=self.project, status="IN_PROGRESS", touch_surface=surface)
+
+    def test_interleaved_requests_keep_both_history_entries(self, _wt):
+        from apps.tasks.overlap import decide
+
+        # Zwei Requests haben den Task geladen, bevor einer von beiden gespeichert hat.
+        request_a = Task.objects.get(pk=self.task.pk)
+        request_b = Task.objects.get(pk=self.task.pk)
+        decide(request_a, "SEQUENTIAL", [str(self.first.id)], "", actor="po-a")
+        decide(request_b, "PARALLEL", [str(self.second.id)], "Andere Methode, abgestimmt", actor="po-b")
+
+        stored = Task.objects.get(pk=self.task.pk).overlap_decision
+        self.assertEqual([e["by"] for e in stored["history"]], ["po-a", "po-b"])
+        self.assertEqual(stored["action"], "PARALLEL")
+        self.assertEqual(stored["parallel_task_ids"], [str(self.second.id)])
+        self.assertEqual(request_b.overlap_decision, stored)
+        self.assertTrue(TaskLink.objects.filter(source_task=self.first, target_task=self.task, link_type="BLOCKS").exists())
+        self.assertTrue(TaskLink.objects.filter(source_task=self.task, target_task=self.second, link_type="RELATES_TO").exists())
+
+    def test_failed_history_save_rolls_back_links(self, _wt):
+        from apps.tasks.overlap import decide
+
+        with patch.object(Task, "save", side_effect=RuntimeError("DB weg")):
+            with self.assertRaises(RuntimeError):
+                decide(self.task, "SEQUENTIAL", [str(self.first.id)], "", actor="po")
+        self.assertFalse(TaskLink.objects.filter(target_task=self.task).exists())
+        self.assertEqual(Task.objects.get(pk=self.task.pk).overlap_decision or {}, {})
+
+
+@patch("apps.ai_assistant.sandbox_service.TaskWorktreeService.get_worktree_status", return_value=NO_WORKTREE)
+class OverlapDecisionConcurrencyTests(TransactionTestCase):
+    """TW-256: Zwei echte, gleichzeitige Entscheidungen für denselben Task (eigene Threads/Verbindungen)."""
+
+    def test_concurrent_decisions_are_serialized(self, _wt):
+        import threading
+        import time
+
+        from django.db import OperationalError, connection
+
+        from apps.tasks import overlap
+
+        project = Project.objects.create(name="P", repo_path="/repos/main")
+        surface = _surface(["backend/apps/tasks/router.py"])
+        task = Task.objects.create(title="Neu", project=project, status="TODO", touch_surface=surface)
+        others = [
+            Task.objects.create(title=f"Lauf {i}", project=project, status="IN_PROGRESS", touch_surface=surface)
+            for i in range(2)
+        ]
+        barrier = threading.Barrier(2)
+        errors = []
+        original_lock = overlap._lock_task
+
+        first_attempt = threading.local()
+
+        def lock_after_barrier(task_id):
+            if not getattr(first_attempt, "done", False):
+                first_attempt.done = True
+                barrier.wait(timeout=5)  # beide Requests starten ihre Transaktion gleichzeitig
+            return original_lock(task_id)
+
+        def run(index):
+            # Beide Requests laden den Task, bevor einer von beiden gespeichert hat.
+            stale = Task.objects.get(pk=task.pk)
+            try:
+                # Die In-Memory-Test-DB (SQLite, shared cache) wartet nicht wie die Datei-DB auf den
+                # busy_timeout, sondern meldet sofort „table is locked“. Das Warten wird hier mit
+                # Wiederholungen nachgebildet; die Transaktion ist dann schon zurückgerollt.
+                for _attempt in range(200):
+                    try:
+                        overlap.decide(stale, "SEQUENTIAL", [str(others[index].id)], "", actor=f"po-{index}")
+                        break
+                    except OperationalError as exc:
+                        if "locked" not in str(exc):
+                            raise
+                        time.sleep(0.01)
+                else:
+                    raise AssertionError("Sperre wurde nie frei")
+            except Exception as exc:  # pragma: no cover - nur zur Diagnose
+                errors.append(exc)
+            finally:
+                connection.close()
+
+        # overlap_state() liest nach dem Commit nur noch; im Test weggelassen, damit ein
+        # „locked“ dort keinen Wiederholungsversuch einer bereits gespeicherten Entscheidung auslöst.
+        with patch.object(overlap, "_lock_task", side_effect=lock_after_barrier), \
+                patch.object(overlap, "overlap_state", return_value={}):
+            threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=20)
+
+        self.assertEqual(errors, [])
+        history = Task.objects.get(pk=task.pk).overlap_decision["history"]
+        self.assertEqual(sorted(e["by"] for e in history), ["po-0", "po-1"])
+        self.assertEqual(TaskLink.objects.filter(target_task=task, link_type="BLOCKS").count(), 2)

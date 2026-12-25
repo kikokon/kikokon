@@ -49,7 +49,7 @@ class WorkerAgentStatusTests(SimpleTestCase):
                 handler = object.__new__(self.agent.WorkerHandler)
                 handler.path = path
                 raw = b'{"cwd":"/tmp/foreign"}'
-                handler.headers = {"X-ThreadWeaver-Worker-Protocol": "999", "Content-Length": str(len(raw))}
+                handler.headers = {"X-KIKokon-Worker-Protocol": "999", "Content-Length": str(len(raw))}
                 handler.rfile = io.BytesIO(raw)
                 self.agent._tw_preview_routes = None
                 handler._require_auth = mock.Mock(return_value=True)
@@ -58,6 +58,20 @@ class WorkerAgentStatusTests(SimpleTestCase):
                 status, payload = handler._send_json.call_args.args
                 self.assertEqual(status, 409)
                 self.assertIn("Worker und Backend haben unterschiedliche Stände", payload["error"])
+
+    def test_old_protocol_header_is_ignored(self):
+        """TW-505: Der frühere Header zählt nicht mehr; ohne neuen Header gilt Protokoll 1."""
+        handler = object.__new__(self.agent.WorkerHandler)
+        handler.path = "/jobs"
+        raw = b'{"cwd":"/tmp/foreign"}'
+        handler.headers = {"X-ThreadWeaver-Worker-Protocol": "999", "Content-Length": str(len(raw))}
+        handler.rfile = io.BytesIO(raw)
+        self.agent._tw_preview_routes = None
+        handler._require_auth = mock.Mock(return_value=True)
+        handler._send_json = mock.Mock()
+        handler.do_POST()
+        status, _ = handler._send_json.call_args.args
+        self.assertNotEqual(status, 409)
 
     def test_status_includes_protocol_version(self):
         self.assertEqual(self.agent.build_status_payload()["protocol_version"], "1")

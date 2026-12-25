@@ -39,6 +39,20 @@ def default_situation_action_roles() -> list:
     return list(DEFAULT_SITUATION_ACTION_ROLES)
 
 
+# TW-417: Push-Dienste der gängigen Browser (Chrome/Edge/Android, Safari/iOS, Firefox, Windows/WNS)
+DEFAULT_WEBPUSH_ALLOWED_HOSTS = (
+    "fcm.googleapis.com",
+    "web.push.apple.com",
+    "updates.push.services.mozilla.com",
+    "push.services.mozilla.com",
+    "*.notify.windows.com",
+)
+
+
+def default_webpush_allowed_hosts() -> str:
+    return "\n".join(DEFAULT_WEBPUSH_ALLOWED_HOSTS)
+
+
 class SystemSettings(models.Model):
     """Zentrale Admin-Konfiguration (Singleton mit pk=1) für KIKokon."""
 
@@ -73,7 +87,7 @@ class SystemSettings(models.Model):
     situation_action_roles = models.JSONField(default=default_situation_action_roles)
     # KI-Umsetzung: höchstens so viele Folgetasks pro Lauf im Status „To Do“ anlegen (0 = aus)
     followup_tasks_max_per_run = models.PositiveIntegerField(default=3)
-    # KI-Läufe zu einem Task: so viele neueste Kommentare von Menschen gehen in den Prompt (0 = aus)
+    # Seit TW-513 ohne Wirkung (Kommentare gehen nur per Checkbox beim Start mit, dann alle); bleibt für Abwärtskompatibilität
     ai_prompt_task_comments_max = models.PositiveIntegerField(default=10)
     # KI-Umsetzung: Ergebnisse erledigter Vorgänger-Tasks (Beziehung „blockiert“) im Prompt
     # (Anzahl Vorgänger, 0 = aus; Zeichen je Vorgänger für Kommentare und Lauf-Ergebnis)
@@ -102,6 +116,8 @@ class SystemSettings(models.Model):
     overlap_partner_sync_enabled = models.BooleanField(default=True)
     # Prüfaufgaben: so viele Zeichen der lesenden Pi-Diagnose gehen höchstens in den Prompt (0 = aus)
     pi_diagnose_max_chars = models.PositiveIntegerField(default=6000)
+    # TW-470: Höchstgröße einer per CI gemeldeten SBOM (Komponentenliste oder Datei) in KB
+    sbom_max_upload_kb = models.PositiveIntegerField(default=10240)
     # Automatiklauf: Zeitlimit eines Umsetzungslaufs in Minuten
     automation_run_timeout_minutes = models.PositiveIntegerField(default=20)
     automation_timeout_completion_enabled = models.BooleanField(default=True)
@@ -109,6 +125,8 @@ class SystemSettings(models.Model):
     automation_ci_wait_minutes = models.PositiveIntegerField(default=30)
     # Automatiklauf: ohne gemeldeten Testnachweis vor dem Freigeben anhalten
     automation_require_test_evidence = models.BooleanField(default=True)
+    # TW-511: Skill für Automatikläufe, wenn am Task keiner gesetzt ist ("none" = ohne Skill)
+    automation_default_skill = models.CharField(max_length=50, default='test-driven-development')
     # Release-Automatiklauf: automatischen Merge nach grüner CI (AUTO_AFTER_CI) erlauben
     release_auto_merge_enabled = models.BooleanField(default=True)
     # Merge ohne CI-Status: braucht einen bestandenen Prüflauf (Prüfbefehle des Projekts im Worktree)
@@ -129,6 +147,19 @@ class SystemSettings(models.Model):
     public_roadmap_blocklist = models.TextField(blank=True, default='')
     public_roadmap_intro = models.TextField(blank=True, default='')
     public_text_timeout_minutes = models.PositiveIntegerField(default=10)
+    # TW-412: Benachrichtigungen bei Halts – Hauptschalter, Basis-URL für Links und Name der Installation
+    notify_enabled = models.BooleanField(default=False)
+    notify_base_url = models.CharField(max_length=300, blank=True, default='')
+    notify_instance_name = models.CharField(max_length=80, blank=True, default='')
+    # TW-415: Ziel-Hosts für Webhook-Kanäle (je Zeile ein Host, http://host erlaubt auch http); leer = kein Webhook
+    notify_webhook_allowed_hosts = models.TextField(blank=True, default='')
+    # TW-417: Web-Push – Kontakt für die Push-Dienste (mailto: oder https://), erlaubte Push-Dienst-Hosts
+    # (je Zeile, *.domain = alle Unterdomains) und das selbst erzeugte VAPID-Schlüsselpaar
+    # (privater Schlüssel nur verschlüsselt über apps.projects.secret_box, verlässt das Backend nie)
+    notify_webpush_contact = models.CharField(max_length=200, blank=True, default='')
+    notify_webpush_allowed_hosts = models.TextField(blank=True, default=default_webpush_allowed_hosts)
+    notify_webpush_vapid_public = models.CharField(max_length=200, blank=True, default='')
+    notify_webpush_vapid_private = models.TextField(blank=True, default='')
     # Whiteboard: so groß darf eine gespeicherte Zeichnung höchstens sein (eingefügte Bilder zählen mit)
     whiteboard_max_mb = models.PositiveIntegerField(default=8)
     # KI-Skills: so viele Zeichen darf die Anweisung eines Skills höchstens haben (geht in jeden Prompt)
@@ -160,6 +191,12 @@ class SystemSettings(models.Model):
     preview_static_ttl_hours = models.PositiveIntegerField(default=48)
     preview_backend_max_slots = models.PositiveIntegerField(default=1)
     preview_backend_ttl_hours = models.PositiveIntegerField(default=4)
+    # Schutzgeländer für KI-Läufe auf dem Worker (TW-506): sperrt Befehle außerhalb des eigenen Tasks.
+    worker_command_guard_enabled = models.BooleanField(default=True)
+    # Zusätzlich erlaubte Container-/Compose-Projektnamen (Glob je Zeile, {slug} = Worktree-Name)
+    worker_command_guard_allowed_containers = models.TextField(blank=True, default='')
+    # Zusätzlich beschreibbare Pfade außerhalb des Worktrees (z. B. Caches), ein Pfad je Zeile
+    worker_command_guard_write_paths = models.TextField(blank=True, default='')
 
     # Infrastruktur-URLs
     approved_credential_targets = models.JSONField(default=dict, blank=True, editable=False)
@@ -235,10 +272,12 @@ class SystemSettings(models.Model):
             'overlap_rework_skip_enabled': True,
             'overlap_partner_sync_enabled': True,
             'pi_diagnose_max_chars': 6000,
+            'sbom_max_upload_kb': 10240,
             'automation_run_timeout_minutes': 20,
             'automation_timeout_completion_enabled': True,
             'automation_ci_wait_minutes': 30,
             'automation_require_test_evidence': True,
+            'automation_default_skill': 'test-driven-development',
             'release_auto_merge_enabled': has_capability('auto_merge_enabled'),
             'merge_require_verify_evidence': True,
             'verify_run_timeout_minutes': 20,
@@ -251,6 +290,12 @@ class SystemSettings(models.Model):
             'public_roadmap_blocklist': '',
             'public_roadmap_intro': '',
             'public_text_timeout_minutes': 10,
+            'notify_enabled': False,
+            'notify_base_url': '',
+            'notify_instance_name': '',
+            'notify_webhook_allowed_hosts': '',
+            'notify_webpush_contact': '',
+            'notify_webpush_allowed_hosts': default_webpush_allowed_hosts(),
             'skill_instruction_max_chars': 6000,
             'grooming_max_tasks': 80,
             'grooming_description_chars': 400,
@@ -267,6 +312,9 @@ class SystemSettings(models.Model):
             'preview_static_ttl_hours': 48,
             'preview_backend_max_slots': 1,
             'preview_backend_ttl_hours': 4,
+            'worker_command_guard_enabled': True,
+            'worker_command_guard_allowed_containers': '',
+            'worker_command_guard_write_paths': '',
             'worker_host': _setting_or_env('WORKER_HOST', ''),
             'forgejo_base_url': _setting_or_env('FORGEJO_BASE_URL', ''),
             'litellm_base_url': _setting_or_env('LITELLM_BASE_URL', 'http://litellm:4000/v1'),

@@ -84,6 +84,9 @@ def record_question(task, run: AgentExecutionRun, output: str, cli: str = "") ->
     question = AgentQuestion.objects.create(
         task=task, execution_run=run, cli=(cli or "")[:64], skill=(run.skill_used or "none")[:50], **data
     )
+    from apps.notifications import service as notifications
+
+    notifications.question_created(question)
     steps = list(run.steps or [])
     steps.append({
         "step_index": len(steps) + 1, "type": "QUESTION", "title": "Wartet auf Antwort",

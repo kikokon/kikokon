@@ -12,11 +12,16 @@ Regeln:
 - Defekte/fehlende Audit-Berichte oder ungueltige Ausnahmedateien brechen mit
   Exit-Code 2 ab (Fail-Closed).
 - Optional (--report) werden CVE-Alarme und CycloneDX-SBOM-Kennzahlen best-effort an
-  KIKokon gemeldet (nur auf push/workflow_dispatch, nicht auf PRs).
+  KIKokon gemeldet (nur auf push/workflow_dispatch, nicht auf PRs). Gemeldet werden alle
+  Funde (TW-504): HIGH/CRITICAL mit Task, MEDIUM/LOW ohne Task, ausgenommene als DISMISSED.
+  Mit --resolve-missing (nur main) werden nicht mehr auftretende CI-Eintraege aufgeloest.
+  Fehlgeschlagene Meldungen erscheinen als ::warning::, beeinflussen den Exit-Code aber nicht.
 - SBOM-Kennzahlen (TW-465) stammen ausschliesslich aus den SBOMs: Komponentenzahl und
   Lizenzhinweise (Positivliste ``.forgejo/license-allowlist.json``; fehlende/unbekannte
   und nicht gelistete Lizenzen zaehlen als Hinweis). Fehlt oder ist eine SBOM defekt,
   werden beide Werte als unbekannt (null) gemeldet und der Lauf endet mit Exit-Code 2.
+- TW-470: Zusaetzlich geht die Komponentenliste (Name, Version, Typ, Lizenz, purl, offene CVEs)
+  im selben Aufruf mit; KIKokon speichert sie als letzten Stand und berechnet die Kennzahlen daraus.
 """
 from __future__ import annotations
 
@@ -468,6 +473,8 @@ class SbomSummary:
     license_issues: int | None
     license_findings: list[tuple[str, str]]
     errors: list[str]
+    # TW-470: Komponentenliste (Name, Version, Typ, Lizenz, purl, license_issue) fuer KIKokon
+    components: list[dict] = dataclasses.field(default_factory=list)
 
 
 def load_license_allowlist(path: Path) -> frozenset[str]:
@@ -585,18 +592,118 @@ def summarize_sboms(
 
     allowed = frozenset(item.upper() for item in allowed_licenses)
     findings: list[tuple[str, str]] = []
+    listed: list[dict] = []
     for component in components:
         name = str(component.get("name", "?"))
         licenses = _component_licenses(component)
         if not licenses:
             licenses = reviewed.get((_canonical_name(name), str(component.get("version", ""))), [])
+        # Mehrere Lizenzeintraege einer Komponente gelten gemeinsam (CycloneDX: alle zutreffend).
+        issue = not licenses or not all(license_allowed(value, allowed) for value in licenses)
         if not licenses:
             findings.append((name, "unbekannt"))
-            continue
-        # Mehrere Lizenzeintraege einer Komponente gelten gemeinsam (CycloneDX: alle zutreffend).
-        if not all(license_allowed(value, allowed) for value in licenses):
+        elif issue:
             findings.append((name, " / ".join(licenses)))
-    return SbomSummary(len(components), len(findings), findings, [])
+        group = str(component.get("group") or "")
+        listed.append({
+            "name": f"{group}/{name}" if group else name,
+            "version": str(component.get("version") or ""),
+            "type": str(component.get("type") or "library"),
+            "license": " AND ".join(f"({v})" if " " in v and len(licenses) > 1 else v for v in licenses),
+            "purl": str(component.get("purl") or ""),
+            "license_issue": issue,
+        })
+    return SbomSummary(len(components), len(findings), findings, [], listed)
+
+
+def attach_open_vulnerabilities(components: list[dict], open_alerts: list[dict]) -> list[dict]:
+    """TW-470: Haengt offene CVE-Eintraege an die passende Komponente (Name, bevorzugt gleiche Version).
+
+    Funde ohne passende Komponente werden als eigener Eintrag angehaengt, damit die aus der Liste
+    berechneten CVE-Zahlen den offenen Eintraegen der CVE-Ansicht entsprechen.
+    """
+    result = [dict(c, vulnerabilities=[]) for c in components]
+    by_name: dict[str, list[dict]] = {}
+    for comp in result:
+        by_name.setdefault(_canonical_name(comp.get("name", "")), []).append(comp)
+    for alert in open_alerts:
+        pkg = str(alert.get("package_name") or "")
+        version = str(alert.get("vulnerable_version") or "")
+        candidates = by_name.get(_canonical_name(pkg), [])
+        target = next((c for c in candidates if c.get("version") == version), candidates[0] if candidates else None)
+        if target is None:
+            target = {"name": pkg, "version": version, "type": "library", "license": "", "purl": "",
+                      "license_issue": None, "vulnerabilities": []}
+            result.append(target)
+            by_name.setdefault(_canonical_name(pkg), []).append(target)
+        vid = str(alert.get("cve_id") or "") or f"{pkg}-advisory"
+        if all(v["id"] != vid for v in target["vulnerabilities"]):
+            target["vulnerabilities"].append({"id": vid, "severity": alert.get("severity", "")})
+    return result
+
+
+def _alert_key(cve_id: str, package_name: str, vulnerable_version: str) -> tuple[str, str, str]:
+    """Gleicher Deduplizierungsschluessel wie im KIKokon-Ingest (Paket + CVE bzw. Version)."""
+    cve = (cve_id or "").strip().lower()
+    pkg = (package_name or "").strip().lower()
+    return (pkg, cve, "") if cve else (pkg, "", (vulnerable_version or "").strip())
+
+
+def build_alert_payloads(evaluation: AuditEvaluation) -> list[dict]:
+    """Alle Funde als CVE-Eintraege (TW-504): blockierende mit Task, MEDIUM/LOW ohne Task,
+    per Ausnahme unterdrueckte als DISMISSED mit Begruendung. Dedupliziert wie der Ingest."""
+
+    def _payload(f: AuditFinding, *, auto_task: bool, status: str = "OPEN", reason: str = "") -> dict:
+        return {
+            "project_id": PROJECT_ID,
+            "cve_id": f.primary_id,
+            "package_name": f.package,
+            "severity": f.severity,
+            "vulnerable_version": f.vulnerable_version,
+            "patched_version": f.patched_version,
+            "summary": f.summary or f"{f.ecosystem} audit ({f.severity}): {f.package}",
+            "auto_create_task": auto_task,
+            "status": status,
+            "dismiss_reason": reason,
+            "source": "CI_AUDIT",
+        }
+
+    candidates = [_payload(f, auto_task=True) for f in evaluation.blocking]
+    candidates += [_payload(f, auto_task=False) for f in evaluation.non_blocking]
+    for f, exc in evaluation.suppressed:
+        reason = exc.reason + (f" (Ticket: {exc.ticket})" if exc.ticket else "")
+        if exc.expires:
+            reason += f", gueltig bis {exc.expires.isoformat()}"
+        candidates.append(_payload(f, auto_task=False, status="DISMISSED", reason=reason))
+
+    alerts: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for alert in candidates:
+        key = _alert_key(alert["cve_id"], alert["package_name"], alert["vulnerable_version"])
+        if key in seen:
+            continue
+        seen.add(key)
+        alerts.append(alert)
+    return alerts
+
+
+def _post_json(url: str, payload: dict, headers: dict[str, str]) -> object:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    body = urllib.request.urlopen(req, timeout=5).read()
+    try:
+        return json.loads(body) if isinstance(body, (bytes, str)) and body else None
+    except ValueError:
+        return None
+
+
+def _warn(message: str) -> None:
+    # ::warning:: wird von Forgejo/GitHub Actions als Annotation angezeigt.
+    print(f"::warning::{message}")
 
 
 def report_to_kikokon(
@@ -605,61 +712,79 @@ def report_to_kikokon(
     sbom_summary: SbomSummary,
     webhook_secret: str,
     commit_sha: str,
-) -> None:
+    resolve_missing: bool = False,
+) -> int:
+    """Meldet CVE-Eintraege und SBOM-Kennzahlen best-effort; liefert die Zahl fehlgeschlagener Meldungen.
+
+    Der Audit-Ausgang (Exit-Code) haengt davon nicht ab.
+    """
     headers = {"Content-Type": "application/json"}
     if webhook_secret:
         headers["X-Webhook-Secret"] = webhook_secret
 
-    alerts = [
-        {
-            "project_id": PROJECT_ID,
-            "cve_id": f.primary_id,
-            "package_name": f.package,
-            "severity": f.severity,
-            "vulnerable_version": f.vulnerable_version,
-            "patched_version": f.patched_version,
-            "summary": f.summary or f"{f.ecosystem} audit ({f.severity}): {f.package}",
-            "auto_create_task": True,
-        }
-        for f in evaluation.blocking[:20]
-    ]
-
+    failures = 0
+    alerts = build_alert_payloads(evaluation)
+    open_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    open_alerts: list[dict] = []
     for alert in alerts:
+        status = alert["status"]
         try:
-            req = urllib.request.Request(
-                ALERTS_API,
-                data=json.dumps(alert).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=5).read()
+            response = _post_json(ALERTS_API, alert, headers)
+            if isinstance(response, dict) and isinstance(response.get("status"), str):
+                # Manuell ignorierte Eintraege bleiben ignoriert und zaehlen nicht als offen.
+                status = response["status"]
         except Exception as exc:
-            print("Alert post failed:", exc)
-    print(f"Reported {len(alerts)} CVE alert(s)")
+            failures += 1
+            _warn(f"CVE-Meldung an KIKokon fehlgeschlagen ({alert['package_name']} {alert['cve_id'] or '-'}): {exc}")
+        if status not in ("DISMISSED", "RESOLVED") and alert["severity"] in open_counts:
+            open_counts[alert["severity"]] += 1
+            open_alerts.append(alert)
+    print(f"Reported {len(alerts) - failures}/{len(alerts)} CVE alert(s)")
+
+    if resolve_missing:
+        active = [
+            {"cve_id": a["cve_id"], "package_name": a["package_name"], "vulnerable_version": a["vulnerable_version"]}
+            for a in alerts
+        ]
+        try:
+            result = _post_json(
+                f"{ALERTS_API}/resolve-missing",
+                {"project_id": PROJECT_ID, "source": "CI_AUDIT", "active": active},
+                headers,
+            )
+            resolved = result.get("resolved") if isinstance(result, dict) else "?"
+            print(f"Nicht mehr auftretende CVE-Eintraege als behoben markiert: {resolved}")
+        except Exception as exc:
+            failures += 1
+            _warn(f"Aufloesen nicht mehr auftretender CVE-Eintraege fehlgeschlagen: {exc}")
 
     try:
+        # Kennzahlen = offene Eintraege der CVE-Ansicht (ohne Ausnahmen/ignorierte), TW-504.
         sbom_payload = {
             "project_id": PROJECT_ID,
             "scanner": "cyclonedx+audit",
             "sbom_format": "CycloneDX 1.5",
             "components_total": sbom_summary.components_total,
-            "vuln_critical": evaluation.severity_counts["CRITICAL"],
-            "vuln_high": evaluation.severity_counts["HIGH"],
-            "vuln_medium": evaluation.severity_counts["MEDIUM"],
-            "vuln_low": evaluation.severity_counts["LOW"],
+            "vuln_critical": open_counts["CRITICAL"],
+            "vuln_high": open_counts["HIGH"],
+            "vuln_medium": open_counts["MEDIUM"],
+            "vuln_low": open_counts["LOW"],
             "license_issues": sbom_summary.license_issues,
             "commit_sha": commit_sha,
         }
-        req = urllib.request.Request(
-            SBOM_API,
-            data=json.dumps(sbom_payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        urllib.request.urlopen(req, timeout=5).read()
-        print("Reported SBOM metrics:", sbom_payload)
+        if sbom_summary.components_total is not None:
+            # TW-470: Liste mitsenden; KIKokon berechnet die Kennzahlen daraus.
+            sbom_payload["components"] = attach_open_vulnerabilities(sbom_summary.components, open_alerts)
+        _post_json(SBOM_API, sbom_payload, headers)
+        printable = {k: v for k, v in sbom_payload.items() if k != "components"}
+        print("Reported SBOM metrics:", printable, f"(+{len(sbom_payload.get('components', []))} Komponenten)")
     except Exception as exc:
-        print("SBOM metrics post failed:", exc)
+        failures += 1
+        _warn(f"SBOM-Kennzahlen an KIKokon fehlgeschlagen: {exc}")
+
+    if failures:
+        _warn(f"{failures} Meldung(en) an KIKokon fehlgeschlagen; der Audit-Ausgang ist davon unberuehrt.")
+    return failures
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -672,6 +797,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-osv", action="store_true", help="Kein OSV-API-Lookup fuer pip-audit-Severity (unbewertete gelten als HIGH)")
     parser.add_argument("--today", type=str, default=None, help="Referenzdatum (YYYY-MM-DD) fuer Ablaufpruefung (Tests)")
     parser.add_argument("--report", action="store_true", help="Alarme und SBOM-Metriken an KIKokon melden")
+    parser.add_argument(
+        "--resolve-missing",
+        action="store_true",
+        help="Mit --report: nicht mehr auftretende CI-Audit-Eintraege als behoben markieren (nur Laeufe auf main)",
+    )
     parser.add_argument("--sbom-frontend", type=Path, default=None)
     parser.add_argument("--sbom-backend", type=Path, default=None)
     parser.add_argument("--license-allowlist", type=Path, default=DEFAULT_LICENSE_ALLOWLIST)
@@ -752,6 +882,7 @@ def main(argv: list[str] | None = None) -> int:
             sbom_summary=sbom_summary,
             webhook_secret=os.environ.get("WEBHOOK_SECRET", ""),
             commit_sha=os.environ.get("COMMIT_SHA") or os.environ.get("GITHUB_SHA", ""),
+            resolve_missing=args.resolve_missing,
         )
 
     if evaluation.blocking:

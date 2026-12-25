@@ -34,7 +34,7 @@ class ProtectedWorkerInstallTests(SimpleTestCase):
 
     def test_agent_imports_routes_from_protected_directory(self):
         source = (REPO_ROOT / "scripts/imac-worker/imac-worker-agent.py").read_text()
-        self.assertIn('LIB_DIRS = ("/usr/local/lib/kikokon", "/usr/local/lib/threadweaver")', source)
+        self.assertIn('LIB_DIR = "/usr/local/lib/kikokon"', source)
         self.assertNotIn("/home/runner/lib/", source)
 
     def test_both_installers_use_only_the_fixed_privileged_command(self):
@@ -42,35 +42,27 @@ class ProtectedWorkerInstallTests(SimpleTestCase):
             with self.subTest(name=name):
                 source = (REPO_ROOT / "scripts" / name).read_text()
                 self.assertIn('sudo -n "$INSTALLER"', source)
-                self.assertIn(
-                    'INSTALLER="$(compat_path /usr/local/sbin/kikokon-install-worker '
-                    '/usr/local/sbin/threadweaver-install-worker)"',
-                    source,
-                )
+                self.assertIn("INSTALLER=/usr/local/sbin/kikokon-install-worker\n", source)
+                self.assertNotIn("compat_path", source)  # TW-505: keine Rückfälle auf alte Pfade
                 self.assertNotIn("chown runner:runner", source)
                 self.assertNotIn("$SUDO", source)
 
     def test_sudoers_and_watchdog_use_protected_entrypoints(self):
         sudoers = (INSTALLER.parent / "kikokon-worker-install.sudoers").read_text()
         self.assertIn("runner ALL=(root) NOPASSWD: /usr/local/sbin/kikokon-install-worker ^[0-9a-f]{40}$", sudoers)
-        # TW-491-Übergang: bestehende Installationen behalten die alte Regel bis zur Umstellung.
-        legacy = (INSTALLER.parent / "threadweaver-worker-install.sudoers").read_text()
-        self.assertIn("runner ALL=(root) NOPASSWD: /usr/local/sbin/threadweaver-install-worker ^[0-9a-f]{40}$", legacy)
+        # TW-505: die alte Vorlage ist entfernt, es gibt nur noch eine sudoers-Regel.
+        self.assertEqual(sorted(p.name for p in INSTALLER.parent.glob("*.sudoers")), ["kikokon-worker-install.sudoers"])
         watchdog = (INSTALLER.parent / "auto-suspend-watchdog.sh").read_text()
         self.assertIn("runuser -u runner -- /usr/local/bin/imac-preview-stage.sh", watchdog)
         self.assertNotIn("/home/runner/bin/imac-preview-stage.sh", watchdog)
 
-    def test_installer_prefers_new_directories_only_when_created(self):
+    def test_installer_uses_only_kikokon_directories(self):
         spec = importlib.util.spec_from_file_location("worker_files", INSTALLER)
         installer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(installer)
-        with tempfile.TemporaryDirectory() as tmp:
-            new, legacy = Path(tmp) / "kikokon", Path(tmp) / "threadweaver"
-            self.assertEqual(installer._compat_dir(new, legacy), new)  # Neuinstallation
-            legacy.mkdir()
-            self.assertEqual(installer._compat_dir(new, legacy), legacy)  # Bestand bleibt
-            new.mkdir()
-            self.assertEqual(installer._compat_dir(new, legacy), new)  # vom Admin umgestellt
+        self.assertEqual(installer.STATE, Path("/var/lib/kikokon-worker-install"))
+        self.assertEqual(installer.LIB, Path("/usr/local/lib/kikokon"))
+        self.assertFalse(hasattr(installer, "_compat_dir"))
 
     def test_atomic_install_replaces_symlink_and_insecure_mode(self):
         self.assertTrue(INSTALLER.is_file(), "privilegierter Installer fehlt")
@@ -126,7 +118,7 @@ class VerifiedWorkerInstallTests(SimpleTestCase):
         self.minimum = self.commit()
         self.installer.git("init", "--bare", "-b", "main")
         self.installer.git("remote", "add", "origin", str(self.work))
-        self.installer.git("config", "threadweaver.minimumCommit", self.minimum)
+        self.installer.git("config", "kikokon.minimumCommit", self.minimum)
         restart = mock.patch.object(self.installer, "restart_and_check")
         permissions = mock.patch.object(self.installer, "check_runner_permissions")
         self.restart = restart.start()

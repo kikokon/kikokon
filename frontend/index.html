@@ -14,7 +14,8 @@
     <meta property="og:title" content="KIKokon" />
     <meta property="og:description" content="Viele Fäden. Ein Ergebnis." />
     <meta property="og:image" content="/brand/KIKokon-OpenGraph-1200x630.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- use-credentials: hinter einer Anmeldung (z. B. Cloudflare Access) lädt der Browser das Manifest sonst ohne Cookie -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <title>KIKokon • Viele Fäden. Ein Ergebnis.</title>
     <!-- PrimeReact-Theme, Icons und PrimeFlex kommen aus dem eigenen Bündel (src/index.css), nicht von einem fremden Dienst -->
   </head>

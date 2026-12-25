@@ -124,8 +124,41 @@ class AgentExecutionRunOut(Schema):
     cli_outcome: str = ""
     cli_exit_code: Optional[int] = None
     worktree_has_changes: Optional[bool] = None
+    include_comments: Optional[bool] = None
     changed_files_count: Optional[int] = None
     test_evidence: str = ""
+    # TW-507: Zwischenfälle des Laufs
+    incidents: List[dict] = []
+    incidents_acknowledged_at: Optional[datetime] = None
+    incidents_acknowledged_by: str = ""
+    incident_followup_task_id: Optional[UUID] = None
+    incident_followup_task_key: str = ""
+    has_open_incidents: bool = False
+    incident_followup: Optional[dict] = None
+
+    @staticmethod
+    def resolve_incident_followup_task_key(obj) -> str:
+        task = getattr(obj, "incident_followup_task", None) if getattr(obj, "incident_followup_task_id", None) else None
+        return getattr(task, "task_key", "") or "" if task is not None else ""
+
+    @staticmethod
+    def resolve_has_open_incidents(obj) -> bool:
+        from apps.ai_assistant.incidents import has_open_incidents
+
+        return has_open_incidents(obj)
+
+    @staticmethod
+    def resolve_incident_followup(obj) -> Optional[dict]:
+        from apps.ai_assistant.incidents import followup_suggestion
+
+        if not getattr(obj, "incidents", None) or getattr(obj, "incident_followup_task_id", None):
+            return None
+        return followup_suggestion(obj)
+
+
+class IncidentFollowupIn(Schema):
+    title: str = Field(..., min_length=3, max_length=200)
+    description: str = Field("", max_length=20000)
 
 
 class AgentRunResolveIn(Schema):
@@ -264,6 +297,41 @@ class PrPreviewOut(Schema):
     message: str
 
 
+class SecretFindingOut(Schema):
+    commit: str = ""
+    commit7: str = ""
+    file: str = ""
+    line: Optional[int] = None
+    rule: str = ""
+    value: str = "***"  # nie der gefundene Wert (TW-514)
+
+
+class AuditFindingOut(Schema):
+    ecosystem: str = ""
+    package: str = ""
+    version: str = ""
+    severity: str = ""
+    ids: List[str] = []
+    fix: str = ""
+
+
+class CiLogExcerptOut(Schema):
+    """Auszug aus dem Log des fehlgeschlagenen CI-Jobs (TW-514), Werte maskiert."""
+    kind: str = "generic"
+    job: str = ""
+    secret_findings: List[SecretFindingOut] = []
+    audit_findings: List[AuditFindingOut] = []
+    lines: List[str] = []
+    history_only: Optional[bool] = None
+    error: str = ""
+
+
+class SecretScanOut(Schema):
+    """Fund des Vorab-Secret-Scans am Worker (TW-514): current = aktueller Stand, history = früherer Commit."""
+    state: str = ""
+    findings: List[SecretFindingOut] = []
+
+
 class CiDetailsOut(Schema):
     sha: str = ""
     sha7: str = ""
@@ -275,6 +343,7 @@ class CiDetailsOut(Schema):
     previous_sha7: str = ""
     same_as_last_failure: Optional[bool] = None
     stand_label: str = ""
+    log_excerpt: Optional[CiLogExcerptOut] = None
 
 
 class WorktreePrOut(Schema):
@@ -329,6 +398,8 @@ class WorkerExecuteIn(Schema):
     cwd: Optional[str] = None
     agent_skill: Optional[str] = None
     allow_refinement_skill: bool = False
+    # TW-513: Kommentare des Tasks als Prompt-Kontext (fehlt → nein)
+    include_comments: bool = False
 
 
 class WorkerExecuteOut(Schema):

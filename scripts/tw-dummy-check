@@ -81,7 +81,7 @@ def _story_pattern(story: str) -> re.Pattern[str]:
 
 def _load_removed_stories(root: Path, extra: List[str]) -> List[str]:
     stories: List[str] = []
-    # TW-491-Übergang (entfernen ab 2027-03-31): neuer Ordner .kikokon, alter als Rückfall.
+    # Neuer Ordner .kikokon; .threadweaver nur lesend für ältere Anwendungs-Repos (Bestandsdaten, TW-505).
     manifest = next(
         (root / d / "removed-stories" for d in (".kikokon", ".threadweaver") if (root / d / "removed-stories").is_file()),
         root / ".kikokon" / "removed-stories",
@@ -336,8 +336,6 @@ def _load_device_simulator():
     for cand in (
         Path(__file__).resolve().with_name("tw_device_simulator.py"),
         Path("/usr/local/lib/kikokon/tw_device_simulator.py"),
-        Path("/home/runner/lib/threadweaver/tw_device_simulator.py"),  # TW-491-Übergang (entfernen ab 2027-03-31)
-        Path("/usr/local/lib/threadweaver/tw_device_simulator.py"),  # TW-491-Übergang (entfernen ab 2027-03-31)
     ):
         if cand.is_file():
             spec = importlib.util.spec_from_file_location("tw_device_simulator", cand)

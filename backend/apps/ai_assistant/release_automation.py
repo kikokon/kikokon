@@ -42,6 +42,7 @@ from apps.ai_assistant.models import (
     ReleaseAutomationRun,
     task_control_conflict,
 )
+from apps.notifications import service as notifications
 from apps.tasks.models import Task
 from apps.tasks.plan_order import dependency_block_reason, is_settled, release_merge_order, release_tasks
 
@@ -245,22 +246,28 @@ def _halt(run: ReleaseAutomationRun, code: str, reason: str, actions: List[str],
         ctx.pop("child_halt", None)
     run.context = ctx
     _log(run, f"Halt: {run.halt_reason}", "HALT")
-    ReleaseAutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
+    halted = ReleaseAutomationRun.objects.filter(pk=run.pk, state="ACTIVE").update(
         state="HALTED", halt_code=code, halt_reason=run.halt_reason, halt_actions=run.halt_actions,
         current_task=run.current_task, current_run=run.current_run, context=run.context, history=run.history,
         progress=run.progress, updated_at=timezone.now(),
     )
+    if halted and not child:  # gespiegelte Halts meldet bereits der Task-Lauf
+        notifications.emit("halt", run, code=code, text=run.halt_reason, aktionen=run.halt_actions)
     return STOP
 
 
 def _finish(run: ReleaseAutomationRun, note: str) -> str:
     run.state = "DONE"
     _log(run, note, "DONE")
-    ReleaseAutomationRun.objects.filter(pk=run.pk, state__in=OPEN_STATES).update(
+    done = ReleaseAutomationRun.objects.filter(pk=run.pk, state__in=OPEN_STATES).update(
         state="DONE", halt_code="", halt_reason="", halt_actions=[], current_task=None, current_run=None,
         pause_requested=False, context=run.context, history=run.history, progress=run.progress,
         finished_at=timezone.now(), updated_at=timezone.now(),
     )
+    if done:
+        notifications.halt_ended(run, "erledigt")
+        run.current_task = None
+        notifications.emit("fertig", run, code="DONE", text=note, gruppe="info")
     return STOP
 
 
@@ -798,6 +805,7 @@ def on_build_reported(build) -> int:
             state="ACTIVE", halt_code="", halt_reason="", halt_actions=[], context=ctx, updated_at=timezone.now()
         )
         if changed:
+            notifications.halt_ended(run, "fortgesetzt")
             _spawn(run)
             woken += 1
     return woken
@@ -902,6 +910,7 @@ def wake_waiting_runs(task_id=None) -> int:
             state="ACTIVE", halt_code="", halt_reason="", halt_actions=[], context=ctx, updated_at=timezone.now()
         )
         if changed:
+            notifications.halt_ended(run, "fortgesetzt")
             _spawn(run)
             woken += 1
     return woken
@@ -1031,6 +1040,7 @@ def apply_action(
             updated_at=timezone.now(),
         )
         run.refresh_from_db()
+        notifications.halt_ended(run, "abgebrochen")
         return run
     if run.state != "HALTED" or action not in (run.halt_actions or []):
         raise AutomationError("Diese Aktion passt nicht zum aktuellen Halt.")
@@ -1094,6 +1104,7 @@ def apply_action(
     if not changed:
         raise AutomationError("Der Halt wurde inzwischen schon beantwortet.")
     run.refresh_from_db()
+    notifications.halt_ended(run, "fortgesetzt")
     if action == "resume" and run.current_run_id:
         child = AutomationRun.objects.select_related("task").filter(pk=run.current_run_id).first()
         if child is not None and child.state in OPEN_STATES:

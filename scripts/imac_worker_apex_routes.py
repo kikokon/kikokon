@@ -31,10 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 SQL_BIN = os.getenv("TW_SQL_BIN", "/home/runner/bin/tw-sql")
-# TW-491-Übergang (entfernen ab 2027-03-31): vorhandener alter Cache bleibt in Gebrauch, bis er umgezogen ist.
-WORK_ROOT = Path(os.getenv("TW_APEX_WORK_DIR") or next(
-    (p for p in ("/home/runner/.cache/kikokon/apex", "/home/runner/.cache/threadweaver/apex") if os.path.exists(p)),
-    "/home/runner/.cache/kikokon/apex"))
+WORK_ROOT = Path(os.getenv("TW_APEX_WORK_DIR") or "/home/runner/.cache/kikokon/apex")
 ALLOWED_REPO_ROOTS = tuple(
     Path(p).resolve()
     for p in (os.getenv("TW_ALLOWED_REPO_ROOTS", "/home/runner/repos:/home/runner/projects").split(":"))

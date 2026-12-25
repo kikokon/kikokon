@@ -1,14 +1,14 @@
-/** Zeitzone für Erzeugt-/Geändert-Zeitpunkte in der Oberfläche (TW-217). */
-export const DISPLAY_TIME_ZONE = 'Europe/Berlin';
+import { getInstanceTimeZone } from './timeZone';
 
 /**
- * Formatiert einen (UTC-)Zeitstempel als „TT.MM.JJJJ HH:MM“ in Europe/Berlin – inkl.
+ * Formatiert einen (UTC-)Zeitstempel als „TT.MM.JJJJ HH:MM“ in der Zeitzone der Instanz
+ * (TIME_ZONE im Backend, TW-223) – inkl.
  * Sommer-/Winterzeit und unabhängig von der Zeitzone des Browsers.
  * Leere oder ungültige Werte ergeben „–“.
  */
 export function formatDateTime(
   value: string | number | Date | null | undefined,
-  timeZone: string = DISPLAY_TIME_ZONE,
+  timeZone: string = getInstanceTimeZone(),
 ): string {
   if (value === null || value === undefined || value === '') return '–';
   const date = value instanceof Date ? value : new Date(value);

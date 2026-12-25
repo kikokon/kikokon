@@ -13,7 +13,6 @@ from .base import (
     normalize_ticket_type,
 )
 from .generic_json import GenericJsonTicketAdapter
-from .helix import HelixTicketAdapter
 
 _CANONICAL_ADAPTERS: Dict[str, TicketSystemAdapter] = {}
 _LOOKUP_TABLE: Dict[str, TicketSystemAdapter] = {}
@@ -49,14 +48,23 @@ def list_ticket_adapters() -> List[TicketSystemAdapter]:
     return list(_CANONICAL_ADAPTERS.values())
 
 
-# Standard-Adapter registrieren (generisches JSON + BMC Helix)
+# Standard: generischer JSON-Adapter für beliebige Ticketsysteme. Optionale,
+# produktspezifische Adapter liegen im Unterpaket ``optional`` (TW-508).
 register_ticket_adapter(GenericJsonTicketAdapter())
-register_ticket_adapter(HelixTicketAdapter())
+
+
+def _register_optional_adapters() -> None:
+    from .optional import discover_optional_adapters
+
+    for optional_adapter in discover_optional_adapters():
+        register_ticket_adapter(optional_adapter)
+
+
+_register_optional_adapters()
 
 
 __all__ = [
     "GenericJsonTicketAdapter",
-    "HelixTicketAdapter",
     "IncomingTicketData",
     "InvalidTicketPayloadError",
     "TicketAdapterError",

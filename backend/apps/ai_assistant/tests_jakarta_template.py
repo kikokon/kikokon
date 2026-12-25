@@ -16,7 +16,7 @@ class JakartaTemplateTests(SimpleTestCase):
         return (TEMPLATE / rel).read_text(encoding="utf-8")
 
     def test_contains_everything_the_verify_script_requires(self):
-        self.assertEqual(self._read(".threadweaver/build-profile").strip(), "jakarta-angular")
+        self.assertEqual(self._read(".kikokon/build-profile").strip(), "jakarta-angular")
         for rel in ("gradlew", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
                     "frontend/package.json", "frontend/package-lock.json"):
             path = TEMPLATE / rel

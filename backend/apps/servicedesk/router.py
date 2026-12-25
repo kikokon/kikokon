@@ -28,7 +28,6 @@ from .schemas import (
     BackfillMissingTasksItem,
     BackfillMissingTasksOut,
     CreateTaskForTicketOut,
-    HelixWebhookPayload,
     ServiceDeskTicketOut,
     TicketAdapterInfoOut,
     TicketArchiveOut,
@@ -565,26 +564,12 @@ def ingest_ticket_from_adapter(
     return ticket
 
 
-@router.post("/webhook/helix", auth=None, response={201: ServiceDeskTicketOut})
-def receive_helix_webhook(request, payload: HelixWebhookPayload):
-    """
-    Abwärtskompatibler Alias-Endpunkt für BMC Helix ITSM (nutzt den Helix-Adapter).
-    - Prüft X-Webhook-Secret über verify_webhook_secret (ohne WEBHOOK_SECRET HTTP 401, außer WEBHOOK_SECRET_OPTIONAL=true)
-    - Verhindert doppelte Task-Anlage bei wiederholter Zustellung derselben Ticket-ID
-    """
-    from config.auth import verify_webhook_secret
-
-    verify_webhook_secret(request)
-    adapter = get_ticket_adapter("helix")
-    ticket = ingest_ticket_from_adapter(request, adapter, payload.dict())
-    return 201, _serialize_ticket(ticket)
-
-
 @router.post("/webhook/{adapter_id}", auth=None, response={201: ServiceDeskTicketOut})
 def receive_ticket_webhook(request, adapter_id: str, payload: Dict[str, Any] = Body(...)):
     """
-    Allgemeiner, idempotenter Webhook-Endpunkt für beliebige registrierte Ticketsystem-Adapter
-    (z. B. ``generic`` oder ``helix``).
+    Allgemeiner, idempotenter Webhook-Endpunkt, über den jedes Ticketsystem mit KIKokon spricht
+    (TW-508). Standard ist der generische JSON-Adapter ``generic``; optionale Adapter aus
+    ``adapters.optional`` sind unter ihrer Kennung bzw. ihren Aliasen erreichbar.
     - Prüft zuerst X-Webhook-Secret über verify_webhook_secret
     - Löst anschließend den gewählten Adapter auf und übernimmt das Ticket normalisiert
     """

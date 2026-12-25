@@ -33,6 +33,8 @@ import { StageDeployKindDialog } from '../components/StageDeployKindDialog';
 import { StageDummyModeFields } from '../components/StageDummyModeFields';
 import { TargetPipelineStatus } from '../components/TargetPipelineStatus';
 import { MainBuildStatusPanel } from '../components/MainBuildStatusPanel';
+import { BuildProfileHint } from '../components/BuildProfileHint';
+import SbomComponentsDialog from '../components/SbomComponentsDialog';
 import {
   formatDummyTaskNumbers,
   isProductionStage,
@@ -455,6 +457,7 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
               onChange={(e) => setForm({ ...form, verify_commands: e.target.value })}
             />
             <small className="text-500 block mt-1">Damit prüft die KI den Stand nach „Mit main abgleichen“. Meldet das Repo keine CI-Prüfung, führt der Worker diese Befehle vor dem Merge im Worktree aus (Prüfnachweis). Leer = keine automatischen Prüfungen hinterlegt.</small>
+            {isEdit && project?.repo_path && <BuildProfileHint projectId={project.id} />}
           </div>
         </div>
 
@@ -688,6 +691,9 @@ export const ProjectsPage: React.FC = () => {
       }
     }
   }, [location.search, projects, navigate]);
+
+  // TW-470: SBOM-Komponentenliste
+  const [sbomProject, setSbomProject] = useState<Project | null>(null);
 
   // Project dialog
   const [projectDialogVisible, setProjectDialogVisible] = useState(false);
@@ -1021,6 +1027,15 @@ export const ProjectsPage: React.FC = () => {
   return (
     <div className="p-2 sm:p-4 max-w-7xl mx-auto flex flex-column gap-3 sm:gap-4">
       <ConfirmDialog />
+      {sbomProject && (
+        <SbomComponentsDialog
+          visible
+          onHide={() => setSbomProject(null)}
+          kind="project"
+          ownerId={sbomProject.id}
+          ownerName={sbomProject.name}
+        />
+      )}
 
       {/* Header */}
       <div className="surface-card p-3 sm:p-4 border-round shadow-1 border-1 surface-border flex flex-column md:flex-row justify-content-between align-items-start md:align-items-center gap-3">
@@ -1302,24 +1317,53 @@ export const ProjectsPage: React.FC = () => {
                           SBOM &amp; Supply-Chain
                           {project.sbom_format ? ` (${project.sbom_format})` : ''}:
                         </span>
-                        {typeof project.sbom_components_total === 'number' && (
+                        {typeof project.sbom_components_total === 'number' &&
+                          (project.sbom_has_components ? (
+                            // TW-470: Klick öffnet die gespeicherte Komponentenliste
+                            <button
+                              type="button"
+                              className="p-0 border-none bg-transparent cursor-pointer"
+                              title="SBOM-Komponentenliste anzeigen"
+                              data-testid="sbom-components-link"
+                              onClick={() => setSbomProject(project)}
+                            >
+                              <Tag
+                                value={`${project.sbom_components_total} Komponenten`}
+                                severity="info"
+                                icon="pi pi-list"
+                                className="text-xs"
+                              />
+                            </button>
+                          ) : (
+                            <Tag
+                              value={`${project.sbom_components_total} Komponenten`}
+                              severity="info"
+                              className="text-xs"
+                            />
+                          ))}
+                        {/* TW-504: Kennzahl = offene CVE-Einträge; Klick öffnet die gefilterte CVE-Ansicht. */}
+                        <button
+                          type="button"
+                          className="p-0 border-none bg-transparent cursor-pointer"
+                          title="Offene Schwachstellen dieses Projekts anzeigen"
+                          data-testid="sbom-cve-link"
+                          onClick={() => navigate(`/schwachstellen?project=${project.id}&status=ACTIVE`)}
+                        >
                           <Tag
-                            value={`${project.sbom_components_total} Komponenten`}
-                            severity="info"
+                            value={`CVEs: ${project.sbom_vuln_critical ?? 0} Krit. · ${project.sbom_vuln_high ?? 0} Hoch · ${project.sbom_vuln_medium ?? 0} Mittel · ${project.sbom_vuln_low ?? 0} Niedrig`}
+                            severity={
+                              (project.sbom_vuln_critical ?? 0) > 0
+                                ? 'danger'
+                                : (project.sbom_vuln_high ?? 0) > 0
+                                ? 'warning'
+                                : (project.sbom_vuln_medium ?? 0) > 0 || (project.sbom_vuln_low ?? 0) > 0
+                                ? 'info'
+                                : 'success'
+                            }
                             className="text-xs"
+                            icon="pi pi-external-link"
                           />
-                        )}
-                        <Tag
-                          value={`CVEs: ${project.sbom_vuln_critical ?? 0} Krit. · ${project.sbom_vuln_high ?? 0} Hoch · ${project.sbom_vuln_medium ?? 0} Mittel`}
-                          severity={
-                            (project.sbom_vuln_critical ?? 0) > 0
-                              ? 'danger'
-                              : (project.sbom_vuln_high ?? 0) > 0
-                              ? 'warning'
-                              : 'success'
-                          }
-                          className="text-xs"
-                        />
+                        </button>
                         {typeof project.sbom_license_issues === 'number' && project.sbom_license_issues > 0 && (
                           <Tag
                             value={`${project.sbom_license_issues} Lizenz-Hinweis(e)`}

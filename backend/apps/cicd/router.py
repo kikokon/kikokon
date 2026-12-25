@@ -88,7 +88,9 @@ def _resolve_backend_build_label() -> str:
     # Lokale Zeit (settings.TIME_ZONE, Europe/Vienna) statt Container-Zeit (meist UTC),
     # damit Frontend- und Backend-Label in der Pipeline-Anzeige dieselbe Zeitzone zeigen.
     stamp = timezone.localtime(timezone.now()).strftime("%d.%m. %H:%M")
-    return f"v1.0.0 · {sha} ({stamp})" if sha else f"v1.0.0 ({stamp})"
+    from config.version import APP_VERSION
+
+    return f"v{APP_VERSION} · {sha} ({stamp})" if sha else f"v{APP_VERSION} ({stamp})"
 
 
 _BACKEND_BUILD_LABEL = _resolve_backend_build_label()

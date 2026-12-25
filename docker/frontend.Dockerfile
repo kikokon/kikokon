@@ -8,6 +8,8 @@ COPY frontend/package*.json ./
 RUN npm ci --legacy-peer-deps --no-audit --no-fund
 
 COPY frontend/ ./
+# Versionsnummer (TW-503): einzige Quelle backend/VERSION, vite.config.ts liest ../backend/VERSION.
+COPY backend/VERSION /backend/VERSION
 
 # TW-442: Eine lokale .env darf auch in keiner Builder-Schicht liegen.
 RUN test ! -e /app/.env

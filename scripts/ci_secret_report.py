@@ -70,13 +70,14 @@ def main() -> int:
             ):
                 raise ValueError
             if f"{commit}:{file}:{rule}:{line}" not in exceptions:
-                locations.add((commit, file, line))
+                locations.add((commit, file, line, rule))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         print("Secret-Scan: Bericht oder Ausnahmedatei ungueltig.", file=sys.stderr)
         return 2
 
-    for commit, file, line in sorted(locations):
-        print(f"{commit} {json.dumps(file)}:{line}", file=sys.stderr)
+    # Format: COMMIT "DATEI":ZEILE REGEL – KIKokon liest diese Zeilen aus dem Job-Log (TW-514).
+    for commit, file, line, rule in sorted(locations):
+        print(f"{commit} {json.dumps(file)}:{line} {json.dumps(rule)}", file=sys.stderr)
     if locations:
         print("Secret-Scan: Neue moegliche Zugangsdaten gefunden.", file=sys.stderr)
         return 1

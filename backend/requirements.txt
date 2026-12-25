@@ -4,6 +4,10 @@ django-ninja>=1.3.0
 django-cors-headers>=4.4.0
 pydantic>=2.8.0
 pyyaml>=6.0.2
+# MQTT-Kanal der Benachrichtigungen (TW-413), reines Python
+paho-mqtt>=2.1,<3
+# Web-Push-Kanal der Benachrichtigungen (TW-417); alle Abhängigkeiten als arm64-Wheels
+pywebpush>=2.1,<3
 # PostgreSQL-Treiber im Standard-Image (TW-497); ohne DATABASE_URL bleibt SQLite aktiv.
 psycopg[binary]>=3.3,<4
 requests>=2.32.0

@@ -3,10 +3,8 @@ import os
 from pathlib import Path
 from playwright.async_api import async_playwright
 
-# TW-491-Übergang (entfernen ab 2027-03-31): THREADWEAVER_SCREENSHOT_DIR als Rückfall.
 SCREENSHOT_DIR = (
     os.getenv("KIKOKON_SCREENSHOT_DIR")
-    or os.getenv("THREADWEAVER_SCREENSHOT_DIR")
     or str(Path(__file__).resolve().parent.parent / "docs" / "screenshots" / "kikokon")
 )
 
@@ -41,7 +39,7 @@ async def capture_all():
         await page.wait_for_timeout(2000)
         await page.screenshot(path=os.path.join(SCREENSHOT_DIR, "04_compliance.png"))
 
-        # 5. Service Desk & BMC Helix
+        # 5. Service Desk (Ticketsysteme per Webhook)
         print("Capturing 05_servicedesk.png...")
         await page.goto("http://localhost:3000/servicedesk", wait_until="networkidle")
         await page.wait_for_timeout(2000)

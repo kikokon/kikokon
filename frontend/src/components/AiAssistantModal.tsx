@@ -142,6 +142,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   const { settings } = useSettings();
   const [selectedCli, setSelectedCli] = useState<string>('worker-agy');
   const [useRepoContext, setUseRepoContext] = useState<boolean>(hasRepoPath);
+  // TW-513: Kommentare nur auf ausdrücklichen Wunsch; der Wert wird bewusst nicht gemerkt.
+  const [includeComments, setIncludeComments] = useState<boolean>(false);
   const [includeObjective, setIncludeObjective] = useState<boolean>(true);
   const [includeRules, setIncludeRules] = useState<boolean>(true);
   const [projectMeta, setProjectMeta] = useState<Project | null>(null);
@@ -218,6 +220,10 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   } | null>(null);
   const aiStop = parseAiStop(result?.extractedCode);
   const [durationSummary, setDurationSummary] = useState<string>('wird geladen...');
+
+  useEffect(() => {
+    if (visible) setIncludeComments(false);
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -530,6 +536,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         use_isolated_worktree: isCheckTask ? false : useIsolatedWorktree,
         agent_skill: selectedSkill,
         allow_refinement_skill: isSelectedSkillRefinement,
+        include_comments: includeComments,
         auto_wake: true,
         async_mode: true,
       };
@@ -1047,6 +1054,21 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                   {hasRepoPath ? (useRepoContext ? 'wird beim Lauf gelesen' : 'verfügbar') : 'nicht gesetzt'}
                 </span>
               </div>
+
+              {taskId && (
+                <div className="flex align-items-center justify-content-between p-2 bg-gray-50 border-round">
+                  <span className="flex align-items-center gap-2 text-800">
+                    <Checkbox
+                      inputId="modalIncludeComments"
+                      checked={includeComments}
+                      onChange={(e) => setIncludeComments(Boolean(e.checked))}
+                    />
+                    <label htmlFor="modalIncludeComments" className="cursor-pointer font-medium">
+                      Kommentare als Prompt-Kontext mitgeben
+                    </label>
+                  </span>
+                </div>
+              )}
 
               {isCheckTask && (
                 <Message
@@ -1672,7 +1694,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                         label="Mit Gerätesimulator testen"
                         loading={previewBusy}
                         disabled={previewStatus?.supported === false && !previewRunning}
-                        tooltip="Startet das Frontend zusammen mit dem Gerätesimulator (.kikokon/simulator/*.yml, bisher .threadweaver/simulator/*.yml) bzw. der Home-Assistant-Demo-Instanz"
+                        tooltip="Startet das Frontend zusammen mit dem Gerätesimulator (.kikokon/simulator/*.yml) bzw. der Home-Assistant-Demo-Instanz"
                         tooltipOptions={{ position: 'top' }}
                         onClick={() => void handleStartPreview('device_sim')}
                       />

@@ -68,6 +68,7 @@ import { DesignGuidesPanel } from '../components/DesignGuidesPanel';
 import { DesignMockupsGallery } from '../components/DesignMockupsGallery';
 import { TargetPipelineStatus } from '../components/TargetPipelineStatus';
 import { MainBuildStatusPanel } from '../components/MainBuildStatusPanel';
+import SbomComponentsDialog from '../components/SbomComponentsDialog';
 
 const STAGE_TYPE_OPTIONS: Array<{ label: string; value: StageType }> = [
   { label: 'Entwicklung (dev)', value: 'dev' },
@@ -148,6 +149,8 @@ export const ApplicationsPage: React.FC = () => {
   const [releasesByAppId, setReleasesByAppId] = useState<Record<string, ProjectRelease[]>>({});
   const [usageByAppId, setUsageByAppId] = useState<Record<string, ApplicationLifecycleUsage>>({});
   const [usageFilterByAppId, setUsageFilterByAppId] = useState<Record<string, { from: string; to: string }>>({});
+  // TW-470: SBOM-Komponentenliste (Quelle: Anwendung selbst oder Hauptprojekt)
+  const [sbomDialog, setSbomDialog] = useState<{ kind: 'project' | 'application'; id: string; name: string } | null>(null);
   const [depsLoadingId, setDepsLoadingId] = useState<string | null>(null);
   const [deployingStageId, setDeployingStageId] = useState<string | null>(null);
   const [deployingReleaseId, setDeployingReleaseId] = useState<string | null>(null);
@@ -1182,9 +1185,29 @@ export const ApplicationsPage: React.FC = () => {
                 <div className="p-2 border-round surface-50">
                   <div className="text-500">SBOM</div>
                   <div className="font-bold text-900 font-mono">
-                    {typeof usage.sbom_components_total === 'number'
-                      ? `${usage.sbom_components_total} Komp.`
-                      : 'Kein Scan'}
+                    {typeof usage.sbom_components_total === 'number' ? (
+                      usage.sbom_has_components && usage.sbom_source_kind && usage.sbom_source_id ? (
+                        <button
+                          type="button"
+                          className="p-0 border-none bg-transparent cursor-pointer font-bold font-mono text-primary underline"
+                          title="SBOM-Komponentenliste anzeigen"
+                          data-testid={`sbom-components-link-${app.id}`}
+                          onClick={() =>
+                            setSbomDialog({
+                              kind: usage.sbom_source_kind as 'project' | 'application',
+                              id: usage.sbom_source_id as string,
+                              name: app.name,
+                            })
+                          }
+                        >
+                          {usage.sbom_components_total} Komp.
+                        </button>
+                      ) : (
+                        `${usage.sbom_components_total} Komp.`
+                      )
+                    ) : (
+                      'Kein Scan'
+                    )}
                   </div>
                   <div className="text-500">
                     Kritisch: {usage.sbom_vuln_critical ?? 0} · Hoch: {usage.sbom_vuln_high ?? 0}
@@ -1250,6 +1273,15 @@ export const ApplicationsPage: React.FC = () => {
 
   return (
     <div className="flex flex-column gap-3 pb-4">
+      {sbomDialog && (
+        <SbomComponentsDialog
+          visible
+          onHide={() => setSbomDialog(null)}
+          kind={sbomDialog.kind}
+          ownerId={sbomDialog.id}
+          ownerName={sbomDialog.name}
+        />
+      )}
       <div className="surface-card border-1 surface-border border-round p-3 flex flex-wrap align-items-center justify-content-between gap-3">
         <div className="flex flex-column gap-1">
           <div className="flex align-items-center gap-2">
@@ -1701,7 +1733,7 @@ export const ApplicationsPage: React.FC = () => {
                 className="w-full p-inputtext-sm font-mono"
               />
               <small className="text-600">
-                Leer lassen für den integrierten Gerätesimulator (.kikokon/simulator/*.yml, bisher .threadweaver/simulator/*.yml). Bei Home-Assistant-Oberflächen ersetzt eine Test-Instanz mit Demo-Geräten den Simulator.
+                Leer lassen für den integrierten Gerätesimulator (.kikokon/simulator/*.yml). Bei Home-Assistant-Oberflächen ersetzt eine Test-Instanz mit Demo-Geräten den Simulator.
               </small>
             </div>
           )}

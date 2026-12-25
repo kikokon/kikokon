@@ -51,6 +51,27 @@ class SecurityAlertIn(Schema):
     severity: str = "HIGH"
     summary: str
     auto_create_task: bool = True
+    # TW-504: CI-Audit meldet alle Stufen; per Ausnahme unterdrückte Funde kommen als DISMISSED.
+    status: str = "OPEN"  # OPEN | DISMISSED
+    dismiss_reason: str = ""
+    source: str = "MANUAL"  # MANUAL | CI_AUDIT
+
+
+class SecurityAlertKeyIn(Schema):
+    cve_id: str = ""
+    package_name: str
+    vulnerable_version: str = ""
+
+
+class SecurityAlertResolveIn(Schema):
+    project_id: Optional[UUID] = None
+    source: str = "CI_AUDIT"
+    active: List[SecurityAlertKeyIn] = []
+
+
+class SecurityAlertResolveOut(Schema):
+    resolved: int
+    resolved_ids: List[UUID]
 
 
 class SecurityAlertOut(Schema):
@@ -63,6 +84,7 @@ class SecurityAlertOut(Schema):
     patched_version: str
     severity: str
     status: str
+    source: str = "MANUAL"
     summary: str
     created_task_id: Optional[UUID] = None
     created_at: datetime
