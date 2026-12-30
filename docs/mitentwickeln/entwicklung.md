@@ -1,6 +1,6 @@
 # Entwicklung und Pflege
 
-KIKokon ohne Docker starten beschreibt die [Installation, Abschnitt 2](../INSTALLATION.md#2-profil-entwicklung-eigener-pc).
+KIKokon ohne Docker starten beschreibt die [Installation, Abschnitt 2](../installation.md#2-profil-entwicklung-eigener-pc).
 Hier steht, was beim Ändern von Abhängigkeiten und Images zu tun ist. Ablauf und Stil für Beiträge stehen in
 [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
@@ -10,6 +10,12 @@ Hier steht, was beim Ändern von Abhängigkeiten und Images zu tun ist. Ablauf u
 (cd backend && python manage.py check && python manage.py test)
 (cd frontend && npm run verify)
 ```
+
+## Dateinamen in der Doku
+
+Markdown-Dateien im ganzen Repository und Ordner unter `docs/` heißen klein, Wörter mit Bindestrich, ohne Unterstriche und mit
+umschriebenen Umlauten, die Sprache steht vor der Endung: `docs/betrieb/log-weiterleitung.md`, `docs/installation.en.md`. Groß bleiben übliche Namen wie
+`README.md` oder `CHANGELOG.md`. Ein Test (`backend/config/tests_public_docs.py`) prüft das und nennt den richtigen Namen.
 
 ## Python-Abhängigkeiten ändern
 

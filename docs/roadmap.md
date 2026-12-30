@@ -4,7 +4,7 @@
 
 > This roadmap describes intentions, not commitments. Topics, order and scope may change at any time.
 
-Deutsche Fassung: [ROADMAP.de.md](ROADMAP.de.md)
+Deutsche Fassung: [roadmap.de.md](roadmap.de.md)
 
 The roadmap lists topics, not individual tasks. Delivered changes are listed in the [CHANGELOG](../CHANGELOG.md).
 

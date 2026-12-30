@@ -59,13 +59,13 @@ setup code from the backend log). Write protection is enabled automatically afte
 created anonymously.
 
 Sign in before opening the [API documentation](http://localhost/api/v1/docs).
-API reads require a session or token even when write protection is disabled. See the [upgrade guide](docs/installation/umstieg-0.2.1.md) for public health and login endpoints.
+API reads require a session or token even when write protection is disabled. See [scripts and status checks](docs/installation.en.md#311-scripts-and-status-checks) for public endpoints and API tokens.
 By default the frontend listens only on `127.0.0.1:80`. Once the admin account is set up, add
 `KIKOKON_BIND_HOST=0.0.0.0` (or a specific LAN address) to `../kikokon.env` and re-run `up -d` to expose the
 web UI to other devices on your network.
 
-**Next steps:** [docs/INSTALLATION.en.md](docs/INSTALLATION.en.md) covers Raspberry Pi, Portainer, PostgreSQL, updates and
-backups (German: [docs/INSTALLATION.md](docs/INSTALLATION.md)).
+**Next steps:** [docs/installation.en.md](docs/installation.en.md) covers Raspberry Pi, Portainer, PostgreSQL, updates and
+backups (German: [docs/installation.md](docs/installation.md)).
 
 ## Features
 
@@ -96,9 +96,9 @@ pages are in German:
 | You want to … | Start here |
 | :--- | :--- |
 | get to know KIKokon | [First steps](docs/einstieg/erste-schritte.md), [from idea to release](docs/einstieg/ablauf.md) |
-| set it up | [Installation (English)](docs/INSTALLATION.en.md), [AI worker](docs/installation/worker.md), OpenShift |
+| set it up | [Installation (English)](docs/installation.en.md), [AI worker](docs/installation/worker.md), OpenShift |
 | work with it | [Roles and permissions](docs/bedienung/rollen.md), [search](docs/bedienung/suche.md), [notifications](docs/bedienung/benachrichtigungen.md) |
-| operate it | [KIKokon does not respond](docs/betrieb/RUNBOOK_KIKOKON_REAGIERT_NICHT.md), diagnosis and monitoring |
+| operate it | [KIKokon does not respond](docs/betrieb/runbook-kikokon-reagiert-nicht.md), diagnosis and monitoring |
 | develop it | [Architecture](docs/mitentwickeln/architektur.md), [development and maintenance](docs/mitentwickeln/entwicklung.md) |
 
 ## Contributing

@@ -4,7 +4,7 @@ Das Betriebsprofil `KIKOKON_PROFILE=organisation` härtet KIKokon für den produ
 Einsatz in Behörden- und Unternehmensumgebungen (z. B. Red Hat OpenShift / Kubernetes hinter
 einem OAuth-/Reverse-Proxy mit TLS-Terminierung).
 
-Bei einer Störung hilft das [Runbook „KIKokon reagiert nicht“](../betrieb/RUNBOOK_KIKOKON_REAGIERT_NICHT.md).
+Bei einer Störung hilft das [Runbook „KIKokon reagiert nicht“](../betrieb/runbook-kikokon-reagiert-nicht.md).
 Die Anleitung zum Wächter beschreibt Einrichtung, Überwachung und Alarme.
 
 Für den Link unter **Einstellungen** die vollständige HTTP- oder HTTPS-Adresse des veröffentlichten
@@ -29,7 +29,7 @@ Für OpenShift genügt das normale Backend-Image:
 docker build --build-context doctor=tools/kikokon-doctor -f docker/backend.Dockerfile -t kikokon-backend:organisation backend
 ```
 
-Sicherung und Umzug von SQLite nach PostgreSQL: [Installation, Abschnitte 3.7 und 3.8](../INSTALLATION.md#37-datenbank-sichern).
+Sicherung und Umzug von SQLite nach PostgreSQL: [Installation, Abschnitte 3.7 und 3.8](../installation.md#37-datenbank-sichern).
 
 Setze im Betriebsprofil `organisation` die `DATABASE_URL` für die PostgreSQL-Datenbank
 über die Umgebung. Die vorhandenen Sicherheitsvorgaben dieses Profils gelten weiterhin.

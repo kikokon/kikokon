@@ -4,7 +4,7 @@
 
 > Diese Roadmap beschreibt Absichten, keine Zusagen. Themen, Reihenfolge und Umfang können sich jederzeit ändern.
 
-English version: [ROADMAP.md](ROADMAP.md)
+English version: [roadmap.md](roadmap.md)
 
 Die Roadmap nennt Themen, keine einzelnen Aufgaben. Ausgelieferte Änderungen stehen im [CHANGELOG](../CHANGELOG.md).
 

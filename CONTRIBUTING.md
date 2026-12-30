@@ -85,7 +85,7 @@ npm ci --legacy-peer-deps
 npm run verify
 ```
 
-Setting up a development environment is described in [docs/INSTALLATION.md](docs/INSTALLATION.md).
+Setting up a development environment is described in [docs/installation.md](docs/installation.md).
 
 ## Architecture decisions
 
@@ -111,8 +111,8 @@ otherwise the release image workflow stops.
 Checklist for completing a release (maintainers):
 
 1. `backend/VERSION` and the *Unreleased* section of [CHANGELOG.md](CHANGELOG.md) are updated.
-2. **Review the roadmap and update its date:** check [docs/ROADMAP.md](docs/ROADMAP.md) and
-   [docs/ROADMAP.de.md](docs/ROADMAP.de.md) against the open releases, the backlog and the concept threads,
+2. **Review the roadmap and update its date:** check [docs/roadmap.md](docs/roadmap.md) and
+   [docs/roadmap.de.md](docs/roadmap.de.md) against the open releases, the backlog and the concept threads,
    remove delivered topics and set *Last updated* / *Stand* in both files to the same date. A draft can be
    generated with `python manage.py roadmap_entwurf` (or *Settings → Public roadmap → Roadmap draft*).
    The public export stops if the roadmap is older than the latest release tag or older than 60 days.
@@ -232,7 +232,7 @@ npm ci --legacy-peer-deps
 npm run verify
 ```
 
-Die Einrichtung der Entwicklungsumgebung beschreibt [docs/INSTALLATION.md](docs/INSTALLATION.md).
+Die Einrichtung der Entwicklungsumgebung beschreibt [docs/installation.md](docs/installation.md).
 
 ## Architekturentscheidungen
 
@@ -250,8 +250,8 @@ passen, sonst bricht der Workflow für die Release-Images ab.
 Checkliste für den Release-Abschluss (Maintainer):
 
 1. `backend/VERSION` und der Abschnitt *Unreleased* in [CHANGELOG.md](CHANGELOG.md) sind aktualisiert.
-2. **Roadmap prüfen und Stand-Datum aktualisieren:** [docs/ROADMAP.de.md](docs/ROADMAP.de.md) und
-   [docs/ROADMAP.md](docs/ROADMAP.md) mit offenen Releases, Backlog und Konzept-Threads abgleichen,
+2. **Roadmap prüfen und Stand-Datum aktualisieren:** [docs/roadmap.de.md](docs/roadmap.de.md) und
+   [docs/roadmap.md](docs/roadmap.md) mit offenen Releases, Backlog und Konzept-Threads abgleichen,
    Ausgeliefertes streichen und *Stand* / *Last updated* in beiden Dateien auf dasselbe Datum setzen. Einen
    Entwurf erzeugt `python manage.py roadmap_entwurf` (oder *Einstellungen → Benachrichtigungen und Außenauftritt →
    Roadmap-Entwurf*). Der öffentliche Export bricht ab, wenn die Roadmap älter als das letzte Release-Tag

@@ -14,8 +14,8 @@ Jeder schreibende Aufruf der API (`POST`, `PUT`, `PATCH`, `DELETE`) ist verboten
 
 GET und HEAD erfordern eine bestätigte Identität über Sitzung, API-Token oder vertrauten Proxy.
 Ohne Identität liefert die API HTTP 401. Die Rollenprüfung über `@allow_roles` liefert bei fehlender
-Berechtigung HTTP 403. Die [Umstiegsanleitung](../installation/umstieg-0.2.1.md#6-anmeldung-zum-lesen)
-nennt die öffentlichen Statusabfragen und die zweckgebundenen Token für Metriken und Vorschauen.
+Berechtigung HTTP 403. Öffentlich sind nur die Statusabfragen; sie und den Zugriff mit API-Token beschreibt die
+[Installation, Abschnitt 3.11](../installation.md#311-skripte-und-statusabfragen).
 
 | Rolle | Geschützte Lesezugriffe unter `/api/v1` |
 | --- | --- |

@@ -17,7 +17,7 @@ Im Profil `organisation` ist der Worker abgeschaltet.
 
 ## Was du brauchst
 
-- eine laufende Installation nach [Weg 0 oder Weg A](../INSTALLATION.md#3-profil-heimserver-docker-host-im-eigenen-netz)
+- eine laufende Installation nach [Weg 0 oder Weg A](../installation.md#3-profil-heimserver-docker-host-im-eigenen-netz)
 - einen Schlüssel für einen Modellanbieter
 - ein Konto auf dem Git-Server, das nur auf die nötigen Repositories schreiben darf
 - den Klon von KIKokon, denn fertige Images des Workers gibt es noch nicht

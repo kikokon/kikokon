@@ -5,9 +5,9 @@
 > **Note:** This documentation describes the upcoming version 0.2.1. Code and images will follow shortly.
 
 Die Seiten sind nach dem geordnet, was du gerade tun willst. Die Installation gibt es auch auf
-[Englisch](INSTALLATION.en.md), alle übrigen Seiten auf Deutsch.
+[Englisch](installation.en.md), alle übrigen Seiten auf Deutsch.
 
-*English readers: start with the [README](../README.md) and the [installation guide](INSTALLATION.en.md). The remaining
+*English readers: start with the [README](../README.md) and the [installation guide](installation.en.md). The remaining
 pages are in German.*
 
 ## Einstieg
@@ -19,14 +19,12 @@ Du willst wissen, was KIKokon ist, oder hast es gerade installiert.
 
 ## Installation
 
-Du richtest KIKokon ein oder stellst um.
+Du richtest KIKokon ein.
 
-- [KIKokon installieren](INSTALLATION.md): eigener PC, Heimserver, Portainer, SQLite oder PostgreSQL, Updates und Sicherung
+- [KIKokon installieren](installation.md): eigener PC, Heimserver, Portainer, SQLite oder PostgreSQL, Updates und Sicherung
 - [KI-Worker anbinden](installation/worker.md): damit KI-Agenten Tasks umsetzen
 - [Betrieb in Organisationen](installation/organisation.md): Pflichtanmeldung über einen Proxy, Schlüsselverwaltung
 - OpenShift: Vorlagen für einen Cluster
-- [Umstieg auf Version 0.2.1](installation/umstieg-0.2.1.md) und [alte Variablennamen](installation/alte-variablennamen.md):
-  nur für Installationen, die schon länger laufen
 
 ## Bedienung
 
@@ -46,9 +44,9 @@ Du arbeitest mit KIKokon.
 
 KIKokon läuft, und es soll so bleiben.
 
-- [KIKokon reagiert nicht](betrieb/RUNBOOK_KIKOKON_REAGIERT_NICHT.md): Hilfe bei Störungen, Schritt für Schritt
+- [KIKokon reagiert nicht](betrieb/runbook-kikokon-reagiert-nicht.md): Hilfe bei Störungen, Schritt für Schritt
 - Diagnose und Überwachung: `kikokon doctor`, Wächter, Messwerte und Alarme
-- [Logs weiterleiten](betrieb/LOG_WEITERLEITUNG.md)
+- [Logs weiterleiten](betrieb/log-weiterleitung.md)
 - [CI-Fehler melden](betrieb/ci-fehler-melden.md) und [Prüflauf ohne CI](betrieb/prueflauf-ohne-ci.md)
 - [Komponenten und Schwachstellen melden](betrieb/sbom.md)
 - Sonderfälle: lesende Diagnose auf einem Raspberry Pi,
@@ -66,4 +64,4 @@ Du willst KIKokon selbst ändern.
 - [Öffentlicher Export](mitentwickeln/oeffentlicher-export.md): wie das öffentliche Repository entsteht
 - Schnittstellen: Worker, `kikokon doctor`,
   Messwerte, Aufbau des Workers
-- [Roadmap](ROADMAP.de.md) ([English](ROADMAP.md)) und [Marke](brand/README.md)
+- [Roadmap](roadmap.de.md) ([English](roadmap.md)) und [Marke](brand/README.md)

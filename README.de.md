@@ -60,13 +60,13 @@ sich anonym nie anlegen.
 
 Die [API-Dokumentation](http://localhost/api/v1/docs) öffnet sich nach der Anmeldung.
 Lesezugriffe auf die API brauchen auch bei ausgeschaltetem Schreibschutz eine Sitzung oder ein Token. Öffentliche
-Health- und Login-Endpunkte nennt die [Umstiegsanleitung](docs/installation/umstieg-0.2.1.md).
+Statusabfragen und API-Tokens beschreibt die [Installation, Abschnitt 3.11](docs/installation.md#311-skripte-und-statusabfragen).
 Standardmäßig bindet das Frontend nur auf `127.0.0.1:80`. Sobald das Admin-Konto eingerichtet ist, öffnet
 `KIKOKON_BIND_HOST=0.0.0.0` (oder eine konkrete LAN-Adresse) in `../kikokon.env` mit erneutem `up -d` die
 Oberfläche bewusst für andere Geräte im Netz.
 
 **Weiter:** Was du als Nächstes tun kannst, zeigen die [ersten Schritte](docs/einstieg/erste-schritte.md). Raspberry Pi,
-Portainer, PostgreSQL, Updates und Sicherung beschreibt [docs/INSTALLATION.md](docs/INSTALLATION.md).
+Portainer, PostgreSQL, Updates und Sicherung beschreibt [docs/installation.md](docs/installation.md).
 
 ## Funktionen
 
@@ -96,9 +96,9 @@ Alles Weitere findest du auf der [Startseite der Dokumentation](docs/README.md):
 | Du willst … | Hier geht es los |
 | :--- | :--- |
 | KIKokon kennenlernen | [Erste Schritte](docs/einstieg/erste-schritte.md), [Von der Idee zum Release](docs/einstieg/ablauf.md) |
-| es einrichten | [Installation](docs/INSTALLATION.md), [KI-Worker](docs/installation/worker.md), OpenShift |
+| es einrichten | [Installation](docs/installation.md), [KI-Worker](docs/installation/worker.md), OpenShift |
 | damit arbeiten | [Rollen und Rechte](docs/bedienung/rollen.md), [Suche](docs/bedienung/suche.md), [Benachrichtigungen](docs/bedienung/benachrichtigungen.md) |
-| es betreiben | [KIKokon reagiert nicht](docs/betrieb/RUNBOOK_KIKOKON_REAGIERT_NICHT.md), Diagnose und Überwachung |
+| es betreiben | [KIKokon reagiert nicht](docs/betrieb/runbook-kikokon-reagiert-nicht.md), Diagnose und Überwachung |
 | es weiterentwickeln | [Architektur](docs/mitentwickeln/architektur.md), [Entwicklung und Pflege](docs/mitentwickeln/entwicklung.md) |
 
 ## Mitwirken

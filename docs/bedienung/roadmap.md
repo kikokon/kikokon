@@ -30,5 +30,5 @@ KIKokon an derselben Stelle einen *Roadmap-Entwurf*. Er lässt sich als Pull-Req
 Zusammenfassen, übersetzen und mergen bleibt Handarbeit.
 
 ```bash
-python manage.py roadmap_entwurf --project <projektname> --output-dir ..   # schreibt docs/ROADMAP.md und docs/ROADMAP.de.md
+python manage.py roadmap_entwurf --project <projektname> --output-dir ..   # schreibt docs/roadmap.md und docs/roadmap.de.md
 ```

@@ -11,12 +11,10 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Security
 
-- TW-736: Backend images no longer contain a Django key or log files. Older images, including 0.1.0 and 0.2.0, did, and an
-  installation without its own `DJANGO_SECRET_KEY` took that key over. This affects every Portainer stack from an older template,
-  even with the variable set, because the template did not pass it on. If you started with one of them, set your own key now:
-  [Change the Django key](docs/INSTALLATION.en.md#39-change-the-django-key). Everybody has to sign in again once; stored
-  credentials stay readable. The build now stops if an image contains such files, KIKokon logs a note when it uses the key from
-  the data folder, and the Portainer template passes `DJANGO_SECRET_KEY` to the backend. A key you already set there takes effect for the first time.
+- TW-736: Backend images no longer contain a Django key or log files. Images 0.1.0 and 0.2.0 did, and an installation without
+  its own `DJANGO_SECRET_KEY` took that key over
+  ([change the Django key](docs/installation.en.md#39-change-the-django-key)). The build now stops if an image contains such files, KIKokon logs a note when it uses the key from
+  the data folder, and the Portainer template passes `DJANGO_SECRET_KEY` to the backend.
   A placeholder `<…>` left over from the example file counts as not set.
 
 ### Fixed
@@ -41,7 +39,7 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 - TW-734: The public documentation now has a [start page](docs/README.md) and is sorted by what you want to do: get started,
   install, use, operate, develop. New pages cover the first steps, the container worker, notifications, ticket systems and the
-  roadmap, and there is an English [installation guide](docs/INSTALLATION.en.md). The READMEs are shorter. Internal task
+  roadmap, and there is an English [installation guide](docs/installation.en.md). The READMEs are shorter. Internal task
   numbers are gone from these pages.
 - TW-734: The public compose template passes `WORKER_HOST` and `WORKER_TOKEN` to the backend. Without them, the container
   worker could not be connected.
@@ -52,8 +50,7 @@ version badge and the release images carry it as `org.opencontainers.image.versi
   and release slots held by abandoned concept runs.
 - TW-733: The public export now stops on images, PDFs, fonts and archives that nobody has approved. Path and
   SHA-256 must be listed; a changed file needs a new approval. Internal decisions, concepts, plans and old
-  screenshots are no longer exported. New: an [architecture overview](docs/mitentwickeln/architektur.md) and a guide for
-  [old worker variable names](docs/installation/alte-variablennamen.md).
+  screenshots are no longer exported. New: an [architecture overview](docs/mitentwickeln/architektur.md).
 - TW-640: When the worker is disconnected via `manage.py doctor_worker disconnect`, `/api/v1/ai/worker/status`,
   `/worker/wake` and `/worker/sleep` now report `disconnected: true` (including while sleeping or unreachable, and
   `false` when no worker is configured). The top header persistently displays a warning badge ("Getrennt"), a
@@ -64,7 +61,7 @@ version badge and the release images carry it as `org.opencontainers.image.versi
   commit once CI passes. Repositories without CI use the existing verification and merge rules.
 - Both Docker Compose templates support optional backend log forwarding to Graylog or Syslog.
   Forwarding is off by default. The sender redacts credentials before truncating long messages
-  and stack traces. [Setup guide in German](docs/betrieb/LOG_WEITERLEITUNG.md)
+  and stack traces. [Setup guide in German](docs/betrieb/log-weiterleitung.md)
 - Database backup with one command: `kikokon doctor backup` creates a consistent copy of the SQLite or PostgreSQL
   database while KIKokon keeps running. SQLite copies pass an integrity check before they are kept; existing
   backups are never deleted.
@@ -108,6 +105,8 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Changed
 
+- The upgrade notes for early versions are gone from the documentation. The installation guide now covers your own HTTPS proxy,
+  scripts with an API token and lost access. Markdown files under `docs/` now have lowercase names with hyphens, checked by a test.
 - TW-726: The settings page is split into areas on three levels (my settings, roles, application), each with its own
   address below `/settings`. Search jumps to a setting. Saving sends only changed values from all areas, unsaved input
   survives switching areas and background refreshes, and KIKokon asks before leaving the page or restoring defaults.

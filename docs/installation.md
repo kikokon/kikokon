@@ -1,6 +1,6 @@
 # KIKokon installieren
 
-**Deutsch** · [English](INSTALLATION.en.md)
+**Deutsch** · [English](installation.en.md)
 
 > **Hinweis:** Die Dokumentation beschreibt die kommende Version 0.2.1. Code und Images folgen in Kürze. Bis dahin lassen sich die Schritte noch nicht ausführen.
 
@@ -406,8 +406,6 @@ startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Conta
 | `WEBHOOK_SECRET` | gemeinsames Geheimnis für alle eingehenden Webhooks |
 | `WEBHOOK_SECRET_OPTIONAL` | `true` erlaubt Webhooks ohne Geheimnis, nur für die lokale Entwicklung |
 
-Frühere Variablennamen werden übergangsweise noch gelesen, siehe [alte Variablennamen](installation/alte-variablennamen.md).
-
 ### 3.6 Nach der Installation (alle Wege)
 
 1. **Ersteinrichtung & Schreibschutz (Standard an):** Beim ersten Aufruf der Oberfläche führt ein Dialog durch
@@ -417,8 +415,7 @@ Frühere Variablennamen werden übergangsweise noch gelesen, siehe [alte Variabl
    API-Token erforderlich. Die Anmeldepflicht zum Lesen gilt auch bei abgeschaltetem Schreibschutz.
    Für Weg 0/A öffnet erst `KIKOKON_BIND_HOST=0.0.0.0` in `kikokon.env` (nach der Einrichtung) Port `80` für das
    eigene Netz; das Backend (Port `8000`) bleibt intern hinter dem Frontend-Proxy.
-   Notausgang bei verlorenem Passwort: `docker exec kikokon-backend python manage.py write_protection --off` oder
-   vorübergehend `KIKOKON_WRITE_PROTECTION=off`.
+   Passwort verloren oder Konto gesperrt: Abschnitt 3.12.
 2. **Webhooks**: Dasselbe `WEBHOOK_SECRET` an drei Stellen hinterlegen: in `kikokon.env` bzw. den Portainer-Variablen, in
    Forgejo als Repository-Secret `WEBHOOK_SECRET` für die CI und im Header `X-Webhook-Secret` der Webhooks von Forgejo und
    Ticketsystemen. Am besten vor dem Ausrollen: Ohne Secret beantwortet KIKokon eingehende Webhooks mit HTTP `401`, und beim
@@ -447,7 +444,7 @@ Zurückspielen (ersetzt den aktuellen Inhalt, sichert ihn aber vorher und stellt
 kikokon doctor restore kikokon-<datum>.sqlite3
 ```
 
-Einzelheiten stehen im [Runbook](betrieb/RUNBOOK_KIKOKON_REAGIERT_NICHT.md#zurueckspielen).
+Einzelheiten stehen im [Runbook](betrieb/runbook-kikokon-reagiert-nicht.md#zurueckspielen).
 
 **Ohne `kikokon doctor`:**
 
@@ -539,7 +536,7 @@ ZAEHLUNG='from django.apps import apps; skip = {"contenttypes.ContentType", "aut
    ```
 
    `diff` darf keine Unterschiede zeigen (u. a. Zeilen `projects.Project …`, `tasks.Task …`, `auth.User …`).
-   Danach im Browser anmelden bzw. bei eingeschaltetem Schreibschutz mit dem bisherigen Schreib-Passwort eine
+   Danach im Browser anmelden bzw. bei eingeschaltetem Schreibschutz eine
    Änderung speichern – Passwörter, Tokens und gespeicherte Zugangsdaten werden unverändert übernommen
    (gleicher `KIKOKON_SECRETS_KEY` vorausgesetzt).
 
@@ -558,15 +555,6 @@ wieder die unveränderte SQLite-Datei. Änderungen, die inzwischen in PostgreSQL
 
 Mit `DJANGO_SECRET_KEY` signiert KIKokon Anmeldungen und verschlüsselt die Startangaben wartender KI-Läufe. Ist kein eigener
 Wert gesetzt, liegt der Schlüssel in der Datei `.django_secret_key` im Daten-Volume, und beim Start steht ein Hinweis im Log.
-
-**Wer jetzt wechseln soll:** alle, die mit einem älteren Image begonnen haben, auch mit `0.1.0` oder `0.2.0`, und keinen eigenen
-Schlüssel benutzen. Diese Images enthielten einen fertigen Schlüssel, den das Daten-Volume übernommen hat. Ein Update allein
-ersetzt ihn nicht. Betroffen sind auch:
-
-- **Alle Portainer-Stacks aus einer älteren Vorlage**, selbst wenn `DJANGO_SECRET_KEY` in Portainer gesetzt ist: Die Vorlage gab
-  den Wert nicht an das Backend weiter. Mit der neuen Vorlage wirkt er zum ersten Mal, mit den Folgen im nächsten Absatz.
-- **Installationen mit dem Platzhalter `<…>`** aus der Beispieldatei: KIKokon behandelt ihn jetzt wie einen leeren Wert.
-  Das wirkt schon mit dem Update, mit denselben Folgen. Vorher einen eigenen Schlüssel setzen erspart ein zweites Anmelden.
 
 **Folgen:** Alle müssen sich einmal neu anmelden, und wartende KI-Läufe scheitern. Gespeicherte Zugangsdaten bleiben lesbar,
 sie hängen nur an `KIKOKON_SECRETS_KEY`. Diesen Wert dabei nicht ändern.
@@ -594,7 +582,64 @@ sie hängen nur an `KIKOKON_SECRETS_KEY`. Diesen Wert dabei nicht ändern.
 5. **Prüfen:** neu anmelden. Der Hinweis auf `.django_secret_key` steht nicht mehr im Log.
 
 **Rückweg:** `DJANGO_SECRET_KEY` wieder leeren und Schritt 4 wiederholen. KIKokon benutzt dann erneut die Datei im Daten-Volume.
-Bei einem betroffenen Volume ist das wieder der öffentlich bekannte Schlüssel, deshalb nur vorübergehend.
+
+### 3.10 Eigener HTTPS-Proxy
+
+Oberfläche und API liegen unter derselben Adresse. Im reinen HTTP-Zugang ohne eigenen Proxy ist nichts einzustellen. Steht ein
+eigener Reverse-Proxy mit HTTPS davor:
+
+1. Der Proxy reicht den öffentlichen `Host` unverändert weiter.
+2. In `kikokon.env` bzw. den Portainer-Variablen die öffentliche Adresse samt Schema und Port eintragen, mehrere durch Komma
+   getrennt, und die Cookies auf HTTPS beschränken:
+
+   ```dotenv
+   CSRF_TRUSTED_ORIGINS=https://kikokon.example.org
+   SESSION_COOKIE_SECURE=true
+   CSRF_COOKIE_SECURE=true
+   ```
+
+3. `SECURE_PROXY_SSL_HEADER_ENABLED` leer lassen, wenn dein Proxy wie üblich auf das mitgelieferte Frontend zeigt. `true` wirkt nur,
+   wenn ein vertrauenswürdiger Proxy das Backend direkt anspricht, `X-Forwarded-Proto` selbst setzt und sonst niemand das Backend
+   erreicht.
+4. Backend neu anlegen, anmelden und eine Änderung speichern.
+
+Antwortet KIKokon beim Speichern im Browser mit HTTP `403`, stimmt meist die eingetragene Adresse nicht: Schema, Name und Port
+müssen genau der Adresse im Browser entsprechen.
+
+### 3.11 Skripte und Statusabfragen
+
+Ohne Anmeldung lesbar sind `/api/v1/health`, `/api/v1/health/ready` und `/api/v1/health/operations` für Betriebsprüfungen und
+`/api/v1/auth/status` für den Anmeldestatus. Metriken und Vorschau-Freigaben verlangen jeweils ihren eigenen Token,
+Webhooks das Webhook-Secret. Alles andere braucht eine Sitzung oder einen API-Token: ohne Anmeldung HTTP `401`, mit zu wenig Rechten HTTP `403`.
+
+Einen API-Token legt ein Admin unter *Einstellungen › Schreibschutz der API* an, mit der kleinsten passenden Rolle
+([Rollen und Rechte](bedienung/rollen.md)). Beim Schreiben verlangt die API `Content-Type: application/json`, sonst antwortet sie
+mit HTTP `415`. Bei leeren Aufrufen `{}` senden.
+
+```bash
+curl -fsS http://localhost/api/v1/health
+curl -fsS http://localhost/api/v1/tasks -H "Authorization: Bearer $TOKEN"
+curl -fsS -X POST http://localhost/api/v1/tasks -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"title":"Test"}'
+```
+
+### 3.12 Zugang verloren
+
+Konten, Tokens und Daten bleiben bei allen Schritten erhalten. `admin` durch den eigenen Benutzernamen ersetzen.
+
+```bash
+# Stand anzeigen
+docker exec kikokon-backend python manage.py write_protection
+# Gesperrtes Konto entsperren
+docker exec kikokon-backend python manage.py write_protection --unlock admin
+# Neues Passwort setzen (fragt danach)
+docker exec -it kikokon-backend python manage.py changepassword admin
+```
+
+Ohne Zugriff auf den Docker-Host geht dasselbe über die Container-Konsole in Portainer.
+
+`KIKOKON_WRITE_PROTECTION=off` stellt einen verlorenen Zugang nicht wieder her: Lesen, Konten, Tokens und Prüfbefehle des Workers
+verlangen weiter eine Anmeldung. Der Wert erlaubt nur allen, die KIKokon erreichen, das übrige Schreiben ohne Anmeldung. Er ist für
+Störungen des Schreibschutzes gedacht, danach sofort wieder leeren und das Backend neu anlegen.
 
 ---
 

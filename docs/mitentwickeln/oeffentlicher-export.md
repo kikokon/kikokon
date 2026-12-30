@@ -18,7 +18,7 @@ KIKokon wird in einem privaten Repository entwickelt. Das öffentliche Repositor
 bash scripts/export-public.sh /pfad/zum/leeren/ziel                # exportiert main, Archiv /pfad/zum/leeren/ziel.tar.gz
 bash scripts/export-public.sh --ref HEAD --no-archive /tmp/export   # wie in der CI
 bash scripts/export-public.sh --run-tests /pfad/zum/leeren/ziel     # zusätzlich Backend-Tests und npm run verify in einer Kopie
-bash scripts/export-public.sh --roadmap-veraltet-ok /tmp/export     # veraltete docs/ROADMAP.md nur als Warnung melden
+bash scripts/export-public.sh --roadmap-veraltet-ok /tmp/export     # veraltete docs/roadmap.md nur als Warnung melden
 ```
 
 Das Skript exportiert den eingecheckten Stand ohne Git-Historie und ohne die Pfade aus `scripts/public-exclude.txt`. Danach prüft es den Baum mit `scripts/ci_public_scan.py` und bricht bei privaten Bezügen ohne Archiv ab.
@@ -33,4 +33,4 @@ Soll eine aus Tasks erzeugte [öffentliche Roadmap](../bedienung/roadmap.md) mit
 ROADMAP_FILE=/tmp/ROADMAP.md bash scripts/export-public.sh /pfad/zum/leeren/ziel
 ```
 
-Vor dem Export prüft das Skript die Themen-Roadmap: Das Stand-Datum in `docs/ROADMAP.md` (*Last updated*) und `docs/ROADMAP.de.md` (*Stand*) muss in beiden Dateien gleich sein, darf nicht vor dem letzten Release-Tag `vX.Y.Z` im exportierten Stand liegen und höchstens 60 Tage vor dem Commit-Datum des Export-Refs. Sonst bricht der Export mit Hinweis ab; `--roadmap-veraltet-ok` lässt ihn bewusst mit Warnung weiterlaufen. Das Skript erzeugt den Roadmap-Text nicht selbst, es arbeitet offline auf dem Git-Stand. Der Inhalt der Roadmap läuft wie jede andere Datei durch den Export-Scan.
+Vor dem Export prüft das Skript die Themen-Roadmap: Das Stand-Datum in `docs/roadmap.md` (*Last updated*) und `docs/roadmap.de.md` (*Stand*) muss in beiden Dateien gleich sein, darf nicht vor dem letzten Release-Tag `vX.Y.Z` im exportierten Stand liegen und höchstens 60 Tage vor dem Commit-Datum des Export-Refs. Sonst bricht der Export mit Hinweis ab; `--roadmap-veraltet-ok` lässt ihn bewusst mit Warnung weiterlaufen. Das Skript erzeugt den Roadmap-Text nicht selbst, es arbeitet offline auf dem Git-Stand. Der Inhalt der Roadmap läuft wie jede andere Datei durch den Export-Scan.
