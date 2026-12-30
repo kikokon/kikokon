@@ -1,0 +1,68 @@
+{
+  "color": {
+    "primary": {
+      "$type": "color",
+      "$value": "#603FC2"
+    },
+    "violet": {
+      "$type": "color",
+      "$value": "#8B5CF6"
+    },
+    "gold": {
+      "$type": "color",
+      "$value": "#E4A128"
+    },
+    "ink": {
+      "$type": "color",
+      "$value": "#23263A"
+    },
+    "white": {
+      "$type": "color",
+      "$value": "#FFFFFF"
+    },
+    "surface": {
+      "$type": "color",
+      "$value": "#F6F4FA"
+    },
+    "border": {
+      "$type": "color",
+      "$value": "#E2DDED"
+    },
+    "muted": {
+      "$type": "color",
+      "$value": "#65647A"
+    },
+    "lightAccent": {
+      "$type": "color",
+      "$value": "#AF91FF"
+    }
+  },
+  "typography": {
+    "family": {
+      "$type": "fontFamily",
+      "$value": [
+        "DM Sans",
+        "system-ui",
+        "sans-serif"
+      ]
+    },
+    "weight": {
+      "regular": {
+        "$type": "fontWeight",
+        "$value": 400
+      },
+      "medium": {
+        "$type": "fontWeight",
+        "$value": 500
+      },
+      "semibold": {
+        "$type": "fontWeight",
+        "$value": 600
+      },
+      "bold": {
+        "$type": "fontWeight",
+        "$value": 700
+      }
+    }
+  }
+}
