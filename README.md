@@ -13,6 +13,11 @@ KIKokon is a self-hosted platform for the whole software lifecycle, from the fir
 AI agents implement tasks in an isolated sandbox and open pull requests; people stay in charge and decide
 through code review, CI and the release approval what actually ships.
 
+> **Built with AI:** KIKokon's code and documentation were written entirely with AI models. Every larger change is
+> reviewed by a different AI model and by automated tests. A person decides what goes in and what is published. The code
+> as a whole has not been independently reviewed by people. Please use KIKokon with care and start with data that does not
+> matter.
+
 <p align="center">
   <img src="docs/screenshots/kikokon/readme-taskboard.png" alt="KIKokon task board with neutral demo data" width="900">
 </p>

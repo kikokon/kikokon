@@ -13,6 +13,11 @@ KIKokon ist eine selbst gehostete Plattform für den gesamten Software-Lebenszyk
 KI-Agenten setzen Tasks in einer abgeschotteten Sandbox um und öffnen Pull-Requests; Menschen behalten die Hoheit
 und entscheiden über Code-Review, CI und Release-Freigabe, was tatsächlich ausgeliefert wird.
 
+> **Mit KI entwickelt:** Code und Dokumentation von KIKokon wurden vollständig mit KI-Modellen geschrieben. Jede größere
+> Änderung prüfen ein anderes KI-Modell und automatische Tests. Was hineinkommt und was veröffentlicht wird, entscheidet
+> ein Mensch. Eine unabhängige Prüfung des gesamten Codes durch Menschen gab es nicht. Setze KIKokon deshalb mit Bedacht
+> ein und fange mit unwichtigen Daten an.
+
 <p align="center">
   <img src="docs/screenshots/kikokon/readme-taskboard.png" alt="KIKokon-Aufgabenboard mit neutralen Beispieldaten" width="900">
 </p>
