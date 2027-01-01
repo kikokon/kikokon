@@ -77,8 +77,9 @@ from .services_release import (
     update_release_metadata,
     validate_base_release_id,
 )
-from .services_forgejo import InvalidIssueTaskKind, sync_project_with_forgejo
-from apps.tasks.services_forgejo import ForgejoSyncError, serialize_pr_operations
+from apps.git_server import GitServerError, git_server
+from apps.git_server.errors import InvalidIssueTaskKind
+from apps.tasks.services_forgejo import serialize_pr_operations
 
 from .schemas_concepts import OrderIn, NextTaskOut
 from apps.tasks.plan_order import release_order_conflicts, release_order_version, sort_release_tasks
@@ -644,6 +645,15 @@ def list_projects_paged(
 logger = logging.getLogger(__name__)
 
 
+def _reject_unusable_git_server(git_url: Optional[str], current: Optional[str] = "") -> None:
+    """Lehnt ein neues oder geändertes Repo ab, wenn der Git-Server falsch eingestellt ist (TW-657)."""
+    from apps.git_server.config import connect_repo_error
+
+    reason = connect_repo_error(git_url, current)
+    if reason:
+        raise HttpError(409, f"Das Repo kann nicht verbunden werden: {reason}")
+
+
 def _derive_default_repo_path(name: str, git_url: Optional[str], repo_path: Optional[str]) -> Optional[str]:
     """Leitet einen Standard-Worker-Pfad ab, wenn git_url gesetzt und repo_path leer ist."""
     cleaned_repo = (repo_path or "").strip()
@@ -673,6 +683,7 @@ def create_project(request, payload: ProjectIn):
     from apps.projects.test_scopes import validate_test_scopes
 
     data = payload.dict()
+    _reject_unusable_git_server(data.get("git_url"))
     verify_val = data.get("verify_commands") or ""
     data["verify_commands"] = verify_val
     if verify_val.strip():
@@ -771,6 +782,8 @@ def update_project(request, project_id: UUID, payload: ProjectIn):
         data.pop("short_key", None)
     else:
         data["short_key"] = clean_short_key(data["short_key"], project)
+    if "git_url" in data:
+        _reject_unusable_git_server(data["git_url"], project.git_url)
     if "git_url" in data or "repo_path" in data:
         data["repo_path"] = _derive_default_repo_path(
             data.get("name", project.name),
@@ -2055,7 +2068,7 @@ def preview_hotfix_release(request, project_id: UUID):
 @router.post("/{project_id}/hotfix-release", response=ProjectReleaseOut)
 @allow_roles(ROLES_PO_ADMIN, message="Hotfix-Releases erfordern PRODUCT_OWNER oder ADMIN.")
 def create_hotfix_release(request, project_id: UUID, payload: HotfixReleaseIn):
-    """Legt das Hotfix-Release an und zweigt `hotfix/x.y.z` über Forgejo genau vom Prod-Commit des Basis-Release ab."""
+    """Legt das Hotfix-Release an und zweigt `hotfix/x.y.z` beim Git-Server genau vom Prod-Commit des Basis-Release ab."""
     from ninja.errors import HttpError
 
     from . import services_hotfix as hotfix
@@ -2108,7 +2121,7 @@ def perform_release_rollback(request, project_id: UUID, release_id: UUID, payloa
 @router.post("/{project_id}/releases/{release_id}/backmerge", response=ProjectReleaseOut)
 @allow_roles(ROLES_PO_ADMIN, message="Hotfix-Rückführung erfordert PRODUCT_OWNER oder ADMIN.")
 def refresh_release_backmerge(request, project_id: UUID, release_id: UUID):
-    """Rückführung eines ausgerollten Hotfix nach main: Stand von Forgejo lesen bzw. den Pull-Request (erneut) anlegen. Mergt nie."""
+    """Rückführung eines ausgerollten Hotfix nach main: Stand vom Git-Server lesen bzw. den Pull-Request (erneut) anlegen. Mergt nie."""
     from ninja.errors import HttpError
 
     from . import services_backmerge as backmerge
@@ -2236,10 +2249,9 @@ def execute_release_deploy(
     eff_git_url, _ = resolve_repo(project=rel.project, application=rel.application)
     if eff_git_url:
         try:
-            from .services_forgejo import sync_release_milestone_to_forgejo, sync_release_to_forgejo_releases
-
-            sync_release_milestone_to_forgejo(rel, close_if_prod=True)
-            sync_release_to_forgejo_releases(rel)
+            server = git_server()
+            server.sync_milestone(rel, close_if_prod=True)
+            server.sync_release(rel)
         except Exception:
             pass
 
@@ -2275,10 +2287,10 @@ def sync_project_forgejo_endpoint(request, project_id: UUID):
 
     project = get_object_or_404(Project.objects.prefetch_related("stages", "threads", "tasks"), id=project_id)
     try:
-        return sync_project_with_forgejo(project)
+        return git_server().sync_project(project)
     except InvalidIssueTaskKind as exc:
         raise HttpError(422, str(exc)) from exc
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         raise HttpError(400, str(exc))
 
 

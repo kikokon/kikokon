@@ -79,7 +79,7 @@ class BackmergeTests(TestCase):
         self.a = ProjectRelease.objects.create(project=self.project, version="1.5.0", title="Winter", order=2)
         Task.objects.create(project=self.project, release=self.a, title="Fertig", status="DONE")
         self.forgejo = FakePulls()
-        patcher = patch("apps.projects.services_backmerge.requests")
+        patcher = patch("apps.git_server.forgejo.pulls.requests")
         req = patcher.start()
         self.addCleanup(patcher.stop)
         req.RequestException = Exception
@@ -92,6 +92,69 @@ class BackmergeTests(TestCase):
 
     def _stage_button(self):
         return self.client.post(f"/api/v1/projects/{self.project.id}/stages/{self.prod_stage.id}/deploy", content_type="application/json").json()
+
+    def test_number_from_another_server_does_not_lift_the_prod_lock(self):
+        self.forgejo.pulls[9] = {
+            "number": 9, "html_url": f"{FORGEJO}/team/tw/pulls/9", "state": "closed", "merged": True, "mergeable": True,
+            "head": {"ref": "feature"}, "base": {"ref": "main"},
+        }
+        self.hotfix.backmerge = {"number": 9, "url": "https://example.org/team/tw/pull/9", "state": "OPEN"}
+        self.assertEqual(backmerge.ensure_backmerge(self.hotfix)["state"], "OPEN")
+        self.assertEqual(len(self.forgejo.created), 1)
+
+    def test_merged_pull_with_deleted_branch_is_recognised(self):
+        self.forgejo.pulls[9] = {
+            "number": 9, "html_url": f"{FORGEJO}/team/tw/pulls/9", "state": "closed", "merged": True, "mergeable": True,
+            "head": {"ref": "refs/pull/9/head"}, "base": {"ref": "main"},
+        }
+        self.hotfix.backmerge = {"number": 9, "url": f"{FORGEJO}/team/tw/pulls/9", "state": "OPEN"}
+        self.assertEqual(backmerge.ensure_backmerge(self.hotfix)["state"], "MERGED")
+
+    def test_pull_moved_to_another_branch_does_not_lift_the_prod_lock(self):
+        self.forgejo.pulls[9] = {
+            "number": 9, "html_url": f"{FORGEJO}/team/tw/pulls/9", "state": "closed", "merged": True, "mergeable": True,
+            "head": {"ref": "refs/pull/9/head"}, "base": {"ref": "feature"},
+        }
+        self.hotfix.backmerge = {"number": 9, "url": f"{FORGEJO}/team/tw/pulls/9", "state": "OPEN"}
+        self.assertEqual(backmerge.ensure_backmerge(self.hotfix)["state"], "OPEN")
+
+    def test_case_of_the_address_does_not_matter(self):
+        self.forgejo.pulls[9] = {
+            "number": 9, "html_url": f"{FORGEJO}/Team/TW/pulls/9", "state": "closed", "merged": True, "mergeable": True,
+            "head": {"ref": "refs/pull/9/head"}, "base": {"ref": "main"},
+        }
+        self.hotfix.backmerge = {"number": 9, "url": f"{FORGEJO}/team/tw/pulls/9", "state": "OPEN"}
+        self.assertEqual(backmerge.ensure_backmerge(self.hotfix)["state"], "MERGED")
+
+    def test_saved_number_counts_only_for_the_own_pull(self):
+        """Der Branch ist nach dem Merge gelöscht, es bleiben Adresse und Release-ID."""
+        other = "https://code.example.net"
+        ours = f"Release: {self.hotfix.pk}"
+        for name, saved, body, head, state in (
+            ("gleiches Repo", f"{FORGEJO}/team/tw", "", {}, "MERGED"),
+            ("umbenannt", f"{FORGEJO}/team/alt", ours, {}, "MERGED"),
+            ("anderer Besitzer", f"{FORGEJO}/gruppe/tw", ours, {}, "MERGED"),
+            ("Webadresse geändert", "https://forge.example.com/team/tw", ours, {}, "MERGED"),
+            ("mit dem Repo umgezogen", f"{other}/team/tw", ours, {}, "MERGED"),
+            ("umbenannt, ohne Beleg", f"{FORGEJO}/team/alt", "", {}, "ERROR"),
+            ("anderes Repo", f"{FORGEJO}/team/anderes", "", {}, "ERROR"),
+            ("anderer Server, gleicher Pfad", f"{other}/team/tw", "", {}, "ERROR"),
+            ("anderes Release", f"{other}/team/tw", f"Release: {self.a.pk}", {}, "ERROR"),
+            ("Fork", f"{FORGEJO}/team/alt", ours, {"repo": {"full_name": "fremd/tw", "fork": True}}, "ERROR"),
+        ):
+            for server in ("", "forgejo"):
+                self.forgejo.fail_create = 404  # Den Branch gibt es nicht mehr.
+                self.forgejo.pulls[9] = {
+                    "number": 9, "html_url": f"{FORGEJO}/team/tw/pulls/9", "state": "closed", "merged": True, "mergeable": True,
+                    "head": {"ref": "refs/pull/9/head", **head}, "base": {"ref": "main", "repo": {"full_name": "team/tw"}}, "body": body,
+                }
+                self.hotfix.backmerge = {"number": 9, "url": f"{saved}/pulls/9", "state": "OPEN"}
+                with self.subTest(name, server=server), override_settings(GIT_SERVER=server):
+                    data = backmerge.ensure_backmerge(self.hotfix)
+                    self.assertEqual(data["state"], state)
+                    if state == "ERROR" and not head:
+                        self.assertIn(f"„Release: {self.hotfix.pk}“ in seine Beschreibung eintragen", data["message"])
+                        self.assertIn(data["message"], backmerge.prod_block_message(self.a))
 
     def test_pr_is_created_automatically_after_the_prod_deploy_and_never_merged(self):
         note = backmerge.after_hotfix_prod(self.hotfix)

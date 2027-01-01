@@ -108,6 +108,8 @@ from apps.ai_assistant.sandbox_service import (
     TaskWorktreeService, WorktreeMergeBlock, check_merge_worktree, ensure_worktree_idle, is_task_worktree,
     worker_for_worktree,
 )
+from apps.git_server import GitServerError, check_state, git_server, server_name
+from apps.git_server.config import git_server_config
 from apps.tasks.services_forgejo import serialize_pr_operations
 from apps.ai_assistant.skills_registry import (
     SUPERPOWERS_SKILLS,
@@ -2014,7 +2016,7 @@ def publish_task_worktree(
     task: Task, commit_message: Optional[str] = None, build_check: str = "", merge_remote: bool = False,
 ) -> Dict[str, Any]:
     """Pusht den Task-Zweig und legt den Pull-Request an (auch für den Automatiklauf)."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, create_or_update_pr, mark_task_approved
+    from apps.tasks.pr_approval import mark_task_approved
     from apps.projects.services_release_merge import task_merge_release
 
     phase_and_round = task.ui_phase, task.dummy_round_started_at
@@ -2025,6 +2027,9 @@ def publish_task_worktree(
         raise HttpError(423, "Task oder Projekt ist pausiert (Not-Aus).")
     if task.forgejo_pr_merged:
         raise HttpError(409, "Der Pull-Request des Tasks wurde bereits gemergt.")
+    if error := git_server_config().blocking_error:
+        # Vor dem Push prüfen, sonst läge der Zweig ohne Pull-Request auf dem Server.
+        return {"success": False, "pushed": False, "message": error}
     ensure_worktree_idle(task)
     service = TaskWorktreeService(auto_wake=True)
     pub = service.publish_branch(task, commit_message=commit_message, build_check=build_check, merge_remote=merge_remote)
@@ -2046,9 +2051,9 @@ def publish_task_worktree(
     try:
         release = task_merge_release(task)
         if release and base != (release.target_branch or "main"):
-            raise ForgejoSyncError("Der Worker hat den Zielbranch des Releases nicht bestätigt.")
-        pr = create_or_update_pr(task, branch, base, pub.get("head_sha") or "")
-    except ForgejoSyncError as exc:
+            raise GitServerError("Der Worker hat den Zielbranch des Releases nicht bestätigt.")
+        pr = git_server().publish_pull(task, branch, base, pub.get("head_sha") or "")
+    except GitServerError as exc:
         return {
             "success": False,
             "pushed": True,
@@ -2104,7 +2109,7 @@ def publish_task_worktree(
 @router.get("/worker/worktree/{task_id}/pr", response=WorktreePrOut)
 def get_task_pull_request(request, task_id: UUID):
     """Stand des Pull-Requests eines Tasks inkl. Mergebarkeit und CI-Status."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_ci_state, get_pr, is_current_pr_approved
+    from apps.tasks.pr_approval import is_current_pr_approved
     from apps.projects.services_release_merge import task_merge_release
     from apps.projects import services_apex_preview
     from . import automation, pr_previews
@@ -2114,12 +2119,12 @@ def get_task_pull_request(request, task_id: UUID):
     if not task.forgejo_pr_number:
         return {"exists": False, "message": "Noch kein Pull-Request (erst „Freigeben“)."}
     try:
-        pr = get_pr(task)
-    except ForgejoSyncError as exc:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
         return {"exists": True, "number": task.forgejo_pr_number, "url": task.forgejo_pr_url, "message": str(exc)}
     head_sha = pr.get("head_sha", "")
     ci = (
-        get_ci_state(task, head_sha, include_run_fallback=True)
+        check_state(task, head_sha, include_run_fallback=True)
         if pr.get("state") == "open"
         else {"state": "none", "description": ""}
     )
@@ -2164,13 +2169,12 @@ def get_task_pull_request(request, task_id: UUID):
 @router.get("/worker/worktree/{task_id}/pr/preview")
 def open_pr_preview(request, task_id: UUID):
     from apps.cicd.services import DeployConfigurationError
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_pr
     from . import pr_previews
 
     task = get_object_or_404(Task.objects.select_related("project", "application"), id=task_id)
     try:
-        url = pr_previews.live_url(task, get_pr(task))
-    except (ForgejoSyncError, DeployConfigurationError):
+        url = pr_previews.live_url(task, git_server().get_pull(task))
+    except (GitServerError, DeployConfigurationError):
         url = ""
     if not url:
         raise HttpError(404, "Für diesen PR-Stand ist keine aktive Web-Vorschau verfügbar.")
@@ -2183,16 +2187,15 @@ def open_pr_preview(request, task_id: UUID):
 @allow_roles(ROLES_ALL_WRITE)
 def start_apex_pr_preview(request, task_id: UUID):
     from apps.projects import services_apex, services_apex_preview
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_pr
 
     task = get_object_or_404(Task, id=task_id)
     if not task.forgejo_pr_number:
         raise HttpError(409, "Für diesen Task gibt es keinen Pull-Request.")
     try:
-        return 202, services_apex_preview.start(task, get_pr(task))
+        return 202, services_apex_preview.start(task, git_server().get_pull(task))
     except services_apex.ApexJobError as exc:
         raise HttpError(exc.status, str(exc)) from exc
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         raise HttpError(502, str(exc)) from exc
 
 
@@ -2224,7 +2227,7 @@ def get_task_pull_request_merge_check(request, task_id: UUID):
 @allow_roles(ROLES_PO_ADMIN, message="Pull-Request mergen erfordert die Rolle PRODUCT_OWNER oder ADMIN.")
 @serialize_pr_operations
 def merge_task_pull_request(request, task_id: UUID, allow_pending_ci: bool = False):
-    """Mergt den freigegebenen Pull-Request des Tasks auf Forgejo."""
+    """Mergt den freigegebenen Pull-Request des Tasks."""
     import json
 
     body_opts = WorktreeMergeIn(allow_pending_ci=allow_pending_ci)
@@ -2254,17 +2257,14 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
     """Prüft und mergt den PR. Aufrufer halten die gemeinsame PR-Sperre."""
     from apps.projects.services_release_merge import check_current_merge_scope, ensure_task_merge_release
     from apps.tasks.overlap import merge_check_state, record_merge_override
-    from apps.tasks.services_forgejo import (
-        ForgejoSyncError, awaiting_sync_evidence, get_ci_state, get_pr_settled, is_current_pr_approved, merge_pr,
-        record_linked_pr_approval,
-    )
+    from apps.tasks.pr_approval import awaiting_sync_evidence, is_current_pr_approved, record_linked_pr_approval
 
     if task.is_paused or (task.project and getattr(task.project, "is_paused", False)):
         raise HttpError(423, "Task oder Projekt ist pausiert (Not-Aus).")
     release = ensure_task_merge_release(task)
     try:
-        pr = get_pr_settled(task)
-    except ForgejoSyncError as exc:
+        pr = git_server().get_settled_pull(task)
+    except GitServerError as exc:
         raise HttpError(400, str(exc))
     if release and pr["base_ref"] != (release.target_branch or "main"):
         raise HttpError(409, "Der Pull-Request zielt nicht auf den Zielbranch des Releases.")
@@ -2279,7 +2279,7 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
             f"PR #{pr['number']} hat einen Konflikt mit main. Bitte „Mit main abgleichen“ und danach erneut „Freigeben“.",
         )
     if pr["mergeable"] is not True:
-        raise HttpError(409, "Forgejo hat die Mergebarkeit noch nicht bestätigt.")
+        raise HttpError(409, f"{server_name()} hat die Mergebarkeit noch nicht bestätigt.")
     awaiting_evidence = awaiting_sync_evidence(task, pr)
     if not awaiting_evidence and not is_current_pr_approved(task, pr):
         raise HttpError(409, "Bitte den aktuellen Pull-Request-Stand in KIKokon freigeben.")
@@ -2296,7 +2296,7 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
                 "Bitte Begründung für die bewusste Übernahme nach main angeben (mind. 10 Zeichen).",
             )
 
-    ci = get_ci_state(task, pr.get("head_sha", ""))
+    ci = check_state(task, pr.get("head_sha", ""))
     if (task.sync_ci_required or (task.forgejo_pr_approval or {}).get("after_sync")) and ci["state"] == "pending":
         raise HttpError(409, "Nach dem Abgleich ist für den aktuellen PR-Stand eine grüne CI erforderlich.")
     if ci["state"] == "failure":
@@ -2305,7 +2305,8 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
         wait_hint = "Bitte warten." if release else "Bitte warten oder bewusst trotzdem mergen."
         raise HttpError(409, f"Die CI-Prüfung läuft noch. {wait_hint}")
     if ci["state"] not in ("success", "none", "pending"):
-        raise HttpError(409, "Der CI-Status des Pull-Requests konnte nicht bestätigt werden.")
+        reason = f" {ci['description']}" if ci.get("unsupported") else ""
+        raise HttpError(409, f"Der CI-Status des Pull-Requests konnte nicht bestätigt werden.{reason}")
     # Repo ohne CI-Status: der Prüflauf im Worktree ist der Nachweis (7.3). Ohne Nachweis hält der Merge an.
     no_evidence_override = False
     if ci["state"] == "none":
@@ -2336,8 +2337,8 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
         if awaiting_evidence:
             record_linked_pr_approval(task, pr, actor, evidence_checked=True)
         task = check_current_merge_scope(task, pr)
-        merge_pr(task, pr["head_sha"])
-    except ForgejoSyncError as exc:
+        git_server().merge_pull(task, pr["head_sha"])
+    except GitServerError as exc:
         raise HttpError(409, str(exc))
     if not stage3["ok_to_merge"] and body_opts.override_stage3:
         record_merge_override(task, body_opts.override_reason, stage3, actor=actor)
@@ -2354,19 +2355,17 @@ def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor
 
 def _verify_context(task_id: UUID):
     """Task, Stand des Pull-Requests und CI-Status für den Prüflauf."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_ci_state, get_pr
-
     task = get_object_or_404(Task.objects.select_related("project", "release"), id=task_id)
     if not task.forgejo_pr_number:
         raise HttpError(409, "Noch kein Pull-Request (erst „Freigeben“).")
     try:
-        pr = get_pr(task)
-    except ForgejoSyncError as exc:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
         raise HttpError(502, str(exc))
     if pr.get("merged") or pr.get("state") != "open":
         raise HttpError(409, "Der Pull-Request ist nicht mehr offen.")
     sha = pr.get("head_sha", "")
-    return task, sha, get_ci_state(task, sha)
+    return task, sha, check_state(task, sha)
 
 
 @router.get("/worker/worktree/{task_id}/verify", response=Dict[str, Any])
@@ -2509,6 +2508,8 @@ def sync_task_worktree_with_main(request, task_id: UUID, cli: Optional[str] = No
     git_url, repo = task_repo(task)
     if not repo and not git_url:
         raise HttpError(400, "Weder an der Anwendung noch am Projekt ist ein „Lokaler Repo-Pfad (Worker)“ eingetragen.")
+    if error := git_server_config().blocking_error:
+        raise HttpError(409, error)
     reconcile_stale_pending_runs()
     if AgentExecutionRun.objects.filter(task=task, status="PENDING").exists():
         raise HttpError(409, "Für diesen Task läuft bereits eine KI-Umsetzung.")

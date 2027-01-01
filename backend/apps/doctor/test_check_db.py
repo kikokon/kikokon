@@ -61,7 +61,8 @@ class CheckDbTests(TestCase):
         runbook = (root / "docs/betrieb/runbook-kikokon-reagiert-nicht.md").read_text(encoding="utf-8")
         with patch("django.db.migrations.executor.MigrationExecutor.migration_plan", return_value=[object()]):
             report, _ = self.check_db(2)
-        self.assertEqual(report.keys(), example.keys())
+        # Der Git-Server steht getrennt: Ein älterer doctor kennt nur genau sechs Punkte.
+        self.assertEqual(report.keys() - {"zusatz"}, example.keys())
         self.assertEqual(report["version"], example["version"])
         for field in example:
             self.assertIs(type(report[field]), type(example[field]))
@@ -73,6 +74,36 @@ class CheckDbTests(TestCase):
                 self.assertIs(type(point[field]), type(sample[field]))
             if "runbook" in point:
                 self.assertIn(f'id="{point["runbook"]}"', runbook)
+
+    def test_git_server_is_reported_separately_with_fixed_texts(self):
+        contract = json.loads(
+            (Path(__file__).resolve().parents[3] / "contracts/doctor/git-server.json").read_text(encoding="utf-8")
+        )
+        forgejo = {"FORGEJO_BASE_URL": "https://git.example.org", "FORGEJO_API_TOKEN": self.key}
+        github = {"GITHUB_API_BASE_URL": "https://api.git.example.org", "GITHUB_API_TOKEN": self.key}
+        cases = (
+            ("", {"FORGEJO_BASE_URL": "", "FORGEJO_API_TOKEN": ""}, None),
+            ("", forgejo, None),
+            ("forgejo", forgejo, None),
+            ("forgejo", {**forgejo, "FORGEJO_API_TOKEN": ""}, 0),
+            ("forgejo", {**forgejo, "FORGEJO_BASE_URL": ""}, 1),
+            ("github", {**github, "GITHUB_API_BASE_URL": ""}, 2),
+            ("github", {**github, "GITHUB_API_TOKEN": ""}, 3),
+            ("github", github, 4),
+            (self.username, forgejo, 5),
+            ("github", {**github, "GITHUB_API_BASE_URL": "http://api.git.example.org"}, 6),
+        )
+        self.assertEqual({index for *_, index in cases if index is not None}, set(range(len(contract["fehler"]))))
+        for server, values, index in cases:
+            with self.subTest(server=server, index=index), override_settings(GIT_SERVER=server, **values):
+                report, _ = self.check_db()
+                expected = {"id": "git_server", "stufe": "ok", "meldung": contract["ok"]}
+                if index is not None:
+                    expected.update(
+                        stufe="fehler", meldung=contract["fehler"][index],
+                        naechster_schritt=contract["naechster_schritt"], runbook=contract["runbook"],
+                    )
+                self.assertEqual(report["zusatz"], [expected])
 
     def test_pending_migrations_are_errors(self):
         with patch("django.db.migrations.executor.MigrationExecutor.migration_plan", return_value=[object()]):

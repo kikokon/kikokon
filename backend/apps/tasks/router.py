@@ -25,7 +25,9 @@ from apps.tasks.schemas import (
     YamlValidationRequest, YamlValidationResponse
 )
 from apps.tasks.services import validate_yaml_content
-from apps.tasks.services_forgejo import sync_task_to_forgejo, ForgejoSyncError, serialize_pr_operations
+from apps.git_server import GitServerError, git_server
+from apps.tasks.pr_approval import record_linked_pr_approval
+from apps.tasks.services_forgejo import serialize_pr_operations
 from apps.ai_assistant.freshness import ALREADY_DONE_MARKER, REDESIGN_MARKER
 from config.actor import actor_name
 
@@ -893,8 +895,8 @@ def sync_task_forgejo_endpoint(request, task_id: UUID):
         id=task_id,
     )
     try:
-        task = sync_task_to_forgejo(task)
-    except ForgejoSyncError as exc:
+        task = git_server().sync_task(task)
+    except GitServerError as exc:
         raise HttpError(400, str(exc))
     return _enrich_task_out(task, with_counts=True)
 
@@ -1083,7 +1085,6 @@ def approve_linked_task_pr(request, task_id: UUID, payload: LinkedPrApprovalIn):
     from apps.ai_assistant.sandbox_service import ensure_worktree_idle
     from apps.cicd.services_forgejo import FINAL_TASK_STATUSES
     from apps.projects.services_release_merge import ensure_task_merge_release
-    from apps.tasks.services_forgejo import get_pr, record_linked_pr_approval
 
     if request.tw_role not in ("PRODUCT_OWNER", "ADMIN"):
         raise HttpError(403, "Die PR-Freigabe erfordert die Rolle PRODUCT_OWNER oder ADMIN.")
@@ -1097,7 +1098,7 @@ def approve_linked_task_pr(request, task_id: UUID, payload: LinkedPrApprovalIn):
         raise HttpError(409, "Für diesen Task ist der angezeigte Pull-Request nicht mehr offen oder verknüpft.")
 
     try:
-        pr = get_pr(task)
+        pr = git_server().get_pull(task)
         if pr["state"] != "open" or pr["merged"]:
             raise HttpError(409, "Der Pull-Request ist nicht mehr offen.")
         if pr["base_ref"] != (release.target_branch or "main"):
@@ -1106,7 +1107,7 @@ def approve_linked_task_pr(request, task_id: UUID, payload: LinkedPrApprovalIn):
             raise HttpError(409, "Der Pull-Request-Stand hat sich geändert. Bitte den aktualisierten Stand prüfen.")
         ensure_worktree_idle(task)
         record_linked_pr_approval(task, pr, actor_name(request))
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         raise HttpError(400, str(exc)) from exc
     return {"message": f"Stand von PR #{pr['number']} freigegeben."}
 

@@ -41,7 +41,7 @@ class StageVersionTests(TestCase):
             (STAGING, MAIN): [merge(14), {"commit": {"message": "fix: y"}}],
         }
         self.calls = []
-        for target in ("apps.cicd.services.requests.get", "apps.cicd.services_stage_version.requests.get"):
+        for target in ("apps.cicd.services.requests.get", "apps.git_server.forgejo.pulls.requests.get"):
             patcher = patch(target, side_effect=self.fake_get)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -131,12 +131,13 @@ class StageVersionTests(TestCase):
         def without_status(url, **kwargs):
             return MagicMock(status_code=500) if url.endswith("/status") else plain(url, **kwargs)
 
-        with patch("apps.cicd.services_stage_version.requests.get", side_effect=without_status):
+        with patch("apps.git_server.forgejo.pulls.requests.get", side_effect=without_status):
             data = self.load()
         self.assertEqual((data["base_version"], data["stage_update_failed"]), ("DRAFT-1", False))
 
     def test_second_call_uses_the_cache(self):
         self.load()
+        self.assertEqual(sum(url.endswith(f"/commits/{MAIN}/status") for url in self.calls), 1)
         before = len(self.calls)
         self.load()
         self.assertEqual(len(self.calls), before)

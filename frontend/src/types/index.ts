@@ -3559,6 +3559,12 @@ export interface NotificationDeliveryRow {
   titel: string;
 }
 
+export interface GitServerStatus {
+  server: '' | 'forgejo' | 'github';
+  error: string;
+  values: { name: string; is_set: boolean }[];
+}
+
 /** TW-417: Web-Push – Anmeldung dieses Geräts (Einstellungen > Meine Einstellungen > Meine Geräte) */
 export interface WebPushConfig {
   verfuegbar: boolean;

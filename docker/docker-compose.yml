@@ -41,6 +41,9 @@ services:
       # Datenbank (TW-497): leer = SQLite im Daten-Volume. Mit --profile postgres auf den Dienst unten zeigen:
       # postgresql://kikokon:<POSTGRES_PASSWORD>@postgres:5432/kikokon (Vorlage: deploy/compose.env.example).
       - DATABASE_URL=${DATABASE_URL:-}
+      - GIT_SERVER=${GIT_SERVER:-}
+      - GITHUB_API_BASE_URL=${GITHUB_API_BASE_URL:-}
+      - GITHUB_API_TOKEN=${GITHUB_API_TOKEN:-}
       - FORGEJO_BASE_URL=${FORGEJO_BASE_URL:-}
       - FORGEJO_API_TOKEN=${FORGEJO_API_TOKEN:-}
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
@@ -53,9 +56,9 @@ services:
       - KIKOKON_SCALING_TOKEN=${KIKOKON_SCALING_TOKEN:-}
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLLAMA_DEFAULT_MODEL=llama3:latest
-      # Deploy-Knopf: Backend ruft die HTTP-API von Watchtower im selben Stack auf
+      # Das Backend prüft damit beim Start, ob Watchtower im selben Stack läuft
       - WATCHTOWER_API_URL=http://watchtower:8080
-      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:-}
       # Notausgang bei Stoerungen des Schreibschutzes: nur voruebergehend auf "off" setzen (docs/installation.md, Abschnitt 3.12).
       - KIKOKON_WRITE_PROTECTION=${KIKOKON_WRITE_PROTECTION:-}
     volumes:
@@ -93,7 +96,7 @@ services:
     # TW-565: Standard-Bindung nur auf Loopback (127.0.0.1:80). Erst nach der Ersteinrichtung bewusst
     # per KIKOKON_BIND_HOST=0.0.0.0 (oder einer konkreten LAN-IP) fürs Netz öffnen.
     ports:
-      - "${KIKOKON_BIND_HOST:-127.0.0.1}:80:80"
+      - "${KIKOKON_BIND_HOST:-127.0.0.1}:80:8080"
     depends_on:
       backend:
         condition: service_healthy
@@ -128,17 +131,74 @@ services:
       retries: 6
       start_period: 30s
 
-  # Watchtower: Image-Updates per Deploy-Knopf (HTTP-API). Ersatz für Stack-Webhooks aus Portainer BE.
+  # Optionaler Git-Server (TW-661), nur mit `docker compose --profile forgejo ...`. Repos, Einstellungen und
+  # SQLite-Datenbank liegen im Volume kikokon_forgejo. Ohne Watchtower-Label: Forgejo wird nie von selbst
+  # aktualisiert, sondern von Hand nach einer Sicherung.
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:${FORGEJO_IMAGE_TAG:-FORGEJO_IMAGE_TAG-fehlt}-rootless
+    container_name: kikokon-forgejo
+    profiles: ["forgejo"]
+    restart: unless-stopped
+    # Pflichtwerte werden hier geprüft, damit Installationen ohne Forgejo sie nicht brauchen (siehe postgres).
+    # Ohne eigenen SECRET_KEY nähme Forgejo einen öffentlich bekannten Wert.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        fehlt() { echo "[KIKokon] $$1 ist leer: Wert in der Stack-Umgebung setzen (deploy/compose.env.example)." >&2; exit 1; };
+        [ -n "$$FORGEJO__server__ROOT_URL" ] || fehlt FORGEJO_BASE_URL;
+        [ -n "$$FORGEJO__security__SECRET_KEY" ] || fehlt FORGEJO_SECRET_KEY;
+        [ -n "$$FORGEJO_HTTP_PORT" ] || fehlt FORGEJO_HTTP_PORT;
+        [ "$$FORGEJO__database__DB_TYPE" != postgres ] || [ -n "$$FORGEJO__database__PASSWD" ] || fehlt FORGEJO_DB_PASSWORD;
+        exec /usr/bin/dumb-init -- /usr/local/bin/docker-entrypoint.sh
+    environment:
+      # Browser, Backend und Worker müssen dieselbe Adresse benutzen, deshalb nicht localhost.
+      - FORGEJO__server__ROOT_URL=${FORGEJO_BASE_URL:-}
+      - FORGEJO__server__DISABLE_SSH=true
+      - FORGEJO__security__INSTALL_LOCK=true
+      - FORGEJO__security__SECRET_KEY=${FORGEJO_SECRET_KEY:-}
+      - FORGEJO__service__DISABLE_REGISTRATION=true
+      # Leer = SQLite im Volume. Mit PostgreSQL immer eine eigene Datenbank, nie die von KIKokon.
+      - FORGEJO__database__DB_TYPE=${FORGEJO_DB_TYPE:-sqlite3}
+      - FORGEJO__database__HOST=${FORGEJO_DB_HOST:-}
+      - FORGEJO__database__NAME=${FORGEJO_DB_NAME:-}
+      - FORGEJO__database__USER=${FORGEJO_DB_USER:-}
+      - FORGEJO__database__PASSWD=${FORGEJO_DB_PASSWORD:-}
+      - FORGEJO__database__SSL_MODE=${FORGEJO_DB_SSL_MODE:-disable}
+      # Webhooks an KIKokon im selben Stack (http://backend:8000/...). Andere interne Ziele bleiben gesperrt.
+      - FORGEJO__webhook__ALLOWED_HOST_LIST=external,backend
+      - FORGEJO_HTTP_PORT=${FORGEJO_HTTP_PORT:-}
+    ports:
+      - "${FORGEJO_BIND_HOST:-127.0.0.1}:${FORGEJO_HTTP_PORT:-}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    volumes:
+      - kikokon_forgejo:/var/lib/gitea
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # Watchtower: Image-Updates, automatisch alle 5 Minuten. Ersatz für Stack-Webhooks aus Portainer BE.
   watchtower:
     image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
     container_name: kikokon-watchtower
+    # Nur mit COMPOSE_PROFILES=updates, denn der Docker-Socket gibt volle Rechte auf dem Rechner (TW-871).
+    # Braucht WATCHTOWER_API_TOKEN, ohne Token beendet sich Watchtower. Compose prüft Pflichtwerte auch in
+    # inaktiven Profilen, deshalb steht hier kein ${...:?}.
+    profiles: ["updates"]
     restart: unless-stopped
-    command: --http-api-update
+    command: --http-api-update --http-api-periodic-polls
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:-}
       - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_POLL_INTERVAL=300 # Prüft alle 5 Minuten auf neue Images
       - WATCHTOWER_LABEL_ENABLE=true
 
 volumes:
@@ -151,3 +211,6 @@ volumes:
   kikokon_pgdata:
     # Nur mit --profile postgres in Gebrauch. Name per KIKOKON_PGDATA_VOLUME änderbar.
     name: ${KIKOKON_PGDATA_VOLUME:-kikokon_pgdata}
+  kikokon_forgejo:
+    # Nur mit --profile forgejo in Gebrauch. Name per KIKOKON_FORGEJO_VOLUME änderbar.
+    name: ${KIKOKON_FORGEJO_VOLUME:-kikokon_forgejo}

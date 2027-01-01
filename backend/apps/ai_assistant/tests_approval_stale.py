@@ -139,6 +139,30 @@ class ApprovalStaleMergeHaltTests(TestCase):
         self.assertNotIn("merge", run.halt_actions)
         self.assertEqual(run.halt_actions, ["resume", "cancel"])
 
+    @patch("apps.tasks.services_forgejo.requests")
+    def test_unreadable_ci_never_offers_or_grants_the_approval(self, req):
+        run = self._create_ci_wait_run()
+        req.get.side_effect = lambda url, **_: _resp(200, _forgejo_pr(SHA_NEW)) if "/pulls/" in url else _resp(500, {})
+        automation._merge_halt(run, self.task, 542, "CI nicht lesbar.")
+        run.refresh_from_db()
+        self.assertEqual(run.halt_code, "APPROVAL_STALE")
+        self.assertNotIn("approve_current_head", run.halt_actions)
+
+        run = AutomationRun.objects.get(pk=run.pk)
+        run.state, run.step = "ACTIVE", "CI_WAIT"
+        with patch("apps.ai_assistant.automation._approve_pr_head_locked") as approve:
+            automation._reapprove_current_pr_head(run, self.task, dict(run.context), {"head_sha": SHA_NEW})
+        approve.assert_not_called()
+
+    @patch("apps.tasks.services_forgejo.requests")
+    def test_situation_names_the_ci_state_of_the_current_head(self, req):
+        from apps.ai_assistant.situation_service import _pr_lines
+
+        req.get.side_effect = lambda url, **_: (
+            _resp(200, _forgejo_pr(SHA_NEW)) if "/pulls/" in url else _resp(200, _green_ci()) if SHA_NEW in url else _resp(404, {})
+        )
+        self.assertIn("CI success", _pr_lines(self.project)[0])
+
     @patch("apps.ai_assistant.automation.run_in_background")
     @patch("apps.tasks.services_forgejo.requests")
     def test_approve_current_head_action_runs_async_updates_approval_and_reaches_merge_ready(self, req, bg):

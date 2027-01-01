@@ -956,11 +956,11 @@ def _newer_run(task, head_sha: str, replaces: Optional[str]) -> Optional[VerifyR
 
 def _ensure_current_head(task, head_sha: str) -> None:
     """Ein verspäteter Aufruf mit altem Stand darf den wartenden Prüflauf des aktuellen Stands nicht beenden."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_pr
+    from apps.git_server import GitServerError, git_server
 
     try:
-        current = (get_pr(task) or {}).get("head_sha")
-    except ForgejoSyncError as exc:
+        current = (git_server().get_pull(task) or {}).get("head_sha")
+    except GitServerError as exc:
         raise VerifyError(f"Der Stand des Pull-Requests ist nicht lesbar: {exc}") from exc
     if current != head_sha:
         raise VerifyError("Der Pull-Request hat inzwischen einen anderen Stand. Bitte die Seite neu laden.")

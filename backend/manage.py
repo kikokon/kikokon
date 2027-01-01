@@ -5,6 +5,9 @@ import sys
 
 def main():
     """Run administrative tasks."""
+    # `docker exec` läuft als root, KIKokon selbst als Mitglied der Gruppe 0. Neue Dateien bleiben so für beide beschreibbar.
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        os.umask(0o002)
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
     try:
         from django.core.management import execute_from_command_line

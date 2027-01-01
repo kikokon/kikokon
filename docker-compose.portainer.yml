@@ -2,16 +2,18 @@
 # Beinhaltet:
 # 1. KIKokon Backend (Port 8008)
 # 2. KIKokon Web UI Frontend (Port 3080)
-# 3. Watchtower: Redeployment bei neuen Container-Images, automatisch alle 5 Minuten und sofort
-#    über den Deploy-Knopf (HTTP-API). Ersatz für Stack-Webhooks, die es nur in Portainer BE gibt.
-#    Erforderliche Stack-Umgebungsvariable in Portainer: WATCHTOWER_API_TOKEN (beliebiges langes Zufallspasswort)
+# 3. Watchtower: Redeployment bei neuen Container-Images, automatisch alle 5 Minuten.
+#    Ersatz für Stack-Webhooks, die es nur in Portainer BE gibt.
+#    Nur mit diesen Stack-Umgebungsvariablen in Portainer: COMPOSE_PROFILES=updates und
+#    WATCHTOWER_API_TOKEN (beliebiges langes Zufallspasswort)
 # 4. Optional: Gemini-Gateway (Google Gemini API Worker)
 #
 # Vorlage ohne Hostnamen, Adressen und Kontonamen (TW-430). Eigene Werte (Image-Registry, Hosts,
 # Tokens) als Stack-Umgebungsvariablen setzen; Vorlage dafür: deploy/compose.env.example.
 #
 # TW-491/TW-505: KIKokon-Namen (Images kikokon-*, Container kikokon-*, Variablen KIKOKON_*).
-# Die Volume-Namen bleiben unverändert (Daten!).
+# Die beiden Daten-Volumes legst du vorher selbst an und nennst sie in KIKOKON_DATA_VOLUME und KIKOKON_DOCS_VOLUME.
+# Bestehende Installationen tragen dort ihre bisherigen Namen ein und behalten so ihre Daten.
 # Ohne KIKOKON_IMAGE_REGISTRY kommen die öffentlichen Images aus ghcr.io/kikokon (TW-500, Standard für
 # Fremdinstallationen). Eigene Registry: KIKOKON_IMAGE_REGISTRY setzen. Der Rückfall ist bewusst nicht als
 # ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
@@ -59,10 +61,14 @@ services:
       - KIKOKON_SECRETS_KEY=${KIKOKON_SECRETS_KEY:-}
       - APEX_PREVIEW_APP_ID_BASE=${APEX_PREVIEW_APP_ID_BASE:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-${OLLAMA_HOST:-}}
-      # Deploy-Knopf: Backend ruft Watchtower über Loopback auf (da Backend im host-Netz läuft)
+      # Das Backend prüft damit beim Start, ob Watchtower läuft (über Loopback, da es im host-Netz läuft)
       - WATCHTOWER_API_URL=http://127.0.0.1:8085
-      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:-}
       # Forgejo Sync & Webhooks (vor dem Ausrollen WEBHOOK_SECRET in Portainer und in Forgejo/CI setzen; ohne Secret HTTP 401)
+      # Git-Server: leer oder forgejo. Mit github bisher nur Repos verbinden sowie Issues und Meilensteine abgleichen.
+      - GIT_SERVER=${GIT_SERVER:-}
+      - GITHUB_API_BASE_URL=${GITHUB_API_BASE_URL:-}
+      - GITHUB_API_TOKEN=${GITHUB_API_TOKEN:-}
       - FORGEJO_BASE_URL=${FORGEJO_BASE_URL:-}
       - FORGEJO_API_TOKEN=${FORGEJO_API_TOKEN:-}
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
@@ -82,9 +88,8 @@ services:
       - IMAC_WORKER_TOKEN=${IMAC_WORKER_TOKEN:-}
       - IMAC_WORKER_HOST=${IMAC_WORKER_HOST:-}
     volumes:
-      # Volume-Namen bewusst unverändert (bestehende Daten, kein Umbenennen ohne Datenübernahme)
-      - threadweaver-data:/app/data
-      - threadweaver-docs:/app/docs
+      - kikokon_data:/app/data
+      - kikokon_docs:/app/docs
       - kikokon_doctor:/protokoll
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
@@ -95,7 +100,7 @@ services:
     container_name: kikokon-frontend
     restart: unless-stopped
     ports:
-      - "3080:80"
+      - "3080:8080"
     environment:
       # Adresse, unter der der Frontend-Container das Backend (host-Netz, Port 8008) erreicht,
       # z. B. http://kikokon.example.org:8008 – wird nur zur Laufzeit von nginx gelesen.
@@ -111,16 +116,20 @@ services:
   watchtower:
     image: nickfedor/watchtower:1.25.1@sha256:9d46211c4dcdb089b8a7e5245feb4be86e5c7c8ea099c13366cbd73db46106b6
     container_name: watchtower
+    # Nur mit COMPOSE_PROFILES=updates, denn der Docker-Socket gibt volle Rechte auf dem Rechner (TW-871).
+    # Braucht WATCHTOWER_API_TOKEN, ohne Token beendet sich Watchtower. Compose prüft Pflichtwerte auch in
+    # inaktiven Profilen, deshalb steht hier kein ${...:?}.
+    profiles: ["updates"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:8085:8080"
-    # --http-api-update: Update per POST /v1/update (Deploy-Knopf)
+    # --http-api-update: HTTP-API (POST /v1/update), KIKokon prüft darüber beim Start die Erreichbarkeit
     # --http-api-periodic-polls: das 5-Minuten-Polling läuft zusätzlich weiter
     command: --http-api-update --http-api-periodic-polls
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:?Bitte WATCHTOWER_API_TOKEN als Stack-Umgebungsvariable setzen}
+      - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:-}
       - WATCHTOWER_CLEANUP=true
       - WATCHTOWER_POLL_INTERVAL=300 # Prüft alle 5 Minuten auf neue Images
       - WATCHTOWER_INCLUDE_STOPPED=false
@@ -132,8 +141,11 @@ services:
 volumes:
   kikokon_doctor:
     name: ${KIKOKON_DOCTOR_LOG_VOLUME:-kikokon_doctor}
-  # TW-491: Volume-Schlüssel bleiben (Compose-Projektname + Schlüssel = vorhandenes Daten-Volume).
-  threadweaver-data:
-    driver: local
-  threadweaver-docs:
-    driver: local
+  # external: Der Stack legt diese Volumes nie selbst an und löscht sie nie. Fehlt ein Name oder gibt es das Volume
+  # nicht, startet er nicht. Ob es das richtige Volume ist, prüft Docker nicht: die beiden Namen nicht vertauschen.
+  kikokon_data:
+    external: true
+    name: ${KIKOKON_DATA_VOLUME:?Name des Daten-Volumes fehlt (neu Abschnitt 3, bestehend Abschnitt 6 in docs/installation/raspberry-pi-portainer.md)}
+  kikokon_docs:
+    external: true
+    name: ${KIKOKON_DOCS_VOLUME:?Name des Dokumenten-Volumes fehlt (neu Abschnitt 3, bestehend Abschnitt 6 in docs/installation/raspberry-pi-portainer.md)}

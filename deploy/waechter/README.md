@@ -92,7 +92,7 @@ kikokon doctor restart backend --dry-run
 | `kikokon doctor bericht` | gibt Prüfergebnis, Logs und Anleitung geschwärzt als Text aus, z. B. für eine KI; ändert und verschickt nichts |
 | `kikokon doctor restart backend\|frontend\|postgres` | startet den Container neu und wartet, bis der Dienst antwortet |
 | `kikokon doctor start backend\|frontend\|postgres` | startet einen gestoppten Container |
-| `kikokon doctor backup` | legt eine geprüfte Sicherung der Datenbank in `KIKOKON_BACKUP_DIR` ab |
+| `kikokon doctor backup` | legt eine geprüfte Sicherung der Datenbank in `KIKOKON_BACKUP_DIR` ab, dazu Repos und Datenbank eines mitgelieferten Forgejo (steht dabei kurz still) |
 | `kikokon doctor restore <Datei>` | spielt eine Sicherung zurück, sichert vorher den jetzigen Stand und stellt ihn bei einem Fehler wieder her |
 | `kikokon doctor update` | ersetzt das Programm durch das aus dem Wächter-Container, siehe [Programm aktualisieren](#programm-aktualisieren) |
 | `kikokon doctor runs [--abort ID\|--reset ID]` | zeigt hängende Läufe an, bricht einen ab oder setzt ihn zurück |

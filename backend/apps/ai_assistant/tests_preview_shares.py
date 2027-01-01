@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from apps.git_server import GitServerError
 from apps.projects.models import Application, Project, ProjectApplication, ProjectStage
 from apps.projects.models_apex import ApexPreview
 from apps.tasks.models import Task
@@ -181,13 +182,16 @@ class PreviewShareTests(TestCase):
         )
         pr = {"number": 12, "head_sha": slot.commit_sha, "state": "open", "merged": False}
         with (
-            patch("apps.ai_assistant.preview_share_router.get_pr", return_value=pr),
+            patch("apps.git_server.forgejo.pulls.get_pr", return_value=pr),
             patch("apps.ai_assistant.pr_previews._worker", return_value={
                 "success": True, "running": True, "slug": slot.slug, "commit_sha": slot.commit_sha,
                 "preview_url": "http://preview.test:3101", "feedback_enabled": False,
             }) as worker,
         ):
             endpoint = f"{BASE}/pr/{task.pk}"
+            with patch("apps.git_server.forgejo.pulls.get_pr", side_effect=GitServerError("weg")):
+                response = self.client.post(endpoint, self.payload, content_type="application/json", **AUTH)
+            self.assertEqual((response.status_code, response.json()["detail"]), (409, "Die PR-Vorschau ist nicht erreichbar."))
             response = self.client.post(endpoint, self.payload, content_type="application/json", **AUTH)
             self.assertEqual(response.status_code, 409)
             worker.return_value["feedback_enabled"] = True
@@ -223,7 +227,7 @@ class PreviewShareTests(TestCase):
         )
         endpoint = f"{BASE}/pr/{task.pk}"
         pr = {"number": 12, "head_sha": preview.commit_sha, "state": "open", "merged": False}
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value=pr):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value=pr):
             data, token = self.create_share(endpoint)
         parts = urlsplit(data["url"])
         self.assertEqual(parts._replace(fragment="").geturl(), "https://preview.test/ords/f?p=9100")
@@ -238,13 +242,13 @@ class PreviewShareTests(TestCase):
         self.assertEqual(self.client.get(endpoint, **AUTH).json()[0]["id"], data["id"])
         self.assertEqual(self.client.get(self.endpoint, **AUTH).json(), [])
 
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value={**pr, "head_sha": "b" * 40}):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value={**pr, "head_sha": "b" * 40}):
             response = self.client.post(endpoint, self.payload, content_type="application/json", **AUTH)
             self.assertEqual(response.status_code, 409)
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value={**pr, "head_sha": None}):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value={**pr, "head_sha": None}):
             response = self.client.post(endpoint, self.payload, content_type="application/json", **AUTH)
             self.assertEqual(response.status_code, 409)
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value={**pr, "state": "closed"}):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value={**pr, "state": "closed"}):
             response = self.client.post(endpoint, self.payload, content_type="application/json", **AUTH)
             self.assertEqual(response.status_code, 409)
 
@@ -258,7 +262,7 @@ class PreviewShareTests(TestCase):
         preview.commit_sha = "b" * 40
         preview.save(update_fields=["commit_sha"])
         self.assertEqual(self.feedback(token).status_code, 401)
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value={**pr, "head_sha": preview.commit_sha}):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value={**pr, "head_sha": preview.commit_sha}):
             _, new_token = self.create_share(endpoint)
         preview.cleanup_requested = True
         preview.save(update_fields=["cleanup_requested"])
@@ -278,6 +282,6 @@ class PreviewShareTests(TestCase):
             commit_sha="a" * 40, status="ready", next_attempt_at=timezone.now(),
         )
         pr = {"number": 12, "head_sha": preview.commit_sha, "state": "open", "merged": False}
-        with patch("apps.ai_assistant.preview_share_router.get_pr", return_value=pr):
+        with patch("apps.git_server.forgejo.pulls.get_pr", return_value=pr):
             _, token = self.create_share(f"{BASE}/pr/{task.pk}")
         self.assertEqual(self.feedback(token).status_code, 201)

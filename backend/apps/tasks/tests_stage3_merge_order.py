@@ -143,7 +143,7 @@ class Stage3MergeOrderTests(TestCase):
         self.assertEqual(check["earlier_open_releases"][0]["tasks_open"], 1)
 
         # Ein späteres Release wird mit 409 abgewiesen
-        pr = {"number": 50, "html_url": "u50", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
+        pr = {"number": 50, "html_url": f"{FORGEJO}/pulls/50", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
         req.get.return_value = _resp(200, pr)
         res_blocked = self.client.post(f"/api/v1/ai/worker/worktree/{t2.id}/pr/merge", content_type="application/json")
         self.assertEqual(res_blocked.status_code, 409)
@@ -229,7 +229,7 @@ class Stage3MergeOrderTests(TestCase):
         self.assertFalse(m_check["ok_to_merge"])
         self.assertEqual(m_check["merged_overlaps"][0]["task_key"], task_a.task_key)
 
-        pr = {"number": 60, "html_url": "u60", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
+        pr = {"number": 60, "html_url": f"{FORGEJO}/pulls/60", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
         req.get.return_value = _resp(200, pr)
         res_409 = self.client.post(f"/api/v1/ai/worker/worktree/{task_b.id}/pr/merge", content_type="application/json")
         self.assertEqual(res_409.status_code, 409)
@@ -273,7 +273,7 @@ class Stage3MergeOrderTests(TestCase):
         TaskLink.objects.create(source_task=blocker, target_task=hotfix, link_type="BLOCKS")
         self._prepare_pr(hotfix, pr_num=77)
 
-        pr = {"number": 77, "html_url": "u77", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
+        pr = {"number": 77, "html_url": f"{FORGEJO}/pulls/77", "state": "open", "merged": False, "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
         req.get.return_value = _resp(200, pr)
 
         check = self.client.get(f"/api/v1/ai/worker/worktree/{hotfix.id}/pr/merge-check").json()

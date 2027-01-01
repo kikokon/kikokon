@@ -190,8 +190,8 @@ sh deploy/podman/kikokon.sh build
 sh deploy/podman/kikokon.sh start
 ```
 
-With a worker, also run `sh deploy/podman/kikokon.sh worker` afterwards. The update button in KIKokon needs Watchtower and does not
-work here.
+With a worker, also run `sh deploy/podman/kikokon.sh worker` afterwards. There are no automatic updates with
+Podman.
 
 **Back to the previous version:** `build` keeps the previous images as `vorher`. Replace `FILE` with the backup from before the update:
 

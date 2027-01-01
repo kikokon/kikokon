@@ -11,8 +11,9 @@ from ninja.errors import HttpError
 
 from apps.cicd import services as cicd
 from apps.cicd.services_forgejo import FINAL_TASK_STATUSES
+from apps.git_server import GitServerError, git_server
 from apps.tasks.models import Task
-from apps.tasks.services_forgejo import ForgejoSyncError, get_pr, is_current_pr_approved
+from apps.tasks.pr_approval import is_current_pr_approved
 
 from .dummy_stage import active_switches_for_release, deployment_has_active_switches, prod_dummy_block_reason
 from .models import ProjectRelease, ProjectStage, ReleaseStageDeployment
@@ -30,7 +31,7 @@ from .services_release_deploy import (
     transitional_hotfix_prod_block_reason,
     transitional_prod_block_reason,
 )
-from .services_release_merge import ensure_active_release, task_merge_release
+from .services_release_merge import ensure_active_release, get_pr, task_merge_release
 
 PR_STATE_LABELS = {
     "none": "kein Pull-Request",
@@ -45,10 +46,8 @@ PR_STATE_LABELS = {
 
 def _link_manual_pr(task, target_branch: str, merge_release: ProjectRelease) -> bool:
     """Einen von Hand angelegten PR (Task-Schlüssel im Titel, richtiges Ziel) am Task vermerken (TW-174)."""
-    from apps.tasks.services_forgejo import find_pr_for_task
-
     try:
-        pr = find_pr_for_task(task, target_branch)
+        pr = git_server().find_pull(task, target_branch)
     except Exception:  # Forgejo nicht erreichbar: dann bleibt es bei „kein Pull-Request“
         return False
     if not pr:
@@ -78,7 +77,7 @@ def _pr_state(task, merge_release: ProjectRelease) -> Dict[str, str]:
         return {"state": "merged", "message": ""}
     try:
         pr = get_pr(task)
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         return {"state": "unknown", "message": str(exc)}
     if pr["merged"]:
         if task.ui_phase == Task.UiPhase.DUMMY and pr["base_ref"] != target_branch:

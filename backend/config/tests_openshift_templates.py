@@ -208,3 +208,15 @@ class OpenShiftGuideTests(SimpleTestCase):
         for fragment in ("httpHeaders", "DJANGO_ALLOWED_HOSTS", "container-probe.sh", "Nicht auf einem echten Cluster geprüft"):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, guide)
+
+
+class DataVolumeNameTests(SimpleTestCase):
+    def test_claim_and_mount_use_the_same_name(self):
+        self.assertEqual(_one("backend-deployment.yaml", "PersistentVolumeClaim")["metadata"]["name"], "kikokon-data")
+        volumes = _one("backend-deployment.yaml", "Deployment")["spec"]["template"]["spec"]["volumes"]
+        self.assertIn("kikokon-data", [v["persistentVolumeClaim"]["claimName"] for v in volumes if "persistentVolumeClaim" in v])
+
+    def test_guide_warns_existing_installations_about_the_name(self):
+        guide = (OPENSHIFT_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn("`kikokon-data`", guide)
+        self.assertIn("oc get pvc", guide)

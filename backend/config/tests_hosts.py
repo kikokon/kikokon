@@ -53,8 +53,18 @@ class PortainerTemplateIsNeutralTests(SimpleTestCase):
         text = PORTAINER_FILE.read_text(encoding="utf-8")
         for word in ("Grafana", "belegt", "Sovereign", "Stack-Name"):
             self.assertNotIn(word, text)
-        # Die Volume-Namen sind Daten und bleiben.
-        self.assertEqual(set(yaml.safe_load(text)["volumes"]), {"kikokon_doctor", "threadweaver-data", "threadweaver-docs"})
+        self.assertEqual(set(yaml.safe_load(text)["volumes"]), {"kikokon_doctor", "kikokon_data", "kikokon_docs"})
+
+    def test_data_volumes_are_never_created_silently(self):
+        """Ohne Angabe oder mit falschem Namen startet nichts. Ein neu angelegtes Volume hieße leere Datenbank."""
+        template = yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))
+        for key, variable in (("kikokon_data", "KIKOKON_DATA_VOLUME"), ("kikokon_docs", "KIKOKON_DOCS_VOLUME")):
+            volume = template["volumes"][key]
+            self.assertIs(volume["external"], True)
+            self.assertRegex(volume["name"], rf"^\$\{{{variable}:\?[^}}]+\}}$")
+        mounts = template["services"]["backend"]["volumes"]
+        self.assertIn("kikokon_data:/app/data", mounts)
+        self.assertIn("kikokon_docs:/app/docs", mounts)
 
 
 class OneLineTests(SimpleTestCase):

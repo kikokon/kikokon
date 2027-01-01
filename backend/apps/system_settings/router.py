@@ -10,6 +10,7 @@ from django.db import transaction
 from . import credential_targets, installations
 from .models import RoleProfile, SystemSettings, WorkerCommandAuditLog
 from .schemas import (
+    GitServerStatusOut,
     RoleProfileIn,
     RoleProfileOut,
     SystemLogsOut,
@@ -71,6 +72,16 @@ def get_settings(request):
     if not has_capability("auto_merge_enabled"):
         settings_obj.release_auto_merge_enabled = False
     return settings_obj
+
+
+@router.get("/git-server", response=GitServerStatusOut)
+@allow_roles(ROLE_ADMIN)
+def get_git_server_status(request):
+    """Gewählter Git-Server, Konfigurationsfehler und gesetzte Werte (nur ja/nein)."""
+    from apps.git_server.config import configured_values, git_server_config
+
+    config = git_server_config()
+    return {"server": config.server, "error": config.error or config.blocking_error, "values": configured_values()}
 
 
 @router.get("/litellm/models")

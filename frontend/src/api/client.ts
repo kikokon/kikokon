@@ -2064,6 +2064,7 @@ export const api = {
 
   // Zentrale Admin-Einstellungen
   getSettings: () => request<import('../types').SystemSettings>('/settings/'),
+  getGitServerStatus: () => request<import('../types').GitServerStatus>('/settings/git-server'),
   getLiteLLMModels: () => request<{ configured: boolean; models: string[]; error?: string | null }>('/settings/litellm/models'),
   updateSettings: (data: import('../types').SystemSettingsUpdate) =>
     request<import('../types').SystemSettings>('/settings/', {

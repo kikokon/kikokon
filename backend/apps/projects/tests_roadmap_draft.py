@@ -163,7 +163,7 @@ class DraftPullRequestTests(DraftBase):
                 return _response(201, {"commit": {"sha": "def"}})
             return _response(201, {"number": 7, "html_url": "https://forgejo.example.org/team/kokon/pulls/7"})
 
-        with patch("apps.projects.roadmap_draft.credentialed_request", side_effect=fake):
+        with patch("apps.git_server.forgejo.pulls.credentialed_request", side_effect=fake):
             result = self.client.post(
                 "/api/v1/roadmap/draft/pull-request", json.dumps({"project_id": str(self.project.id)}),
                 content_type="application/json", **PO,
@@ -183,7 +183,7 @@ class DraftPullRequestTests(DraftBase):
 
     def test_findings_block_pull_request(self):
         self.thread("Server unter 10.0.0.5", priority="HIGH")
-        with patch("apps.projects.roadmap_draft.credentialed_request") as req:
+        with patch("apps.git_server.forgejo.pulls.credentialed_request") as req:
             result = self.client.post(
                 "/api/v1/roadmap/draft/pull-request", json.dumps({"project_id": str(self.project.id)}),
                 content_type="application/json", **PO,

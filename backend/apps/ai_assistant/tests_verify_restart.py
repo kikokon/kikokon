@@ -36,7 +36,7 @@ class VerifyRestartTests(TestCase):
         self.auto = AutomationRun.objects.create(task=self.task, state="ACTIVE", step="CI_WAIT", triggered_by="po-test")
         self.head = HEAD
         self.enterContext(patch.object(automation, "_ci_wait_elapsed", return_value=100))
-        self.enterContext(patch("apps.tasks.services_forgejo.get_pr", side_effect=lambda _task: {
+        self.enterContext(patch("apps.tasks.services_forgejo.get_pr", side_effect=lambda _task, **_kwargs: {
             "number": 12, "state": "open", "merged": False, "mergeable": True, "head_sha": self.head,
         }))
         self.enterContext(patch("apps.tasks.services_forgejo.get_ci_state", return_value={"state": "none"}))

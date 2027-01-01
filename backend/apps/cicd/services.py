@@ -9,7 +9,6 @@ from typing import Dict, Any, Optional, Tuple
 from django.conf import settings
 from django.db import close_old_connections, transaction
 from django.db.models import Q
-from config.outbound_http import CredentialedRequestError, credentialed_request
 
 from apps.cicd.models import BuildRun
 from apps.projects.models import Application, Project, ProjectApplication
@@ -50,11 +49,11 @@ def clear_main_restart_state(repo_key: Optional[str] = None) -> None:
 
 
 def _repo_key_for_git_url(git_url: str) -> str:
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+    from apps.git_server import GitServerError, git_server
 
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError:
+        base_url, owner, repo = git_server().parse_repo(git_url)
+    except GitServerError:
         return ""
     return f"{base_url.lower()}/{owner.lower()}/{repo.lower()}"
 
@@ -74,39 +73,15 @@ def get_main_restart_state(git_url: str) -> Tuple[bool, str]:
 
 
 def fetch_main_branch_head(git_url: str) -> Tuple[str, str]:
-    """Liest den aktuellen Commit-SHA von Branch `main` aus Forgejo (SSRF-geprüft, fail-safe)."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+    """Aktueller Commit von Branch `main` beim Git-Server und der Grund, falls er nicht lesbar ist."""
+    from apps.git_server import GitServerError, git_server
 
     if not git_url:
         return "", ""
-    token = getattr(settings, "FORGEJO_API_TOKEN", "").strip()
-    if not token:
-        return "", "FORGEJO_API_TOKEN nicht konfiguriert"
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
+        return git_server().get_repo_head(git_url), ""
+    except GitServerError as exc:
         return "", str(exc)
-    url = f"{base_url}/api/v1/repos/{owner}/{repo}/branches/main"
-    try:
-        resp = credentialed_request(
-            requests.get,
-            url,
-            headers={"Authorization": f"token {token}"},
-            timeout=5,
-        )
-    except CredentialedRequestError as exc:
-        return "", str(exc)
-    except requests.RequestException:
-        return "", "Forgejo nicht erreichbar"
-    if resp.status_code != 200:
-        return "", f"Forgejo HTTP {resp.status_code}"
-    try:
-        sha = str((resp.json().get("commit") or {}).get("id") or "").strip().lower()
-    except (ValueError, AttributeError):
-        return "", "Ungültige Forgejo-Antwort"
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
-        return "", "Kein gültiger main-Commit"
-    return sha, ""
 
 
 class MainRestartConflictError(ValueError):
@@ -114,10 +89,10 @@ class MainRestartConflictError(ValueError):
 
 
 def restart_main_build_for_repo(git_url: str) -> Dict[str, Any]:
-    """Startet den main-CI-Build via Forgejo workflow_dispatch (ref=main) mit Doppelklick-Sperre."""
-    from apps.tasks.services_forgejo import dispatch_repo_workflow, parse_forgejo_repo
+    """Startet den main-CI-Build per workflow_dispatch (ref=main) mit Doppelklick-Sperre."""
+    from apps.git_server import git_server
 
-    base_url, owner, repo = parse_forgejo_repo(git_url)
+    base_url, owner, repo = git_server().parse_repo(git_url)
     repo_key = f"{base_url.lower()}/{owner.lower()}/{repo.lower()}"
     now = time.monotonic()
     with _MAIN_RESTART_LOCK:
@@ -130,7 +105,7 @@ def restart_main_build_for_repo(git_url: str) -> Dict[str, Any]:
         _MAIN_RESTART_STATE[repo_key] = {"monotonic": now, "run_url": ""}
 
     try:
-        dispatched = dispatch_repo_workflow(git_url, "main", workflow="ci-cd.yml")
+        dispatched = git_server().restart_checks(git_url, "main", workflow="ci-cd.yml")
     except Exception:
         with _MAIN_RESTART_LOCK:
             _MAIN_RESTART_STATE.pop(repo_key, None)

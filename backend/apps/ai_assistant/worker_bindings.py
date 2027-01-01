@@ -2,7 +2,7 @@
 
 Eine Bindung endet nur, wenn der Task fertig oder gemergt ist und der Worker danach meldet, dass kein
 Worktree des Tasks mehr da ist. Ein Fehler oder eine unklare Antwort bestätigt nichts. Jede Entscheidung
-fällt unter der Sperre der Warteschlange, jede Anfrage an Worker oder Forgejo läuft ohne sie.
+fällt unter der Sperre der Warteschlange, jede Anfrage an Worker oder Git-Server läuft ohne sie.
 """
 import logging
 import re
@@ -15,9 +15,9 @@ from django.db.models import F, Q
 from django.utils import timezone
 from ninja.errors import HttpError
 
+from apps.git_server import git_server
 from apps.projects.models_applications import task_repo
 from apps.system_settings.models import SystemSettings
-from apps.tasks import services_forgejo
 from apps.tasks.models import Task
 from apps.tasks.plan_order import FINISHED_STATUSES
 
@@ -334,13 +334,13 @@ def _reachable(worker) -> bool:
 
 
 def _published_head(task, target, current_branch) -> str:
-    """Stand, der auf Forgejo sicher liegt. Ohne ihn räumt der Hintergrund nichts auf."""
+    """Stand, der auf dem Git-Server sicher liegt. Ohne ihn räumt der Hintergrund nichts auf."""
     try:
         if task.forgejo_pr_merged and task.forgejo_pr_number and target.branch == current_branch:
-            pr = services_forgejo.get_pr(task)
+            pr = git_server().get_pull(task)
             return (pr.get("head_sha") or "") if pr.get("merged") is True else ""
-        return services_forgejo.get_branch_head(task, target.branch)
-    except Exception as exc:  # Forgejo nicht erreichbar oder Zweig unbekannt: nichts aufräumen
+        return git_server().get_branch_head(task, target.branch)
+    except Exception as exc:  # Git-Server nicht erreichbar oder Zweig unbekannt: nichts aufräumen
         logger.info("Veröffentlichter Stand von %s nicht abrufbar: %s", target.branch, type(exc).__name__)
         return ""
 

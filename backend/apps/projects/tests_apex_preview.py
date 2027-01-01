@@ -42,7 +42,7 @@ class ApexPreviewTests(TestCase):
         self.pr = patch("apps.tasks.services_forgejo.get_pr")
         self.get_pr = self.pr.start()
         self.addCleanup(self.pr.stop)
-        self.get_pr.side_effect = lambda task: {
+        self.get_pr.side_effect = lambda task, **_: {
             "number": task.forgejo_pr_number, "state": "open", "merged": False, "head_sha": SHA,
         }
 

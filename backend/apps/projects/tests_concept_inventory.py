@@ -60,7 +60,7 @@ class ConceptInventoryTests(TestCase):
         self.assertNotIn("Gartenbewässerung", text)
         self.assertIn("Inhaltsverzeichnis", text)
 
-    @patch("apps.ai_assistant.inventory_context.requests.get")
+    @patch("apps.git_server.forgejo.files.requests.get")
     def test_context_has_applications_inventory_and_related_repo(self, get):
         self.thread.concept_related_application_ids = [str(self.heizung.id)]
         self.thread.save()
@@ -132,7 +132,7 @@ class ConceptInventoryTests(TestCase):
                 return _resp(text="@Entity class System { String risikoklasse; }")
             return _resp(status=404)
 
-        with patch("apps.ai_assistant.inventory_context.requests.get", side_effect=fake_get), patch(
+        with patch("apps.git_server.forgejo.files.requests.get", side_effect=fake_get), patch(
             "apps.ai_assistant.repo_context.build_concept_repo_context", return_value="=== REPO-KONTEXT ===\n" + "r" * 60000
         ), patch("apps.projects.concept_router.run_in_background", side_effect=lambda fn, *a: fn(*a)), patch(
             "apps.ai_assistant.worker_service.WorkerService.execute_cli",
@@ -175,7 +175,7 @@ class ConceptInventoryTests(TestCase):
         with patch("apps.projects.concept_router.run_in_background", side_effect=lambda fn, *a: fn(*a)), patch(
             "apps.ai_assistant.worker_service.WorkerService.execute_cli",
             return_value={"success": True, "output": "1. bestätigt", "model": "worker-claude-cli", "duration_ms": 1},
-        ) as cli, patch("apps.ai_assistant.inventory_context.requests.get", return_value=_resp(status=404)):
+        ) as cli, patch("apps.git_server.forgejo.files.requests.get", return_value=_resp(status=404)):
             r = self.client.post(f"/api/v1/concepts/{self.thread.id}/verify-open-points", content_type="application/json")
         self.assertEqual(r.status_code, 200, r.content)
         prompt = cli.call_args.kwargs["prompt"]

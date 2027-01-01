@@ -47,7 +47,7 @@ class StagingReleaseBuildTests(TestCase):
 
     @staticmethod
     def pr(number, commit, merged_at):
-        return {"number": number, "merged": True, "base": {"ref": "main"},
+        return {"number": number, "html_url": f"{FORGEJO}/team/threadweaver/pulls/{number}", "merged": True, "base": {"ref": "main"},
                 "merge_commit_sha": commit, "merged_at": merged_at}
 
     def request(self, method, url, **kwargs):

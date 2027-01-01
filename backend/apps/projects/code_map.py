@@ -8,12 +8,13 @@ from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from django.conf import settings as dj_settings
 from django.db.models import Q
 from django.utils import timezone
 
 from config.outbound_http import credentialed_request
 
+from apps.git_server import GitServerError, git_server, server_name
+from apps.git_server.config import git_server_config
 from apps.projects.models import Project
 from apps.system_settings.models import SystemSettings
 from apps.tasks.models import Task
@@ -194,71 +195,31 @@ def _scan_via_worker(repo_path: str, max_files: int, auto_wake: bool = False, pr
         }
 
 
-def _scan_via_forgejo(git_url: str, max_files: int) -> Dict[str, Any]:
-    """
-    Fallback-Scan direkt über die Forgejo Git-Trees-API (funktioniert auch bei schlafendem Worker
-    und ohne lokale Shell-Schritte).
-    """
-    import requests
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
+def _scan_via_git_server(git_url: str, max_files: int) -> Dict[str, Any]:
+    """Fallback-Scan über den Git-Server (auch bei schlafendem Worker und ohne lokale Shell-Schritte)."""
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
+        tree = git_server().list_files(git_url, limit=max_files)
+    except GitServerError as exc:
         return {"success": False, "message": str(exc)}
-
-    headers: Dict[str, str] = {"Accept": "application/json"}
-    token = getattr(dj_settings, "FORGEJO_API_TOKEN", "").strip()
-    if token:
-        headers["Authorization"] = f"token {token}"
-
-    try:
-        repo_resp = credentialed_request(requests.get, f"{base_url}/api/v1/repos/{owner}/{repo}", headers=headers, timeout=10)
-        default_branch = "main"
-        if repo_resp.status_code == 200:
-            default_branch = str(repo_resp.json().get("default_branch") or "main")
-
-        tree_resp = credentialed_request(
-            requests.get,
-            f"{base_url}/api/v1/repos/{owner}/{repo}/git/trees/{default_branch}",
-            params={"recursive": "1", "per_page": str(max(max_files, 10000))},
-            headers=headers,
-            timeout=20,
-        )
-        if tree_resp.status_code != 200:
-            return {
-                "success": False,
-                "message": f"Forgejo Git-Tree nicht abrufbar (HTTP {tree_resp.status_code}).",
-            }
-        payload = tree_resp.json()
-        entries = payload.get("tree") or []
-        blobs = [
-            {"path": _norm_path(e.get("path", "")), "size": int(e.get("size") or 0)}
-            for e in entries
-            if isinstance(e, dict) and e.get("type") == "blob" and _norm_path(e.get("path", ""))
-        ]
-        blobs.sort(key=lambda item: item["path"])
-        total = len(blobs)
-        truncated = bool(payload.get("truncated")) or total > max_files
-        commit_sha = str(payload.get("sha") or "")
-        return {
-            "success": True,
-            "source": "forgejo",
-            "base_branch": default_branch,
-            "commit_sha": commit_sha,
-            "total_tracked_files": total,
-            "truncated": truncated,
-            "files": blobs[:max_files],
-            "message": f"Grundriss über Forgejo aktualisiert ({min(total, max_files)} Datei(en) aus {default_branch}).",
-        }
-    except Exception as exc:
-        return {"success": False, "message": f"Forgejo-Abfrage fehlgeschlagen ({exc})."}
+    blobs = [{**item, "path": _norm_path(item["path"])} for item in tree["files"] if _norm_path(item["path"])]
+    blobs.sort(key=lambda item: item["path"])
+    total = len(blobs)
+    return {
+        "success": True,
+        "source": git_server_config().server,
+        "base_branch": tree["ref"],
+        "commit_sha": tree["sha"],
+        "total_tracked_files": total,
+        "truncated": tree["truncated"] or total > max_files,
+        "files": blobs[:max_files],
+        "message": f"Grundriss über {server_name()} aktualisiert ({min(total, max_files)} Datei(en) aus {tree['ref']}).",
+    }
 
 
 def scan_project_code_map(project: Project, auto_wake: bool = False) -> Dict[str, Any]:
     """
     Aktualisiert `project.code_map_cache` über den Worker (`/repo/file-tree`) bzw. bei
-    schlafendem Worker / fehlender Route automatisch über Forgejo, und gibt die komplette
+    schlafendem Worker / fehlender Route automatisch über den Git-Server, und gibt die komplette
     Code-Karte zurück.
     """
     cfg = SystemSettings.get_solo()
@@ -275,7 +236,7 @@ def scan_project_code_map(project: Project, auto_wake: bool = False) -> Dict[str
                 "success": False,
                 "worker_sleeping": False,
                 "source": "none",
-                "message": "Am Projekt ist weder ein Repo-Pfad (Worker) noch eine Forgejo-Git-URL hinterlegt.",
+                "message": "Am Projekt ist weder ein Repo-Pfad (Worker) noch eine Git-URL hinterlegt.",
             },
         )
 
@@ -304,16 +265,16 @@ def scan_project_code_map(project: Project, auto_wake: bool = False) -> Dict[str
             )
 
     if git_url:
-        fj_res = _scan_via_forgejo(git_url, max_files=max_files)
-        if fj_res.get("success"):
+        server_res = _scan_via_git_server(git_url, max_files=max_files)
+        if server_res.get("success"):
             project.code_map_cache = {
                 "scanned_at": timezone.now().isoformat(),
-                "source": "forgejo",
-                "base_branch": fj_res["base_branch"],
-                "commit_sha": fj_res["commit_sha"],
-                "total_tracked_files": fj_res["total_tracked_files"],
-                "truncated": fj_res["truncated"],
-                "files": fj_res["files"],
+                "source": server_res["source"],
+                "base_branch": server_res["base_branch"],
+                "commit_sha": server_res["commit_sha"],
+                "total_tracked_files": server_res["total_tracked_files"],
+                "truncated": server_res["truncated"],
+                "files": server_res["files"],
             }
             project.save(update_fields=["code_map_cache", "updated_at"])
             return build_project_code_map(
@@ -321,15 +282,15 @@ def scan_project_code_map(project: Project, auto_wake: bool = False) -> Dict[str
                 scan_result={
                     "success": True,
                     "worker_sleeping": bool(worker_res and worker_res.get("worker_sleeping")),
-                    "source": "forgejo",
-                    "message": fj_res["message"],
+                    "source": server_res["source"],
+                    "message": server_res["message"],
                 },
             )
 
     fail_msg = (
         worker_res.get("message")
         if worker_res
-        else "Grundriss konnte weder über den Worker noch über Forgejo geladen werden."
+        else "Grundriss konnte weder über den Worker noch über den Git-Server geladen werden."
     )
     return build_project_code_map(
         project,

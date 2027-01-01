@@ -13,8 +13,8 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja.errors import HttpError
 
+from apps.git_server import GitServerError, git_server
 from apps.projects import secret_box
-from apps.tasks import services_forgejo
 from apps.tasks.models import Task
 
 from . import maintenance, worker_bindings, worker_queue, worker_selection
@@ -362,8 +362,8 @@ def restart(run_id, actor):
     router._ensure_task_ready_for_ai_implementation(task)
     branch = TaskWorktreeService()._branch_name(task)
     try:
-        head = services_forgejo.get_branch_head(task, branch)
-    except services_forgejo.ForgejoSyncError as exc:
+        head = git_server().get_branch_head(task, branch)
+    except GitServerError as exc:
         raise HttpError(409, str(exc)) from exc
     return _rebind(entry, branch, head, actor)
 

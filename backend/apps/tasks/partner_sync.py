@@ -85,6 +85,7 @@ def sync_partner(partner: Task, merged: Task) -> bool:
     from apps.ai_assistant.models import AgentExecutionRun
     from apps.ai_assistant.router import reconcile_stale_pending_runs, start_sync_run
     from apps.ai_assistant.sandbox_service import TaskWorktreeService
+    from apps.git_server.config import git_server_config
     from .overlap import repo_path_of
 
     label = merged.task_key or merged.title
@@ -96,6 +97,9 @@ def sync_partner(partner: Task, merged: Task) -> bool:
         return False
     if partner.is_paused or (partner.project is not None and getattr(partner.project, "is_paused", False)):
         _comment(partner, f"{intro} Der Abgleich wurde nicht gestartet: Task oder Projekt ist pausiert. {manual}")
+        return False
+    if error := git_server_config().blocking_error:
+        _comment(partner, f"{intro} Der Abgleich wurde nicht gestartet: {error} {manual}")
         return False
     try:
         status = TaskWorktreeService(auto_wake=True).get_worktree_status(partner, repo_path_override=repo)

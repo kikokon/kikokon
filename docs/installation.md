@@ -130,7 +130,7 @@ Danach das Backend neu starten. Tokens (`FORGEJO_API_TOKEN` usw.) nur als Umgebu
 
 ## 3. Profil `heimserver` (Docker-Host im eigenen Netz)
 
-Der Stack besteht aus Backend (Django/Gunicorn), Frontend (nginx) und Watchtower. Die Images laufen
+Der Stack besteht aus Backend (Django/Gunicorn), Frontend (nginx) und auf Wunsch Watchtower. Die Images laufen
 auf `linux/arm64` (mit 64-Bit-Betriebssystem) und `linux/amd64`. Getestet ist KIKokon auf einem Raspberry Pi 5.
 Ein Raspberry Pi 4 mit 64-Bit-System sollte funktionieren, ist aber nicht getestet.
 
@@ -139,14 +139,14 @@ Ein Raspberry Pi 4 mit 64-Bit-System sollte funktionieren, ist aber nicht getest
 - **Weg A – Images direkt auf dem Server bauen** (empfohlen, keine Registry nötig).
 - **Weg B – Portainer mit eigener Container-Registry** (Images kommen aus der eigenen CI, Updates per Watchtower).
 - **Weg 0 – Fertige Images** (kein Build, Updates per Watchtower). Nur möglich, wenn es sie
-  in der Version aus `backend/VERSION` gibt. Das prüfst du in [Abschnitt 3.4](#34-weg-0-fertige-images-von-ghcrio).
+  in der Version aus `backend/VERSION` gibt. Für die Image-Prüfung und den Installer direkt zu
+  [Abschnitt 3.4](#34-weg-0-fertige-images-von-ghcrio) gehen.
 
 `KIKOKON_IMAGE_REGISTRY` legt fest, woher die Images kommen, `KIKOKON_IMAGE_TAG` die Version. **Ist `KIKOKON_IMAGE_REGISTRY` leer, gilt
 `ghcr.io/kikokon`, also Weg 0.** Trage für Weg A deshalb immer einen eigenen Namen ein, sonst kann Watchtower deine Images durch
 ältere ersetzen.
 
-**Git-Server:** Für Pull-Requests, Merges und KI-Läufe brauchst du eine eigene Forgejo-Instanz. KIKokon bringt noch keine mit, und
-GitHub lässt sich noch nicht als Git-Server anbinden. Planung, Board und Releases funktionieren auch ohne.
+**Git-Server:** Du kannst ein eigenes Forgejo, das mitgelieferte Forgejo oder GitHub nutzen. Abschnitt 3.4 beschreibt den Installer und die Grenzen der Varianten. Planung, Board und Releases funktionieren auch ohne Git-Server.
 
 **Podman statt Docker:** Dafür gibt es eine [eigene Anleitung](installation/podman.md), ohne Root-Rechte und ohne Compose.
 
@@ -175,7 +175,7 @@ chmod 600 /opt/kikokon-config/kikokon.env
 **Geheimnisse erzeugen** und in `kikokon.env` eintragen (jeweils ein eigener Wert):
 
 ```bash
-python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # WATCHTOWER_API_TOKEN, WEBHOOK_SECRET, KIKOKON_SECRETS_KEY
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # WEBHOOK_SECRET, KIKOKON_SECRETS_KEY
 python3 -c "import secrets; print(secrets.token_urlsafe(50))"   # DJANGO_SECRET_KEY
 ```
 
@@ -196,7 +196,6 @@ KIKOKON_BIND_HOST=127.0.0.1
 FORGEJO_BASE_URL=https://git.example.org
 FORGEJO_API_TOKEN=
 
-WATCHTOWER_API_TOKEN=<zufallswert>
 WEBHOOK_SECRET=<zufallswert>
 KIKOKON_SECRETS_KEY=<zufallswert-mind-32-zeichen>
 DJANGO_SECRET_KEY=<zufallswert-mind-50-zeichen>
@@ -252,7 +251,7 @@ Das Profil `heimserver` funktioniert mit beiden Datenbanken; für das Profil `or
 PostgreSQL ist in dieser Anleitung für Weg A (`docker/docker-compose.yml`) beschrieben; die Portainer-Vorlage
 von Weg B (`docker-compose.portainer.yml`) nutzt SQLite.
 
-**SQLite:** In `kikokon.env` bleiben `COMPOSE_PROFILES`, `POSTGRES_PASSWORD` und `DATABASE_URL` leer.
+**SQLite:** In `kikokon.env` bleiben `POSTGRES_PASSWORD` und `DATABASE_URL` leer.
 Weiter mit Abschnitt 3.4.
 
 **PostgreSQL:** Ein eigenes Passwort erzeugen (nur URL-sichere Zeichen, deshalb `token_urlsafe`):
@@ -270,7 +269,8 @@ DATABASE_URL=postgresql://kikokon:<postgres-passwort>@postgres:5432/kikokon
 ```
 
 `COMPOSE_PROFILES=postgres` schaltet den Dienst `kikokon-postgres` für alle `docker compose`-Befehle mit
-dieser Env-Datei zu (gleichwertig zu `docker compose --profile postgres …`). Das Backend wartet beim Start, bis
+dieser Env-Datei zu (gleichwertig zu `docker compose --profile postgres …`). Mit automatischen Updates (Abschnitt 3.13)
+steht dort `COMPOSE_PROFILES=postgres,updates`. Das Backend wartet beim Start, bis
 die Datenbank bereit ist, und legt beim ersten Start alle Tabellen an. Das Passwort wird beim ersten Start in
 das leere Volume übernommen; eine spätere Änderung in `kikokon.env` allein ändert es nicht.
 Danach weiter mit Abschnitt 3.4 – die Befehle sind für beide Datenbanken gleich.
@@ -294,6 +294,91 @@ docker manifest inspect "ghcr.io/kikokon/kikokon-frontend:$(cat backend/VERSION)
 
 Die Images baut `.github/workflows/release-images.yml` bei einem Versions-Tag im öffentlichen Repository, geprüft mit Trivy.
 
+#### Installer für eine Neuinstallation
+
+Der Installer verwendet die Version aus `backend/VERSION`. Die Schritte 3.2 und 3.3 übernimmt er selbst.
+
+Für eine neue Installation mit fertigen Images genügt ein Skript. Es braucht nur Docker mit Compose (ab v2.20)
+und `openssl`:
+
+```bash
+deploy/install.sh
+```
+
+Das Skript
+
+1. prüft die Voraussetzungen und bricht ab, bevor es etwas ändert, wenn etwas fehlt,
+2. fragt, ob es ein eigenes Forgejo mitinstallieren soll. Ohne Eingabe nutzt es deinen vorhandenen Server und fragt nach
+   Adresse und Token (beides darf leer bleiben und lässt sich später eintragen). Danach wählst du die Datenbank, ohne Eingabe
+   SQLite,
+3. erzeugt alle Geheimnisse und schreibt sie nach `kikokon.env` neben dem Klon, lesbar nur für dich,
+4. lädt die Images, startet KIKokon, wartet auf die erste Antwort und nennt den nächsten Schritt.
+
+Automatische Updates schaltet das Skript nicht ein, das geht danach mit Abschnitt 3.13.
+
+Findet es eine bestehende Installation (Env-Datei, Daten-Volume oder Container), ändert es nichts. Scheitert der Start, etwa weil
+Port `80` belegt ist, die Ursache beheben und das Skript erneut starten: Es macht mit denselben Geheimnissen weiter.
+
+Für das mitgelieferte Forgejo (Compose ab v2.29) fragt das Skript nach Name oder Adresse des Rechners, Port, Admin-Konto und Organisation. Es legt
+beides samt Zugangstoken an und verbindet KIKokon damit. Das Startpasswort erscheint einmal am Bildschirm. Forgejo ist danach im
+ganzen Netz über HTTP erreichbar, also ohne Verschlüsselung; die Registrierung ist aus. Scheitert die Einrichtung, entfernt das
+Skript das neue Forgejo wieder. Webhooks und die CI richtest du danach selbst ein; im Webhook ist die Adresse von KIKokon
+`http://backend:8000/api/v1/cicd/forgejo-webhook`. Ist das Passwort verloren, setzt dieser Befehl ein neues, das der Admin beim Anmelden ändert:
+
+```bash
+docker exec -it kikokon-forgejo forgejo admin user change-password --username <name> --password <neues-passwort>
+```
+
+Bei PostgreSQL gibt es zwei Wege. Mitgeliefert startet das Skript den Dienst `kikokon-postgres` und erzeugt die Passwörter. Für
+einen vorhandenen Server ab Version 14 legst du dort vorher eine leere Datenbank in UTF-8 mit eigenem Benutzer als Eigentümer an.
+Namen dürfen Buchstaben, Ziffern, `_` und `-` enthalten, das Passwort außerdem `. ~ ! * + =`. Läuft der Server auf demselben
+Rechner, muss er Verbindungen aus den Netzen von Docker annehmen.
+Das Skript prüft die Verbindung, bevor es etwas einrichtet, und ändert am Server selbst nichts. Das mitgelieferte Forgejo nutzt
+dieselbe Datenbankart, immer mit eigener Datenbank und eigenem Benutzer. Scheitert die Einrichtung von Forgejo auf einem
+vorhandenen Server, leere dessen Datenbank vor dem nächsten Versuch.
+
+Mit `--env-file DATEI` legst du einen anderen Ablageort fest, mit `--registry ADRESSE` und `--tag VERSION` andere Images.
+Für alle späteren Befehle dieser Anleitung, etwa um KIKokon fürs Netz zu öffnen, diese Zeile im Klon ausführen:
+
+```bash
+export KIKOKON_COMPOSE="docker compose --env-file ../kikokon.env -f docker/docker-compose.yml"
+```
+
+##### Git-Server wählen
+
+| Weg | Für wen | Wahl im Installer |
+| :--- | :--- | :--- |
+| Vorhandenes Forgejo | Es läuft schon ein Forgejo | keine Eingabe, danach Adresse und Token |
+| Mitgeliefertes Forgejo | Es gibt noch keinen Git-Server | Forgejo mitinstallieren |
+| GitHub | Repos verbinden, Issues und Meilensteine abgleichen, KI-Läufe gesperrt | manuell mit `GIT_SERVER=github` einrichten |
+
+- **Eine Adresse für alle:** Browser, KIKokon und Worker erreichen das mitgelieferte Forgejo unter derselben Adresse
+  (`FORGEJO_BASE_URL`), deshalb nicht `localhost`. Es ist nur für das eigene Netz gedacht. Soll es auch von außen erreichbar sein,
+  richtest du Router, Proxy und HTTPS selbst ein.
+- **CI ist freiwillig:** Ein Runner für Forgejo gehört nicht dazu. Ohne CI führt der Worker vor jedem Merge die Prüfbefehle des
+  Projekts aus. Dafür brauchst du einen [Worker](installation/worker.md), den der Installer nicht einrichtet. Trage die
+  Prüfbefehle gleich beim Anlegen des Projekts ein: [Prüflauf ohne CI](betrieb/prueflauf-ohne-ci.md).
+- **Webhooks:** Das `WEBHOOK_SECRET` steht in `kikokon.env`, das Eintragen in Forgejo beschreibt Abschnitt 3.6. Im Profil
+  `organisation` startet KIKokon ohne `WEBHOOK_SECRET` nicht: [Vorgaben](installation/organisation.md).
+- **Neue Version:** Forgejo wird nie von selbst aktualisiert. Den Wechsel beschreibt das
+  [Runbook](betrieb/runbook-kikokon-reagiert-nicht.md#forgejo-version).
+
+##### Vorhandenes PostgreSQL vorbereiten
+
+Als Verwalter auf dem Datenbankserver, mit eigenen Passwörtern:
+
+```sql
+CREATE ROLE kikokon LOGIN PASSWORD '<passwort>';
+CREATE DATABASE kikokon OWNER kikokon ENCODING 'UTF8' TEMPLATE template0;
+REVOKE ALL ON DATABASE kikokon FROM PUBLIC;
+```
+
+Mit mitgeliefertem Forgejo dieselben drei Befehle noch einmal mit dem Namen `forgejo` und einem anderen Passwort ausführen.
+
+Weiter geht es mit Abschnitt 3.6.
+
+#### Manuelle Einrichtung
+
 In `kikokon.env` `KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon` eintragen (Vorgabe der Vorlage) und aus dem
 Wurzelverzeichnis des Klons:
 
@@ -301,7 +386,7 @@ Wurzelverzeichnis des Klons:
 export KIKOKON_COMPOSE="docker compose --env-file /opt/kikokon-config/kikokon.env -f docker/docker-compose.yml"
 
 # 1. Images laden statt bauen
-$KIKOKON_COMPOSE pull backend frontend watchtower
+$KIKOKON_COMPOSE pull backend frontend
 
 # 2.–4. wie in Weg A: Container anlegen, config.yaml kopieren, starten
 $KIKOKON_COMPOSE up --no-start
@@ -310,7 +395,7 @@ $KIKOKON_COMPOSE up -d
 ```
 
 Für Portainer gilt Abschnitt 3.5 ohne den Build-Schritt: `KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon` setzen.
-Watchtower lädt neue Versionen unter dem gewählten Tag selbst nach. Prüfen und Hinweise wie in Weg A.
+Neue Versionen holst du mit `$KIKOKON_COMPOSE pull` und `$KIKOKON_COMPOSE up -d` oder automatisch nach Abschnitt 3.13. Prüfen und Hinweise wie in Weg A.
 
 ### 3.4a Weg A: Bauen und starten mit Docker Compose
 
@@ -393,15 +478,19 @@ Dann:
 
 1. `config.yaml` (Abschnitt 3.2) in das Daten-Volume oder als Read-only-Bind-Mount auf den Host legen. Das muss **vor dem
    ersten Start und vor einem Update** geschehen: Ist `KIKOKON_CONFIG_FILE` gesetzt und fehlt die Datei, startet das Backend nicht.
+   Die beiden Volumes legst du vorher selbst an, wie in [Raspberry Pi mit Portainer, Abschnitt 3](installation/raspberry-pi-portainer.md#3-volumes-und-werte-vorbereiten).
 2. In Portainer **Stacks › Add stack** mit dem Inhalt von `docker-compose.portainer.yml` anlegen.
 3. Unter **Environment variables** die Werte aus `kikokon.env` eintragen (oder die Datei über
    „Load variables from .env file“ hochladen). Zusätzlich gilt für Weg B:
    - `KIKOKON_IMAGE_REGISTRY=registry.example.org/example-org`
+   - `KIKOKON_DATA_VOLUME` und `KIKOKON_DOCS_VOLUME` mit genau den Namen, die du in Schritt 1 angelegt hast. Bestehende Stacks tragen hier ihre
+     [bisherigen Namen](installation/raspberry-pi-portainer.md#6-aktualisieren) ein und behalten so ihre Daten
+   - für automatische Updates `COMPOSE_PROFILES=updates` und `WATCHTOWER_API_TOKEN` (Abschnitt 3.13)
    - `BACKEND_UPSTREAM=http://kikokon.example.org:8008` (Adresse des Backends aus Sicht des Frontend-Containers;
      das Backend läuft im Host-Netz auf Port `8008`, damit Wake-on-LAN-Pakete das LAN erreichen).
 4. **Deploy the stack**. Prüfen mit `curl http://kikokon.example.org:8008/api/v1/health`, Oberfläche unter Port `3080`.
 
-Watchtower prüft dann alle 5 Minuten auf neue Images; der Deploy-Knopf in KIKokon stößt das Update sofort an. Dabei
+Mit `COMPOSE_PROFILES=updates` prüft Watchtower alle 5 Minuten auf neue Images und installiert sie. Dabei
 startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Container mit dem Label
 `com.centurylinklabs.watchtower.enable=true`.
 
@@ -412,13 +501,15 @@ startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Conta
 | `KIKOKON_PROFILE` | Betriebsprofil: `entwicklung`, `heimserver` oder `organisation` |
 | `KIKOKON_STAGE` | Betriebsstufe: `test`, `staging` oder `produktion` |
 | `KIKOKON_CONFIG_FILE` | Pfad zur privaten YAML-Datei |
+| `GIT_SERVER` | `forgejo` (Standard). Bei einem falschen Wert startet KIKokon trotzdem, nur die Git-Funktionen lehnen mit Grund ab. Mit `github` lassen sich bisher nur Repos verbinden sowie Issues und Meilensteine abgleichen. Server, Grund und gesetzte Werte zeigt „Einstellungen“ unter „Verbindungen“ |
+| `GITHUB_API_BASE_URL`, `GITHUB_API_TOKEN` | Nur mit `GIT_SERVER=github`: https-Adresse der GitHub-API (bei GitHub Enterprise mit `/api/v3` am Ende) und ein Fine-grained Token mit Zugriff auf die Repos. Rechte: Metadata lesen, Contents, Pull requests und Issues schreiben, Actions und Commit statuses lesen |
 | `FORGEJO_BASE_URL` | Adresse der eigenen Forgejo-Instanz |
 | `REGISTRY_BASE_URL`, `REGISTRY_NAMESPACE` | Adresse und Namensraum der Container-Registry |
 | `WORKER_HOST`, `WORKER_TOKEN` | Adresse und Token des KI-Workers |
 | `WORKER_ALLOWED_URLS` | Adressen weiterer Worker, die KIKokon ansprechen darf, durch Komma getrennt, z. B. `http://worker-1.example.org:8100`. Leer: die Liste aus der YAML-Datei (`KIKOKON_CONFIG_FILE`), ohne sie nur der Worker aus `WORKER_HOST` ([Einzelheiten](installation/worker.md#5-kikokon-den-worker-nennen)) |
 | `WORKER_MAC`, `WORKER_BROADCAST` | nur für einen Worker, der per Wake-on-LAN geweckt wird |
 | `WATCHTOWER_API_URL`, `WATCHTOWER_API_TOKEN` | Adresse und Token von Watchtower |
-| `WATCHTOWER_IMAGES` | Images, die der Deploy-Knopf aktualisiert, durch Komma getrennt |
+| `WATCHTOWER_IMAGES` | Nur für Test-Stages mit eigenem Watchtower: Images, die KIKokon dort aktualisieren lässt, durch Komma getrennt. Auf die automatischen Updates von KIKokon wirkt der Wert nicht |
 | `DEPLOY_ALLOWED_HOSTS` | weitere Rechner, die eine Stage ausrollen dürfen |
 | `WEBHOOK_SECRET` | gemeinsames Geheimnis für alle eingehenden Webhooks |
 | `WEBHOOK_SECRET_OPTIONAL` | `true` erlaubt Webhooks ohne Geheimnis, nur für die lokale Entwicklung |
@@ -437,6 +528,8 @@ startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Conta
    Forgejo als Repository-Secret `WEBHOOK_SECRET` für die CI und im Header `X-Webhook-Secret` der Webhooks von Forgejo und
    Ticketsystemen. Am besten vor dem Ausrollen: Ohne Secret beantwortet KIKokon eingehende Webhooks mit HTTP `401`, und beim
    Start erscheint eine Warnung im Log.
+   Die Webhooks unter `/api/v1/cicd/` nehmen statt des Headers auch eine Signatur an: `X-Hub-Signature-256` mit
+   HMAC-SHA256 über den Inhalt und `WEBHOOK_SECRET` als Schlüssel. Ein gültiger Nachweis genügt.
    Damit der Automatiklauf bei roter CI die gescheiterten Tests kennt, kann die CI sie selbst melden:
    [docs/betrieb/ci-fehler-melden.md](betrieb/ci-fehler-melden.md).
 3. **Optionaler Worker** für KI-Läufe: [KI-Worker anbinden](installation/worker.md).
@@ -473,6 +566,9 @@ kikokon doctor backup
 Der Befehl sichert SQLite oder die mitgelieferte PostgreSQL im laufenden Betrieb in den Ordner `KIKOKON_BACKUP_DIR`. Die Datei
 enthält alle Daten von KIKokon, aber nicht `config.yaml`; diese zusätzlich wie unten sichern. Alte Sicherungen löscht er nicht.
 Kopien gehören auch auf ein anderes Gerät, sonst sind sie bei einem Plattenausfall mit verloren.
+
+Ein mitgeliefertes Forgejo sichert der Befehl gleich mit und hält es dafür kurz an. Diese Dateien heißen `forgejo-<datum>…`. Das
+Zurückspielen beschreibt das [Runbook](betrieb/runbook-kikokon-reagiert-nicht.md#forgejo-zurueckspielen).
 
 Zurückspielen (ersetzt den aktuellen Inhalt, sichert ihn aber vorher und stellt ihn bei einem Fehler wieder her):
 
@@ -679,6 +775,32 @@ Störungen des Schreibschutzes gedacht, danach sofort wieder leeren und das Back
 
 ---
 
+### 3.13 Automatische Updates und Rechte der Container
+
+**Automatische Updates** übernimmt Watchtower. Es braucht den Docker-Socket und hat damit volle Rechte auf dem Rechner. Deshalb
+startet es nur, wenn du es in `kikokon.env` (bei Portainer unter **Environment variables**) einschaltest:
+
+```dotenv
+# Weitere Profile bleiben stehen, z. B. postgres,updates oder postgres,forgejo,updates
+COMPOSE_PROFILES=updates
+WATCHTOWER_API_TOKEN=<zufallswert>
+```
+
+Watchtower sucht dann alle 5 Minuten nach neuen Images. Danach `$KIKOKON_COMPOSE up -d` ausführen oder den Stack in Portainer aktualisieren. Lief Watchtower schon bisher, trage
+`COMPOSE_PROFILES=updates` **vor** dem nächsten Update ein. Ohne den Eintrag bleibt ein laufendes Watchtower zwar zunächst stehen, startet nach
+`docker compose down` aber nicht mehr. Ist ein Token gesetzt und Watchtower nicht erreichbar, steht das eine Minute nach dem Start im
+Log des Backends. Ausschalten: den Eintrag entfernen und `docker rm -f kikokon-watchtower` ausführen (Portainer: `watchtower`).
+
+**Rechte:** Backend und Frontend arbeiten ohne root, das Backend als Benutzer `10001`, das Frontend als `101`. Beim ersten Start gehen
+die Dateien im Daten-Volume an den Benutzer `10001` über. Ein Rücksprung auf eine ältere Version ist weiter möglich. Jeder weitere
+Start passt nur an, was neu dazugekommen ist, etwa mit `docker cp` kopierte Dateien.
+
+- Lassen sich die Rechte nicht ändern, startet KIKokon trotzdem, aber als root, und meldet das im Log. Abhilfe bei einem eigenen
+  Datenordner auf dem Host: `sudo chown -R 10001:0 <ordner>`.
+- Dateien aus `KIKOKON_CONFIG_FILE`, `KIKOKON_PROXY_SECRET_FILE` und `KIKOKON_SECRETS_KEY_FILE` dürfen weiter nur für root lesbar sein,
+  wenn der Pfad als Umgebungsvariable gesetzt ist. Nach einer Änderung an so einer Datei das Backend neu starten.
+- Auf OpenShift ändert sich nichts, dort läuft KIKokon schon immer mit einer zugewiesenen Benutzer-ID.
+
 ## 4. Hinweise für das Profil `organisation`
 
 Das Profil `organisation` ist für den Betrieb in Behörden und Unternehmen gedacht und startet nur mit
@@ -719,7 +841,8 @@ fehlende Werte vollständig.
 | `ensurepip is not available` beim Anlegen des venv | Paket `python3.12-venv` (Debian/Ubuntu) installieren. |
 | `npm ci` meldet Peer-Konflikte | `--legacy-peer-deps` mitgeben. |
 | `Konfigurationsdatei KIKOKON_CONFIG_FILE nicht gefunden` | Pfad in `KIKOKON_CONFIG_FILE` prüfen; im Container muss die Datei unter diesem Pfad liegen (Abschnitt 3.4a, Schritt 3). |
-| `required variable WATCHTOWER_API_TOKEN is missing a value` | `--env-file` fehlt oder Wert in `kikokon.env` leer. |
+| `Watchtower antwortet nicht` im Log des Backends | Watchtower läuft nicht, Updates kommen nicht von selbst: Abschnitt 3.13. Ohne automatische Updates `WATCHTOWER_API_TOKEN` leeren. |
+| `KIKokon läuft weiter als root` im Log des Backends | Die Rechte im Datenordner ließen sich nicht ändern, etwa bei einer Netzwerkfreigabe: Abschnitt 3.13. |
 | `No such image: kikokon-backend:latest` oder `invalid reference format` beim Compose-Start | `KIKOKON_IMAGE_REGISTRY` endet auf `/` oder `--env-file` fehlt. |
 | `manifest unknown` beim `pull` von `ghcr.io/kikokon/…` | `KIKOKON_IMAGE_TAG` nennt keine veröffentlichte Version; `latest` oder eine Version ohne führendes `v` (z. B. `1.2.3`) verwenden. |
 | `Bad Request (400)` im Browser | Hostname fehlt in `DJANGO_ALLOWED_HOSTS`. Die Compose-Vorlagen erlauben ohne eigenen Wert IP-Adressen, Namen ohne Punkt, `.local`, `.lan`, `.internal`, `.home.arpa` und die Adressen aus `CSRF_TRUSTED_ORIGINS`. Andere Namen so ergänzen: `DJANGO_ALLOWED_HOSTS=lan,kikokon.example.org`. |

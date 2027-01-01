@@ -265,7 +265,7 @@ STAGE = "CI / Test-Stage auf dem Worker-Host aktualisieren (push)"
 @patch("apps.ai_assistant.router.run_in_background")
 @patch("apps.ai_assistant.sandbox_service.TaskWorktreeService.get_worktree_status", return_value=NO_WORKTREE)
 @patch("apps.tasks.services_forgejo.commit_includes", side_effect=includes)
-@patch("apps.tasks.services_forgejo.get_pr", side_effect=lambda _task: merged_pr())
+@patch("apps.tasks.services_forgejo.get_pr", side_effect=lambda _task, **_kw: merged_pr())
 class OtherWorkflowGateTests(TestCase):
     """TW-780: Ein grüner Image-Bau überstimmt keine rote oder laufende Prüfung desselben Commits."""
 

@@ -5,6 +5,7 @@ from uuid import UUID
 from django.db.models import Q
 from django.utils import timezone
 from ninja import Router
+from ninja.decorators import decorate_view
 
 from apps.cicd.models import BuildRun
 from apps.cicd.schemas import (
@@ -29,7 +30,8 @@ from apps.cicd.services import (
 )
 from apps.cicd.failure_reports import store_failure_report
 from apps.cicd.services_forgejo import process_forgejo_webhook
-from config.auth import ROLES_PO_ADMIN, ROLES_PO_ARCH_ADMIN, allow_roles, role_exempt
+from apps.git_server import GitServerError, git_server
+from config.auth import ROLES_PO_ADMIN, ROLES_PO_ARCH_ADMIN, accept_signed_webhook, allow_roles, role_exempt
 
 ALLOWED_MAIN_BUILD_RESTART_ROLES = ROLES_PO_ARCH_ADMIN
 
@@ -37,13 +39,12 @@ router = Router()
 
 
 @router.post("/forgejo-webhook", auth=None)
+@decorate_view(accept_signed_webhook)
 @role_exempt("Eingehender Forgejo-Webhook; geschützt durch verify_webhook_secret (X-Webhook-Secret).")
 def receive_forgejo_webhook(request):
-    """Inbound Webhook für Forgejo Pull Requests & Issues (abgesichert via X-Webhook-Secret)."""
+    """Inbound Webhook für Forgejo Pull Requests & Issues (abgesichert via X-Webhook-Secret oder X-Hub-Signature-256)."""
     import json
-    from config.auth import verify_webhook_secret
 
-    verify_webhook_secret(request)
     try:
         payload = json.loads(request.body.decode("utf-8") or "{}")
     except Exception:
@@ -58,28 +59,25 @@ def receive_forgejo_webhook(request):
 
 
 @router.post("/job-failure", auth=None, response=JobFailureOut)
+@decorate_view(accept_signed_webhook)
 @role_exempt("Die CI meldet einen gescheiterten Job; geschützt durch verify_webhook_secret (X-Webhook-Secret).")
 def receive_job_failure(request, payload: JobFailureIn):
     """Speichert nur den maskierten Auszug für diesen Commit. Ändert weder Tasks noch Läufe und löst nichts aus."""
-    from config.auth import verify_webhook_secret
-
-    verify_webhook_secret(request)
     report = store_failure_report(**payload.dict())
     return {"stored": True, "failed_tests": len(report.excerpt.get("failed_tests") or [])}
 
 
 @router.post("/webhook", auth=None, response={200: BuildRunOut, 201: BuildRunOut})
+@decorate_view(accept_signed_webhook)
 @role_exempt("Eingehender CI/CD-Build-Webhook; geschützt durch verify_webhook_secret (X-Webhook-Secret).")
 def receive_build_webhook(request, payload: BuildWebhookIn):
     """
     Inbound webhook endpoint for GitHub Actions, Tekton, or ArgoCD.
     Logs build run, links referenced tasks, and updates statuses.
     """
-    from config.auth import verify_webhook_secret
     from django.core.exceptions import ObjectDoesNotExist
     from ninja.errors import HttpError
 
-    verify_webhook_secret(request)
     try:
         build_run = process_build_event(payload.dict())
     except ObjectDoesNotExist as exc:
@@ -236,16 +234,10 @@ def _resolve_target_git_url(application_id: Optional[UUID] = None, project_id: O
 
 
 def _can_dispatch_repo(git_url: str) -> bool:
-    from django.conf import settings
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
-    if not git_url or not getattr(settings, "FORGEJO_API_TOKEN", "").strip():
-        return False
     try:
-        parse_forgejo_repo(git_url)
-    except ForgejoSyncError:
+        return bool(git_url) and git_server().can_restart_checks(git_url)
+    except GitServerError:
         return False
-    return True
 
 
 @router.get("/main-status", response=MainBuildStatusOut)
@@ -322,7 +314,6 @@ def get_staging_version(request, application_id: Optional[UUID] = None, project_
 def restart_main_build(request, payload: Optional[MainBuildRestartIn] = None):
     """Startet den CI-Build auf `main` über Forgejo workflow_dispatch neu (nur ADMIN/ARCHITECT/PRODUCT_OWNER)."""
     from ninja.errors import HttpError
-    from apps.tasks.services_forgejo import ForgejoSyncError
 
     role = str(getattr(request, "tw_role", "") or "").strip().upper()
     if role not in ALLOWED_MAIN_BUILD_RESTART_ROLES:
@@ -345,5 +336,5 @@ def restart_main_build(request, payload: Optional[MainBuildRestartIn] = None):
         return restart_main_build_for_repo(git_url)
     except MainRestartConflictError as exc:
         raise HttpError(409, str(exc)) from exc
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         raise HttpError(502, str(exc)) from exc

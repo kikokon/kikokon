@@ -1,8 +1,8 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  # TW-491: Name des Daten-PVC bleibt unverändert (bestehende Daten; keine Umbenennung ohne Datenübernahme).
-  name: threadweaver-data-pvc
+  # Bestehende Installation mit anderem Namen: ihn hier und unten bei claimName eintragen, sonst startet KIKokon leer.
+  name: kikokon-data
   labels:
     app.kubernetes.io/name: kikokon
     app.kubernetes.io/component: backend-storage
@@ -110,7 +110,7 @@ spec:
       volumes:
         - name: storage-data
           persistentVolumeClaim:
-            claimName: threadweaver-data-pvc
+            claimName: kikokon-data
         - name: secrets-box-key
           secret:
             secretName: kikokon-box-key

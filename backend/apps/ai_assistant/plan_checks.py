@@ -80,9 +80,9 @@ def applications_prompt(project) -> str:
 
 
 def _scan(git_url: str) -> Optional[List[str]]:
-    from apps.projects.code_map import _scan_via_forgejo
+    from apps.projects.code_map import _scan_via_git_server
 
-    result = _scan_via_forgejo(git_url, max_files=50000)
+    result = _scan_via_git_server(git_url, max_files=50000)
     if not result.get("success"):
         logger.info("Dateiliste für %s nicht abrufbar: %s", git_url, result.get("message"))
         return None

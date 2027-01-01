@@ -48,7 +48,7 @@ class PlanCheckTests(TestCase):
         ProjectApplication.objects.create(project=self.project, application=self.inventory)
         self.concept = ProjectThread.objects.create(project=self.project, title="Konzept", thread_kind="CONCEPT")
         scan = patch(
-            "apps.projects.code_map._scan_via_forgejo",
+            "apps.projects.code_map._scan_via_git_server",
             side_effect=lambda url, max_files: _files(INVENTORY_FILES if "infra-inventar" in url else TW_FILES),
         )
         self.scan = scan.start()

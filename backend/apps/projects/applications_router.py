@@ -203,7 +203,7 @@ def create_application(request, payload: ApplicationIn):
         record_worker_command_changes,
         require_worker_command_admin,
     )
-    from .router import _derive_default_repo_path
+    from .router import _derive_default_repo_path, _reject_unusable_git_server
 
     data = payload.model_dump()
     clean_name = data["name"].strip()
@@ -211,6 +211,7 @@ def create_application(request, payload: ApplicationIn):
         raise HttpError(400, "Der Anwendungsname darf nicht leer sein.")
     if Application.objects.filter(name__iexact=clean_name).exists():
         raise HttpError(409, f"Eine Anwendung mit dem Namen '{clean_name}' existiert bereits.")
+    _reject_unusable_git_server(data.get("git_url"))
     raw_sim_url = (data.get("simulator_ha_url") or "").strip()
     command_changes = []
     if data.get("eap_build") is not None:
@@ -444,10 +445,11 @@ def update_application(request, application_id: UUID, payload: ApplicationUpdate
         require_worker_command_admin,
         serialize_audit_value,
     )
-    from .router import _derive_default_repo_path
+    from .router import _derive_default_repo_path, _reject_unusable_git_server
 
     app = get_object_or_404(Application.objects.select_related("design_guide", "implementation_template"), id=application_id)
     updates = payload.model_dump(exclude_unset=True)
+    _reject_unusable_git_server(updates.get("git_url"), app.git_url)
     command_changes = []
     if "eap_build" in updates:
         new_eap = payload.eap_build.model_dump() if payload.eap_build else None

@@ -393,6 +393,17 @@ class SystemSettingsIn(Schema):
         return value.upper() if value else value
 
 
+class GitServerValueOut(Schema):
+    name: str
+    is_set: bool
+
+
+class GitServerStatusOut(Schema):
+    server: str
+    error: str
+    values: list[GitServerValueOut]
+
+
 class SystemLogsOut(Schema):
     file_path: str
     total_lines: int

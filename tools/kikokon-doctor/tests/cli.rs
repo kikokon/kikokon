@@ -235,6 +235,7 @@ fn hanging_http() -> String {
 }
 
 fn docker(mut stream: impl Read + Write, state: &Mutex<State>) {
+    let shared = state;
     let (request, body) = read_request(&mut stream);
     let mut words = request.split(' ');
     let (method, path) = (words.next().unwrap().to_owned(), words.next().unwrap_or_default().to_owned());
@@ -305,6 +306,17 @@ fn docker(mut stream: impl Read + Write, state: &Mutex<State>) {
             if *id == "exec5" && !state.failing.contains(&"psql") {
                 state.pg = state.files["/tmp/kikokon-restore.dump"].clone();
             }
+            if *id == "exec0" && state.failing.contains(&"umbenennen") {
+                // Ein Ordner mit dem Namen der zweiten Datei lässt deren Umbenennen scheitern.
+                let folder = PathBuf::from(&state.root_dir).join("sicherung");
+                for name in
+                    fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                {
+                    if let Some(name) = name.strip_suffix(".tar.teil") {
+                        fs::create_dir(folder.join(format!("{name}.dump"))).unwrap();
+                    }
+                }
+            }
             let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n");
             let stderr: &[u8] = if *id == "exec7" {
                 b"Unknown command: 'doctor_check_db'\nType 'manage.py help' for usage.\n"
@@ -330,6 +342,11 @@ fn docker(mut stream: impl Read + Write, state: &Mutex<State>) {
             json!({"ExitCode": if *id == "exec7" || state.failing.iter().any(|f| Some(f) == kind) { 1 } else { state.exit_code }})
         }
         ("POST", ["containers", name, "start" | "restart"]) => {
+            if state.failing.contains(&"start-langsam") {
+                drop(state);
+                thread::sleep(Duration::from_millis(2500));
+                state = shared.lock().unwrap();
+            }
             // Eine Datenbank mit dem Text „kaputt“ übersteht den Start nicht.
             let broken = [&state.files[DB], &state.pg].iter().any(|data| data.windows(6).any(|w| w == b"kaputt"));
             let status = state.started_status;
@@ -341,7 +358,16 @@ fn docker(mut stream: impl Read + Write, state: &Mutex<State>) {
             };
             Value::Null
         }
+        ("POST", ["containers", _, "stop"]) if state.failing.contains(&"stopp") => {
+            let _ = stream.write_all(b"HTTP/1.0 500 X\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
         ("POST", ["containers", name, "stop"]) => {
+            if state.failing.contains(&"stopp-langsam") {
+                drop(state);
+                thread::sleep(Duration::from_millis(800));
+                state = shared.lock().unwrap();
+            }
             let container = state.containers.iter_mut().find(|c| c.0 == *name).unwrap();
             (container.1, container.2) = ("exited".into(), "Exited (0) 1 second ago".into());
             Value::Null
@@ -364,10 +390,28 @@ fn docker(mut stream: impl Read + Write, state: &Mutex<State>) {
                 return;
             } else {
                 let (status, body) = match state.files.get(path) {
-                    Some(content) if method == "GET" => (200, tar("datei", content)),
+                    Some(content) if method == "GET" => {
+                        let mut data = tar("datei", content);
+                        if state.failing.contains(&"archiv") {
+                            data.truncate(data.len() - 600);
+                        }
+                        // Endet mitten im Inhalt, sieht am Ende aber aus wie ein vollständiges Archiv.
+                        if state.failing.contains(&"nullen") {
+                            data = tar("datei", &[0; 8192]);
+                            data.truncate(data.len() - 4096);
+                        }
+                        (200, data)
+                    }
                     _ => (if method == "PUT" { 500 } else { 404 }, b"geheim".to_vec()),
                 };
                 let _ = write!(stream, "HTTP/1.0 {status} X\r\n\r\n");
+                if state.failing.contains(&"langsam") {
+                    let _ = stream.write_all(&body[..512]);
+                    drop(state);
+                    thread::sleep(Duration::from_millis(1500));
+                    let _ = stream.write_all(&body[512..]);
+                    return;
+                }
                 let _ = stream.write_all(&body);
                 return;
             }
@@ -756,6 +800,332 @@ fn backup_sqlite_und_postgres() {
     world.state.lock().unwrap().containers.push(("kikokon-postgres".into(), "running".into(), "Up 1 hour".into(), 0));
     assert_eq!(world.run(&["doctor", "backup", "--yes"]).status.code(), Some(0));
     assert!(world.backups().pop().unwrap().ends_with(".dump"));
+}
+
+const FORGEJO_DATA: &str = "/var/lib/gitea";
+const FORGEJO_STOP_START: [&str; 2] = ["/containers/kikokon-forgejo/stop", "/containers/kikokon-forgejo/start"];
+
+/// KIKokon mit mitgeliefertem Forgejo; `env` ist dessen Umgebung.
+fn world_with_forgejo(name: &str, env: Vec<&'static str>) -> World {
+    let world = world(name);
+    let mut state = world.state.lock().unwrap();
+    state.containers.push(("kikokon-forgejo".into(), "running".into(), "Up 1 hour (healthy)".into(), 0));
+    state.files.insert(FORGEJO_DATA.into(), b"repos und datenbank".to_vec());
+    state.container_env = env;
+    drop(state);
+    world
+}
+
+const FORGEJO_PG: [&str; 4] = [
+    "FORGEJO__database__DB_TYPE=postgres",
+    "FORGEJO__database__HOST=postgres:5432",
+    "FORGEJO__database__NAME=git_db",
+    "FORGEJO__database__PASSWD=geheim",
+];
+
+#[test]
+fn backup_ohne_forgejo_legt_nur_die_eine_datei_an() {
+    let world = world("ohne-forgejo");
+    let output = world.run(&["doctor", "backup", "--yes"]);
+    assert_eq!((output.status.code(), world.backups().len(), world.log().len()), (Some(0), 1, 1));
+    assert!(!text(&output).contains("Forgejo") && world.actions().is_empty(), "{}", text(&output));
+}
+
+#[test]
+fn backup_sichert_forgejo_mit_repos_und_datenbank() {
+    let pg = [FORGEJO_PG.to_vec(), vec!["PFAD=x"]].concat();
+    for (name, env, suffixes) in [
+        ("forgejo-sqlite", vec!["FORGEJO__database__DB_TYPE=sqlite3"], vec!["tar"]),
+        ("forgejo-alt", vec![], vec!["tar"]),
+        ("forgejo-pg", pg, vec!["dump", "tar"]),
+    ] {
+        let world = world_with_forgejo(name, env);
+        world.postgres();
+        let output = world.run(&["doctor", "backup", "--yes"]);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+        assert_eq!(world.actions(), FORGEJO_STOP_START);
+        let mut files = world.backups();
+        files.sort();
+        // Gleicher Zeitstempel in allen Teilen.
+        let kikokon = files.pop().unwrap();
+        let stamp = kikokon.strip_prefix("kikokon-").and_then(|name| name.strip_suffix(".dump")).unwrap();
+        assert_eq!(files, suffixes.iter().map(|s| format!("forgejo-{stamp}.{s}")).collect::<Vec<_>>());
+        for file in &files {
+            let path = world.dir.join("sicherung").join(file);
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            let data = fs::read(&path).unwrap();
+            let expected =
+                if file.ends_with("tar") { tar("datei", b"repos und datenbank") } else { b"PGDMP-inhalt".to_vec() };
+            assert_eq!(data, expected);
+        }
+        let log = world.log();
+        assert_eq!(
+            (log.len(), &log[1]["command"], &log[1]["result"]),
+            (2, &json!("doctor backup forgejo"), &json!("ok"))
+        );
+    }
+}
+
+#[test]
+fn gescheiterte_forgejo_sicherung_laesst_die_von_kikokon_gelten() {
+    let pg = || FORGEJO_PG.to_vec();
+    let with =
+        |old: &'static str, new: &'static str| FORGEJO_PG.map(|line| if line == old { new } else { line }).to_vec();
+    let extern_pg = || with(FORGEJO_PG[1], "FORGEJO__database__HOST=db.example.org:5432");
+    for (name, env, failing, stopped) in [
+        ("fj-archiv", vec![], "archiv", true),
+        ("fj-ordner", vec![], "ordner", true),
+        ("fj-dump", pg(), "pg_dump", true),
+        ("fj-nullen", vec![], "nullen", true),
+        ("fj-stopp", vec![], "stopp", true),
+        ("fj-extern", extern_pg(), "", false),
+        ("fj-mysql", with(FORGEJO_PG[0], "FORGEJO__database__DB_TYPE=mysql"), "", false),
+        ("fj-ohne-name", with(FORGEJO_PG[2], "FORGEJO__database__NAME="), "", false),
+        ("fj-pg-aus", pg(), "postgres-aus", false),
+        ("fj-inspect", vec![], "inspect", false),
+    ] {
+        let world = world_with_forgejo(name, env);
+        {
+            let mut state = world.state.lock().unwrap();
+            state.containers.push(("kikokon-postgres".into(), "running".into(), "Up 1 hour".into(), 0));
+            state.failing = vec![failing];
+            state.no_inspect = failing == "inspect";
+            if failing == "postgres-aus" {
+                state.containers[3].1 = "exited".into();
+            }
+            if failing == "ordner" {
+                state.files.remove(FORGEJO_DATA);
+            }
+        }
+        let output = world.run(&["doctor", "backup", "--yes"]);
+        assert_eq!(output.status.code(), Some(2), "{name}: {}", text(&output));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Forgejo-Sicherung fehlgeschlagen"),
+            "{}",
+            text(&output)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains(".sqlite3 angelegt"), "{}", text(&output));
+        assert_eq!(world.backups().len(), 1, "{name}: {:?}", world.backups());
+        assert!(world.backups()[0].ends_with(".sqlite3"));
+        // Nach einem Fehler beim Anhalten kann der Stopp noch nachwirken.
+        assert_eq!(text(&output).contains("Bitte prüfen: docker start"), failing == "stopp", "{}", text(&output));
+        let log = world.log();
+        assert_eq!((&log[0]["result"], &log[1]["result"]), (&json!("ok"), &json!("fehler")));
+        // Forgejo läuft danach in jedem Fall wieder.
+        assert_eq!(world.actions(), if stopped { FORGEJO_STOP_START.to_vec() } else { vec![] }, "{name}");
+    }
+}
+
+#[test]
+fn forgejo_das_nicht_wieder_startet_wird_gemeldet_und_die_sicherung_bleibt() {
+    let world = world_with_forgejo("fj-start", vec![]);
+    world.state.lock().unwrap().started_status = "Up 1 second (unhealthy)";
+    let output = world.run(&["doctor", "backup", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output).contains("docker start kikokon-forgejo"), "{}", text(&output));
+    assert_eq!(world.backups().len(), 2);
+}
+
+/// Startet die Sicherung in einer Shell, schickt nach dem Anhalten von Forgejo ein Signal und liefert Exit-Code und Ausgabe.
+fn backup_with_signal(world: &World, before: &str, signal: &str) -> Output {
+    let child = Command::new("sh")
+        .args(["-c", &format!("{before} exec \"$0\" doctor backup --yes"), env!("CARGO_BIN_EXE_kikokon")])
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .envs(world.env.iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let started = |name: &String| name.starts_with("forgejo-");
+    while world.actions().is_empty() && !world.backups().iter().any(started) {
+        assert!(start.elapsed() < Duration::from_secs(10), "Die Forgejo-Sicherung hat nicht begonnen");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let kill = format!("kill -{signal} {}", child.id());
+    assert!(Command::new("sh").args(["-c", &kill]).status().unwrap().success());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn abbruch_startet_forgejo_wieder() {
+    for (name, slow, signal) in [
+        ("fj-int", "langsam", "INT"),
+        ("fj-term", "langsam", "TERM"),
+        ("fj-hup", "langsam", "HUP"),
+        // Der Start darf den noch laufenden Stopp nicht überholen.
+        ("fj-stopp-int", "stopp-langsam", "INT"),
+    ] {
+        let world = world_with_forgejo(name, vec![]);
+        world.state.lock().unwrap().failing = vec![slow];
+        let output = backup_with_signal(&world, "", signal);
+        assert_eq!(output.status.code(), Some(4), "{name}: {}", text(&output));
+        assert!(text(&output).contains("Abgebrochen"), "{name}: {}", text(&output));
+        assert_eq!(world.actions(), FORGEJO_STOP_START, "{name}");
+        assert_eq!(world.state.lock().unwrap().containers[2].1, "running", "{name}");
+        assert_eq!(world.backups().len(), 1, "{name}: {:?}", world.backups());
+        let log = world.log();
+        assert_eq!(
+            (log.len(), &log[1]["command"], &log[1]["exit_code"]),
+            (2, &json!("doctor backup forgejo"), &json!(4))
+        );
+    }
+}
+
+#[test]
+fn abbruch_laesst_auch_bei_langsamem_start_kein_archiv_liegen() {
+    // Der Download endet, während Forgejo schon wieder startet. Dieses Archiv darf nicht als Sicherung gelten.
+    let world = world_with_forgejo("fj-spaet", vec![]);
+    world.state.lock().unwrap().failing = vec!["langsam", "start-langsam"];
+    let output = backup_with_signal(&world, "", "INT");
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    assert!(text(&output).contains("Abbruch erkannt"), "{}", text(&output));
+    assert_eq!(world.backups().len(), 1, "{:?}", world.backups());
+}
+
+#[test]
+fn abbruch_nach_fertiger_sicherung_nennt_sie() {
+    let world = world_with_forgejo("fj-fertig", vec![]);
+    world.state.lock().unwrap().failing = vec!["start-langsam"];
+    let output = backup_with_signal(&world, "", "INT");
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    assert!(text(&output).contains("Forgejo-Sicherung ist angelegt"), "{}", text(&output));
+    assert!(!text(&output).contains("nicht gesichert"), "{}", text(&output));
+    assert_eq!(world.backups().len(), 2, "{:?}", world.backups());
+    assert_eq!(world.state.lock().unwrap().containers[2].1, "running");
+}
+
+#[test]
+fn abbruch_bei_schon_angehaltenem_forgejo_raeumt_auf_und_startet_nichts() {
+    let world = world_with_forgejo("fj-aus", vec![]);
+    {
+        let mut state = world.state.lock().unwrap();
+        (state.containers[2].1, state.containers[2].2) = ("exited".into(), "Exited (0) 1 hour ago".into());
+        state.failing = vec!["langsam"];
+    }
+    let output = backup_with_signal(&world, "", "INT");
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    assert_eq!((world.actions().len(), world.backups().len()), (0, 1), "{:?}", world.backups());
+}
+
+#[test]
+fn mit_nohup_laeuft_die_sicherung_weiter() {
+    let world = world_with_forgejo("fj-nohup", vec![]);
+    world.state.lock().unwrap().failing = vec!["langsam"];
+    let output = backup_with_signal(&world, "trap '' HUP;", "HUP");
+    assert_eq!((output.status.code(), world.backups().len()), (Some(0), 2), "{}", text(&output));
+}
+
+#[test]
+fn scheitert_das_umbenennen_bleibt_kein_einzelner_teil() {
+    let world = world_with_forgejo("fj-name", FORGEJO_PG.to_vec());
+    world.postgres();
+    world.state.lock().unwrap().failing = vec!["umbenennen"];
+    let output = world.run(&["doctor", "backup", "--yes"]);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+    let files = world.backups();
+    assert!(!files.iter().any(|name| name.contains(".tar") || name.contains(".teil")), "{files:?}");
+}
+
+#[test]
+fn postgres_heisst_auch_wie_sein_container() {
+    let mut env = FORGEJO_PG.to_vec();
+    env[1] = "FORGEJO__database__HOST=kikokon-postgres";
+    let world = world_with_forgejo("fj-host", env);
+    world.postgres();
+    assert_eq!(world.run(&["doctor", "backup", "--yes"]).status.code(), Some(0));
+    assert_eq!(world.backups().len(), 3);
+}
+
+#[test]
+fn offene_eigene_pruefung_von_forgejo_ist_kein_fehler() {
+    let world = world_with_forgejo("fj-podman", vec![]);
+    world.state.lock().unwrap().started_status = "Up 1 second (starting)";
+    let output = world.run(&["doctor", "backup", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+}
+
+#[test]
+fn vorhandene_sicherungen_bleiben_unberuehrt() {
+    let world = world_with_forgejo("fj-gleich", vec![]);
+    let now = jiff::Timestamp::now();
+    let mut names = vec![];
+    for second in 0..20 {
+        let stamp = (now + Duration::from_secs(second)).strftime("%Y%m%dT%H%M%SZ").to_string();
+        // Mal gibt es schon die fertige Datei, mal nur den Teil eines anderen Laufs.
+        names.push(format!("forgejo-{stamp}.tar{}", if second % 2 == 0 { "" } else { ".teil" }));
+        world.put_backup(names.last().unwrap(), b"aelter");
+    }
+    for _ in 0..2 {
+        let output = world.run(&["doctor", "backup", "--yes"]);
+        assert_eq!(output.status.code(), Some(2), "{}", text(&output));
+        thread::sleep(Duration::from_millis(1000));
+    }
+    assert!(world.actions().is_empty());
+    for name in names {
+        assert_eq!(fs::read(world.dir.join("sicherung").join(&name)).unwrap(), b"aelter", "{name}");
+    }
+}
+
+#[test]
+fn zweite_sicherung_zur_gleichen_zeit_wird_abgelehnt() {
+    let world = world_with_forgejo("fj-sperre", vec![]);
+    let folder = fs::File::open(world.dir.join("sicherung")).unwrap();
+    folder.lock().unwrap();
+    let output = world.run(&["doctor", "backup", "--yes"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output).contains("läuft schon"), "{}", text(&output));
+    assert!(world.actions().is_empty());
+}
+
+#[test]
+fn ohne_sicherung_von_kikokon_bleibt_forgejo_unberuehrt() {
+    let world = world_with_forgejo("fj-erst", vec![]);
+    let output = world.run_with(&["doctor", "backup"], "n\n");
+    assert_eq!(output.status.code(), Some(4));
+    assert!(text(&output).contains("Forgejo wurde nicht gesichert"), "{}", text(&output));
+    assert!(world.actions().is_empty() && world.backups().is_empty());
+}
+
+#[test]
+fn gestopptes_forgejo_wird_gesichert_und_bleibt_gestoppt() {
+    for (state, status) in [("exited", "Exited (0) 1 hour ago"), ("created", "Created")] {
+        let world = world_with_forgejo(&format!("fj-aus-{state}"), vec![]);
+        {
+            let container = &mut world.state.lock().unwrap().containers[2];
+            (container.1, container.2) = (state.into(), status.into());
+        }
+        assert_eq!(world.run(&["doctor", "backup", "--yes"]).status.code(), Some(0), "{state}");
+        assert_eq!((world.backups().len(), world.actions().len()), (2, 0), "{state}");
+    }
+}
+
+#[test]
+fn forgejo_stillstand_braucht_eine_eigene_zustimmung() {
+    let world = world_with_forgejo("fj-frage", vec![]);
+    let output = world.run_with(&["doctor", "backup"], "j\nn\n");
+    assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+    assert_eq!((world.backups().len(), world.actions().len()), (1, 0));
+    let output = world.run(&["doctor", "backup", "--dry-run"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(text(&output).contains("forgejo-"), "{}", text(&output));
+    assert_eq!((world.backups().len(), world.actions().len()), (1, 0));
+}
+
+#[test]
+fn restore_laesst_forgejo_in_ruhe() {
+    let world = world_with_forgejo("fj-restore", vec![]);
+    world.put_backup("neu.sqlite3", &sqlite("neu"));
+    let output = world.run(&["doctor", "restore", "neu.sqlite3", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert_eq!(world.actions(), STOP_START);
+    assert!(world.backups().iter().all(|name| !name.starts_with("forgejo")));
+    world.put_backup("forgejo-x.tar", &tar("datei", b"repos"));
+    assert_eq!(world.run(&["doctor", "restore", "forgejo-x.tar", "--yes"]).status.code(), Some(2));
+    assert_eq!(world.actions().len(), 2);
 }
 
 #[test]

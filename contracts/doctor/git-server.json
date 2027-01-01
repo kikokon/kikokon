@@ -1,0 +1,14 @@
+{
+  "ok": "Git-Server: forgejo",
+  "fehler": [
+    "FORGEJO_API_TOKEN ist im Backend nicht konfiguriert.",
+    "FORGEJO_BASE_URL ist nicht konfiguriert.",
+    "GIT_SERVER ist github, aber GITHUB_API_BASE_URL ist nicht konfiguriert.",
+    "GIT_SERVER ist github, aber GITHUB_API_TOKEN ist nicht konfiguriert.",
+    "Mit GitHub lassen sich bisher nur Repos verbinden und Issues abgleichen.",
+    "GIT_SERVER hat einen unbekannten Wert. Erlaubt sind forgejo und github.",
+    "GIT_SERVER ist github, aber GITHUB_API_BASE_URL ist keine gültige https-Adresse."
+  ],
+  "naechster_schritt": "Git-Server-Einstellung prüfen",
+  "runbook": "konfiguration"
+}

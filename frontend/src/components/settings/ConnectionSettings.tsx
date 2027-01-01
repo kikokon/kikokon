@@ -2,6 +2,7 @@ import { Checkbox } from 'primereact/checkbox';
 import { InputNumber } from 'primereact/inputnumber';
 import { InputText } from 'primereact/inputtext';
 import { Tag } from 'primereact/tag';
+import { GitServerNotice } from './GitServerNotice';
 import { InstallationSettings } from './InstallationSettings';
 import { SettingsCard, useSettingsForm, WorkerLoadError } from './settingsForm';
 
@@ -27,6 +28,7 @@ export function ConnectionSettings() {
           />
         </div>}
         <WorkerLoadError />
+        <GitServerNotice />
         <div>
           <label htmlFor="forgejo_base_url" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
             Forgejo Basis-URL

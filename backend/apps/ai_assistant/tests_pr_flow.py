@@ -154,7 +154,7 @@ class PrFlowTests(TestCase):
         settings.forgejo_mergeable_wait_seconds = 0
         settings.save()
         self._with_pr()
-        req.get.return_value = _resp(200, {"number": 12, "html_url": "u", "state": "open", "mergeable": False, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
+        req.get.return_value = _resp(200, {"number": 12, "html_url": "u12", "state": "open", "mergeable": False, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
         self.assertEqual(self._merge().status_code, 409)
         sleep.assert_not_called()
         self.assertEqual(req.get.call_count, 1)
@@ -167,7 +167,7 @@ class PrFlowTests(TestCase):
         clock = [0.0]
         sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
         self._with_pr()
-        req.get.return_value = _resp(200, {"number": 12, "html_url": "u", "state": "open", "mergeable": False, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
+        req.get.return_value = _resp(200, {"number": 12, "html_url": "u12", "state": "open", "mergeable": False, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
         with patch("apps.tasks.services_forgejo.time.monotonic", side_effect=lambda: clock[0]):
             res = self._merge()
         self.assertEqual(sleep.call_count, 10)  # volle (simulierte) Wartezeit von 20 s in 2-s-Schritten
@@ -179,7 +179,7 @@ class PrFlowTests(TestCase):
     @patch("apps.tasks.services_forgejo.requests")
     def test_merge_refuses_failed_ci_and_waits_for_pending(self, req):
         self._with_pr()
-        pr = _resp(200, {"number": 12, "html_url": "u", "state": "open", "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
+        pr = _resp(200, {"number": 12, "html_url": "u12", "state": "open", "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
         req.get.side_effect = [pr, _resp(200, {"state": "failure", "statuses": [{"context": "backend-tests", "status": "failure"}]})]
         res = self._merge()
         self.assertEqual(res.status_code, 409)
@@ -193,7 +193,7 @@ class PrFlowTests(TestCase):
     def test_release_task_merge_requires_ci_for_current_head(self, req, discard):
         self.task.release = ProjectRelease.objects.create(project=self.project, version="v1", title="Release")
         self._with_pr()
-        pr = {"number": 12, "state": "open", "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
+        pr = {"number": 12, "html_url": "u12", "state": "open", "mergeable": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}}
         req.get.side_effect = [_resp(200, pr), _resp(200, {"statuses": []})]
         req.post.return_value = _resp(204)
 
@@ -211,7 +211,7 @@ class PrFlowTests(TestCase):
     @patch("apps.tasks.services_forgejo.requests")
     def test_pr_status_marks_task_merged_elsewhere(self, req, discard):
         self._with_pr()
-        req.get.return_value = _resp(200, {"number": 12, "html_url": "u", "state": "closed", "merged": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
+        req.get.return_value = _resp(200, {"number": 12, "html_url": "u12", "state": "closed", "merged": True, "base": {"ref": "main"}, "head": {"sha": HEAD_SHA}})
         res = self.client.get(f"/api/v1/ai/worker/worktree/{self.task.id}/pr").json()
         self.assertTrue(res["merged"])
         self.task.refresh_from_db()

@@ -144,7 +144,7 @@ class ConceptFilesTests(TestCase):
 
     # --- Suchen -------------------------------------------------------------
 
-    @patch("apps.ai_assistant.inventory_context.requests.get")
+    @patch("apps.git_server.forgejo.files.requests.get")
     def test_search_finds_folders_and_files_without_secrets(self, get):
         get.side_effect = self._forgejo
         self.assertEqual(self._search("Wächter").json()["items"], [
@@ -156,7 +156,7 @@ class ConceptFilesTests(TestCase):
         self.assertEqual(len([c for c in get.call_args_list if "/git/trees/" in c.args[0]]), 1)  # danach aus dem Zwischenspeicher
 
     @patch("apps.projects.code_map._scan_via_worker", return_value={"success": False, "message": "Worker schläft."})
-    @patch("apps.ai_assistant.inventory_context.requests.get", side_effect=requests.ConnectionError("weg"))
+    @patch("apps.git_server.forgejo.files.requests.get", side_effect=requests.ConnectionError("weg"))
     def test_search_names_the_reason_when_no_list_is_available(self, _get, _scan):
         data = self._search("metrics").json()
         self.assertEqual(data["items"], [])

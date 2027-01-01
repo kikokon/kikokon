@@ -210,7 +210,7 @@ class PreviewFeedbackAssignmentTests(TestCase):
         )
         pr = {"number": 44, "head_sha": slot.commit_sha, "state": "open", "merged": False}
         with (
-            patch("apps.ai_assistant.preview_share_router.get_pr", return_value=pr),
+            patch("apps.git_server.forgejo.pulls.get_pr", return_value=pr),
             patch("apps.ai_assistant.pr_previews._worker", return_value={
                 "success": True, "running": True, "slug": slot.slug, "commit_sha": slot.commit_sha,
                 "preview_url": "http://preview.test:3101", "feedback_enabled": True,

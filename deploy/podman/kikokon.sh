@@ -108,7 +108,7 @@ start_kikokon() {
     port=$(value KIKOKON_PORT)
     podman run -d --replace --name kikokon-frontend --restart always \
         --network kikokon --security-opt no-new-privileges \
-        -e BACKEND_UPSTREAM=http://kikokon-backend:8000 -p "${bind:-127.0.0.1}:${port:-8080}:80" \
+        -e BACKEND_UPSTREAM=http://kikokon-backend:8000 -p "${bind:-127.0.0.1}:${port:-8080}:8080" \
         localhost/kikokon-frontend:latest > /dev/null
     echo "KIKokon läuft: http://localhost:${port:-8080}/"
     podman exec kikokon-backend python manage.py write_protection --setup-code

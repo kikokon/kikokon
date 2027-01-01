@@ -180,6 +180,10 @@ NEUTRAL_DEFAULTS: dict[str, Any] = {
     "RELEASE_DEPLOY_TOKEN": "",
     "TEST_DEPLOY_TRIGGER_URLS": [],
     "DEPLOY_TRIGGER_WAIT_SECONDS": 4.0,
+    # Leer = forgejo. Prüfung in apps.git_server.config, ein Fehler stoppt den Start nicht.
+    "GIT_SERVER": "",
+    "GITHUB_API_BASE_URL": "",
+    "GITHUB_API_TOKEN": "",
     "FORGEJO_BASE_URL": "",
     "FORGEJO_API_TOKEN": "",
     "REGISTRY_BASE_URL": "",

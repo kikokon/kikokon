@@ -287,6 +287,13 @@ impl Docker {
         }
     }
 
+    /// Schreibt den Ordner `path` samt Inhalt als Tar-Archiv nach `out`. Auch bei gestopptem Container.
+    /// Ein vorzeitiges Ende ist hier nicht erkennbar, nur am fehlenden Abschluss des Archivs.
+    pub fn download_dir(&self, name: &str, path: &str, idle: Duration, out: &mut dyn Write) -> Result<(), String> {
+        let (mut body, _) = self.send("GET", &format!("/containers/{name}/archive?path={path}"), None, idle)?;
+        io::copy(&mut body, out).map(drop).map_err(|error| io_text(&error))
+    }
+
     /// Inhalt einer Datei bis zur Größe `max`.
     pub fn read(&self, name: &str, path: &str, max: u64) -> Result<Vec<u8>, String> {
         let Some((body, _, size)) = self.archive(name, path, self.timeout)? else {

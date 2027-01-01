@@ -13,7 +13,7 @@ Die Roadmap nennt Themen, keine einzelnen Aufgaben. Ausgelieferte Änderungen st
 Woran gerade gearbeitet wird. Manches davon ist schon gebaut, aber noch nicht im veröffentlichten Code.
 
 - **Pflege**: Klarer Umgang mit gestörten Workern und hängenden Prüfläufen sowie eine Wartungssperre, die neue KI-Läufe für Updates anhält.
-- **Git-Server zur Auswahl**: Forgejo wird mitgeliefert, ein Installationsskript richtet alles ein, und GitHub lässt sich samt Webhooks anbinden.
+- **GitHub als Git-Server**: Neben dem Verbinden von Repositories und dem Abgleich von Issues und Meilensteinen gehen künftig auch Pull-Requests, Merges, KI-Läufe und Webhooks mit GitHub.
 - **Releasebegleiter**: Ein zweites Modell prüft jede Änderung vor dem Merge; Steuerdateien gibt immer ein Mensch frei.
 - **Klarer Überblick**: Aufgeräumtere Oberfläche und eine Suche in der Kopfzeile.
 - **Dokumentation je Anwendung**: Die Dokumentation einer Anwendung entsteht in KIKokon und wächst mit jeder Änderung mit.

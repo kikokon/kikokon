@@ -66,7 +66,7 @@ class HotfixReleaseTests(TestCase):
 
     def _create(self, forgejo=None, **body):
         forgejo = forgejo or FakeForgejo()
-        with patch("apps.projects.services_hotfix.requests") as req:
+        with patch("apps.git_server.forgejo.pulls.requests") as req:
             req.RequestException = Exception
             req.get.side_effect = forgejo.get
             req.post.side_effect = forgejo.post

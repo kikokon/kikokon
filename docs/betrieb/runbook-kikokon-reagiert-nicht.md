@@ -224,6 +224,15 @@ In der Konsole des Backend-Containers (`kikokon-backend`) ausführen, zum Beispi
 Vor jedem größeren Eingriff: `kikokon doctor backup`. Die Datei enthält alle Daten und gehört an einen geschützten Ort. Das
 Programm löscht alte Sicherungen nicht.
 
+Gehört ein mitgeliefertes Forgejo (`kikokon-forgejo`) dazu, sichert der Befehl danach auch dessen Repos und Datenbank als
+`forgejo-DATUM.tar`, mit PostgreSQL zusätzlich `forgejo-DATUM.dump`. Forgejo steht dabei kurz still. Die Dateien enthalten auch
+Schlüssel und Zugangsdaten von Forgejo. Scheitert nur dieser Teil, meldet der Befehl das und die Sicherung von KIKokon gilt
+trotzdem. Zurückspielen: [Forgejo](#forgejo-zurueckspielen).
+
+**Mittendrin abgebrochen** (z. B. Strg+C oder SSH-Verbindung weg): Forgejo startet von selbst wieder, die halbe Sicherung wird
+gelöscht. Nur nach einem harten Abbruch (`kill -9`, Stromausfall) steht es still. Dann mit `docker start kikokon-forgejo` starten
+und übrig gebliebene Dateien `forgejo-….teil` löschen. Auch sie enthalten Zugangsdaten.
+
 **Backend läuft nicht (SQLite):** Der Befehl funktioniert dann nicht. Stattdessen den Container ganz stoppen und kopieren:
 
 ```bash
@@ -290,6 +299,74 @@ Der zweite Befehl leert die Datenbank. Sonst blieben Tabellen stehen, die erst n
 Migration würde daran scheitern.
 
 Bei SQLite liegen zusätzlich die letzten sieben Kopien von vor jedem Start im Container unter `/app/data/backups/`.
+
+<a id="forgejo-zurueckspielen"></a>
+### Mitgeliefertes Forgejo zurückspielen
+
+`kikokon doctor restore` spielt nur KIKokon zurück. Forgejo geht von Hand. **Repos und Datenbank immer aus derselben Sicherung
+nehmen (gleiches Datum im Namen). Alles, was seitdem dazukam, geht verloren.** Vorher den jetzigen Stand mit
+`kikokon doctor backup` sichern.
+
+Zuerst in den Ordner `KIKOKON_BACKUP_DIR` wechseln und prüfen, ob die Datei lesbar ist. Meldet der Befehl einen Fehler, nicht
+weitermachen. Wurde mit `sudo` gesichert, alle Schritte in einer Root-Konsole ausführen (`sudo -i`):
+
+```bash
+tar -tf forgejo-DATUM.tar > /dev/null && echo lesbar
+```
+
+Dann zurückspielen:
+
+```bash
+docker stop kikokon-forgejo
+docker run --rm --volumes-from kikokon-forgejo busybox:1.38.0-musl find /var/lib/gitea -mindepth 1 -delete
+docker cp - kikokon-forgejo:/var/lib < forgejo-DATUM.tar
+```
+
+Der zweite Befehl leert das Daten-Volume von Forgejo. Nur mit PostgreSQL danach auch die Datenbank ersetzen.
+Heißen Datenbank oder Benutzer in der Stack-Umgebung anders (`FORGEJO_DB_NAME`, `FORGEJO_DB_USER`), `forgejo` entsprechend
+ersetzen:
+
+```bash
+docker exec kikokon-postgres psql -U kikokon -d kikokon -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS forgejo" \
+  -c "CREATE DATABASE forgejo OWNER forgejo ENCODING 'UTF8' TEMPLATE template0" -c "REVOKE ALL ON DATABASE forgejo FROM PUBLIC"
+docker exec -i kikokon-postgres pg_restore -U kikokon -d forgejo --exit-on-error < forgejo-DATUM.dump
+```
+
+Zum Schluss `docker start kikokon-forgejo`, anmelden und ein Repo öffnen.
+
+**Datenbank von Forgejo auf einem anderen Server:** Der Befehl sichert Forgejo dann nicht. Von Hand: Forgejo stoppen, die Datenbank
+dort sichern, `docker cp kikokon-forgejo:/var/lib/gitea - > forgejo-DATUM.tar`, Forgejo wieder starten.
+
+<a id="forgejo-version"></a>
+### Mitgeliefertes Forgejo auf eine neue Hauptversion bringen
+
+KIKokon aktualisiert Forgejo nie von selbst. `FORGEJO_IMAGE_TAG` nennt die Hauptversion. Wie lange sie noch Korrekturen bekommt,
+steht im [Versionsplan von Forgejo](https://forgejo.org/docs/latest/admin/release-schedule/). Spätestens zum Ende der
+Unterstützung wechseln.
+
+1. Die Hinweise zur neuen Version lesen, besonders zu Änderungen, die Handarbeit verlangen.
+2. `kikokon doctor backup` ausführen und prüfen, ob `forgejo-DATUM.tar` entstanden ist, mit PostgreSQL auch `forgejo-DATUM.dump`.
+   Ohne diese Dateien gibt es keinen Weg zurück. Liegt die Datenbank auf einem anderen Server, entsteht keine davon: Dann
+   Datenbank und Dateien von Hand sichern, wie im Absatz direkt über diesem Abschnitt beschrieben, und beides auch so
+   zurückspielen.
+3. In der Stack-Umgebung `FORGEJO_IMAGE_TAG` auf die neue Hauptversion setzen.
+4. Neu ausrollen, im Klon von KIKokon (`KIKOKON_COMPOSE` wie in der Installationsanleitung):
+
+   ```bash
+   $KIKOKON_COMPOSE pull forgejo
+   $KIKOKON_COMPOSE up -d forgejo
+   ```
+
+5. Prüfen: `docker exec kikokon-forgejo forgejo --version` nennt die neue Version, `docker ps` zeigt nach etwa einer Minute
+   `healthy`. Anmelden, ein Repo öffnen und in KIKokon einen Pull-Request ansehen.
+
+**Zurück auf die ältere Hauptversion geht nur über die Sicherung aus Schritt 2.** Die ältere Version startet mit den schon
+umgestellten Daten nicht. Alles seit der Sicherung geht verloren. Den alten Wert in `FORGEJO_IMAGE_TAG` eintragen, den
+Container damit anlegen, ohne ihn zu starten, und dann [Forgejo zurückspielen](#forgejo-zurueckspielen):
+
+```bash
+$KIKOKON_COMPOSE up --no-start forgejo
+```
 
 <a id="zurueckrollen"></a>
 ## Zurückrollen auf die vorige Version
@@ -396,6 +473,26 @@ sudo mv -f /usr/local/bin/kikokon.alt /usr/local/bin/kikokon
 „Nicht vergleichbar“: Der Wächter-Container fehlt, steht oder heißt anders (`KIKOKON_WAECHTER_CONTAINER`), oder der Zugriff auf
 Docker fehlt oder dauert zu lange (`KIKOKON_TIMEOUT_SECONDS`). Ohne Wächter kann der Hinweis stehen bleiben.
 
+<a id="installer"></a>
+## Installer hart abgebrochen
+
+Nach Strg+C räumt `deploy/install.sh` selbst auf. Nach `kill -9` oder einem Stromausfall können Reste bleiben, und der nächste
+Aufruf meldet einen anderen Aufruf oder eine bestehende Installation.
+
+- **`kikokon.env` (neben dem Klon) ist schon da:** nichts löschen, das Skript erneut starten. Es setzt die Installation fort.
+- **`kikokon.env` fehlt und KIKokon lief auf diesem Rechner noch nie:** diese Reste löschen und neu beginnen. Die Volumes nur
+  löschen, wenn sie von diesem Versuch stammen, sonst sind Daten verloren.
+
+```bash
+ls -ld kikokon.env.*                 # im Ordner der Env-Datei
+rmdir kikokon.env.sperre
+rm kikokon.env.XXXXXX                # Name aus der Liste. Die Datei enthält Geheimnisse
+docker rm -f kikokon-forgejo kikokon-postgres
+docker volume rm kikokon_forgejo kikokon_pgdata
+```
+
+Bei einer vorhandenen Datenbank vor dem nächsten Versuch auch die Datenbank für Forgejo leeren.
+
 <a id="konfiguration"></a>
 ## „Nicht konfiguriert“
 
@@ -405,6 +502,10 @@ Die genannte Variable ist nicht gesetzt. Auf dem Docker-Rechner zuerst `/etc/kik
 Bei `secrets_key` den Schlüssel im Backend prüfen. Im Profil `organisation` muss die Datei aus
 `KIKOKON_SECRETS_KEY_FILE` lesbar sein. Den vorhandenen Schlüssel verwenden, damit verschlüsselte Einstellungen
 weiter lesbar bleiben. `check` zeigt nur an, ob ein Schlüssel vorhanden ist.
+
+Bei `git_server` nennt die Meldung die Variable, die im Backend fehlt oder falsch ist. `GIT_SERVER` ist leer oder `forgejo`.
+KIKokon läuft trotzdem weiter, nur Funktionen mit dem Git-Server sind gesperrt, zum Beispiel Freigeben, Abgleich, Merge und
+das Verbinden von Repos. Nach der Korrektur das Backend neu starten.
 
 Bei „Worker-Token passt nicht“ oder „Token passt nicht: 1“ läuft der Worker, lehnt KIKokon aber ab. In den Einstellungen unter Worker-Verwaltung das
 Token eintragen, das am Worker hinterlegt ist.

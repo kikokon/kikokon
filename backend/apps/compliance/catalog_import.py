@@ -5,18 +5,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import quote
 
-import requests
 import yaml
-from django.conf import settings as django_settings
 from django.db import transaction
 from django.utils.text import slugify
 
-from config.outbound_http import download_forgejo_text
-
 from apps.ai_assistant.design_template_context import TEMPLATE_SECRET_RE
 from apps.compliance.models import CheckCatalog
+from apps.git_server import GitServerError, git_server
 
 MAX_CATALOG_BYTES = 5 * 1024 * 1024
 
@@ -67,24 +63,11 @@ def _clean_repo_path(raw: str) -> str:
 
 
 def fetch_catalog_from_repo(git_url: str, file_path: str, ref: str = "") -> str:
-    """Lädt eine Prüfkatalog-Datei per Forgejo-API (SSRF-geschützt über FORGEJO_BASE_URL)."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
+    """Lädt eine Prüfkatalog-Datei vom Git-Server (nur Adressen des eingestellten Servers)."""
     clean_path = _clean_repo_path(file_path)
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
-        raise CatalogImportError(str(exc)) from exc
-
-    token = str(getattr(django_settings, "FORGEJO_API_TOKEN", "") or "").strip()
-    headers = {"Authorization": f"token {token}"} if token else {}
-    params = {"ref": ref.strip()} if (ref or "").strip() else None
-    url = f"{base_url}/api/v1/repos/{owner}/{repo}/raw/{quote(clean_path)}"
-    try:
-        return download_forgejo_text(
-            requests.get, url, headers=headers, params=params, timeout=15, max_bytes=MAX_CATALOG_BYTES,
-        )
-    except requests.RequestException as exc:
+        return git_server().read_file(git_url, clean_path, (ref or "").strip(), max_bytes=MAX_CATALOG_BYTES)
+    except GitServerError as exc:
         raise CatalogImportError(f"Abruf aus dem Repository fehlgeschlagen: {exc}") from exc
 
 

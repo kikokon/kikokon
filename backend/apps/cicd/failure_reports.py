@@ -18,9 +18,9 @@ MAX_REPORTS_PER_COMMIT = 20
 
 
 def _job_key(name: str) -> str:
-    from apps.tasks.services_forgejo import _job_short_name
+    from apps.git_server.shared import job_short_name
 
-    return _job_short_name(name).casefold()
+    return job_short_name(name).casefold()
 
 
 def store_failure_report(

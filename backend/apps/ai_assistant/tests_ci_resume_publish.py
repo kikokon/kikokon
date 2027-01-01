@@ -144,7 +144,7 @@ class CiResumeWorktreeCheckTests(TestCase):
             run.refresh_from_db()
             self.assertEqual((outcome, run.state, run.step), (automation.WAIT, "ACTIVE", "CI_WAIT"))
             publish.assert_called_once()
-            ci_state.assert_called_once_with(self.task, SHA_2, include_run_fallback=True)
+            ci_state.assert_called_once_with(self.task, SHA_2, exclude_pull_request=False, include_run_fallback=True, dispatch=None)
 
     def test_resume_from_ci_failed_with_unpushed_local_commit_goes_to_publish(self):
         run = self._create_halted_ci_run("CI_FAILED")
@@ -431,7 +431,7 @@ class CiResumeWorktreeCheckTests(TestCase):
         wt_mock.assert_called_once()
         self.assertTrue(wt_mock.call_args.kwargs.get("sync_remote"))
         publish.assert_not_called()
-        ci_state.assert_called_once_with(self.task, SHA_2, include_run_fallback=True)
+        ci_state.assert_called_once_with(self.task, SHA_2, exclude_pull_request=False, include_run_fallback=True, dispatch=None)
         self.assertEqual((outcome, run.state, run.step), (automation.WAIT, "ACTIVE", "CI_WAIT"))
         self.assertNotIn("no_new_stand_sha", run.context)
         self.assertTrue(any(SHA_2[:12] in entry["note"] for entry in run.history))
@@ -459,7 +459,7 @@ class CiResumeWorktreeCheckTests(TestCase):
 
         run.refresh_from_db()
         publish.assert_not_called()
-        ci_state.assert_called_once_with(self.task, SHA_2, include_run_fallback=True)
+        ci_state.assert_called_once_with(self.task, SHA_2, exclude_pull_request=False, include_run_fallback=True, dispatch=None)
         self.assertEqual((outcome, run.state, run.step), (automation.WAIT, "ACTIVE", "CI_WAIT"))
 
     def test_resume_after_ci_halt_halts_as_branch_diverged_without_push_when_diverged(self):

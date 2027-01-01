@@ -10,7 +10,7 @@
 #   Umgebungsvariablen > diese YAML-Datei > Betriebsprofil > neutraler Standard
 #
 # Sicherheitshinweis:
-#   Zugangsdaten und Geheimnisse (DJANGO_SECRET_KEY, FORGEJO_API_TOKEN, WEBHOOK_SECRET,
+#   Zugangsdaten und Geheimnisse (DJANGO_SECRET_KEY, FORGEJO_API_TOKEN, GITHUB_API_TOKEN, WEBHOOK_SECRET,
 #   WATCHTOWER_API_TOKEN, WORKER_TOKEN, PI_DIAGNOSE_TOKEN, RELEASE_DEPLOY_TOKEN,
 #   REGISTRY_TOKEN, LITELLM_API_KEY, KIKOKON_SECRETS_KEY) gehören NICHT ins Git-Repository, sondern
 #   in geschützte Umgebungsvariablen bzw. Portainer-/OpenShift-Secrets.
@@ -39,6 +39,9 @@ CORS_ALLOWED_ORIGINS:
   - http://127.0.0.1:3000
   - https://kikokon.example.org
   - https://staging.example.org
+
+# Git-Server: forgejo (Standard). Mit github lassen sich bisher nur Repos verbinden sowie Issues und Meilensteine abgleichen. Ohne Git-Server leer lassen.
+GIT_SERVER: forgejo
 
 # Optional: Anmeldung über einen vorgeschalteten Proxy (docs/installation/organisation.md, Abschnitt 5)
 # KIKOKON_TRUSTED_PROXIES: ["192.0.2.10"]

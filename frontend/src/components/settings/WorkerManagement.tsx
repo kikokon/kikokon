@@ -91,7 +91,7 @@ function WorkerEditor({ worker, busy, onSave, onCancel }: {
               onChange={(e) => update({ auto_ensure_repo: e.value })} />
             <label htmlFor="managed-worker-auto-repo">Fehlende Repos automatisch anlegen</label>
           </div>
-          <small>Der Worker klont fehlende Forgejo-Repos beim Start in seine Repo-Wurzel. Ausgeschaltet richtet ein ADMIN das Repo vorab ein.</small>
+          <small>Der Worker klont fehlende Repos beim Start in seine Repo-Wurzel. Ausgeschaltet richtet ein ADMIN das Repo vorab ein.</small>
         </div>
         <div className="col-12">
           <div className="flex align-items-center gap-2">

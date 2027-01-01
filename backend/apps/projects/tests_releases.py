@@ -321,7 +321,7 @@ class ForgejoSyncAndReleaseTests(TestCase):
 
         release = ProjectRelease.objects.create(
             project=self.project,
-            version="v2.1.0",
+            version="2.1.0",
             git_tag="v2.1.0",
             title="Herbst-Release",
             status="DEPLOYED_PROD",
@@ -341,6 +341,7 @@ class ForgejoSyncAndReleaseTests(TestCase):
         rel_id = sync_release_to_forgejo_releases(release)
         self.assertEqual(rel_id, 99)
         self.assertEqual(mock_post.call_count, 1)
+        self.assertTrue(mock_get.call_args.args[0].endswith("/releases/tags/v2.1.0"))
 
         # 2. Bereits vorhanden -> PATCH /releases/99
         get_200 = MagicMock()

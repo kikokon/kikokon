@@ -3,18 +3,24 @@ from ninja.errors import HttpError
 
 from apps.ai_assistant import maintenance
 from apps.cicd.services_forgejo import FINAL_TASK_STATUSES, mark_pr_merged, recalculate_release_readiness
+from apps.git_server import GitServerConflict, GitServerError, git_server, server_name
 from apps.projects.models import Project, ProjectApplication, ProjectRelease
 from apps.tasks.models import Task
 from apps.tasks.overlap import merge_check_state
 from apps.tasks.plan_order import release_merge_order
-from apps.tasks.services_forgejo import (
-    ForgejoMergeConflict,
-    ForgejoSyncError,
-    get_ci_state,
-    get_pr,
-    is_current_pr_approved,
-    merge_pr,
-)
+from apps.tasks.pr_approval import is_current_pr_approved
+
+
+def get_pr(task: Task) -> dict:
+    return git_server().get_pull(task)
+
+
+def get_ci_state(task: Task, sha: str) -> dict:
+    return git_server().get_check_state(task, sha)
+
+
+def merge_pr(task: Task, head_sha: str) -> None:
+    git_server().merge_pull(task, head_sha)
 
 
 def application_release_scope(application_id) -> Q:
@@ -143,7 +149,7 @@ def _merge_release_task(task: Task, release: ProjectRelease) -> tuple[str, str] 
         mark_pr_merged(task, pr["url"], merge_release=release, external_head=pr.get("head_sha", ""))
         return None
     if pr["mergeable"] is not True:
-        return "mergeability_unknown", "Forgejo hat die Mergebarkeit noch nicht bestätigt."
+        return "mergeability_unknown", f"{server_name()} hat die Mergebarkeit noch nicht bestätigt."
     check = merge_check_state(task, with_worktrees=False, head_sha=pr["head_sha"])
     if not check["ok_to_merge"]:
         return "merge_check", " ".join(check["reasons"])
@@ -159,7 +165,7 @@ def _merge_release_task(task: Task, release: ProjectRelease) -> tuple[str, str] 
         return exc.code.lower(), exc.message
     except HttpError as exc:
         return "merge_scope_changed", exc.message
-    except ForgejoMergeConflict as exc:
+    except GitServerConflict as exc:
         return "conflict", f"{exc} Bitte „Mit {target_branch} abgleichen“ und danach erneut „Freigeben“."
     mark_pr_merged(task, pr["url"], merge_release=release)
     return None
@@ -180,7 +186,7 @@ def merge_release(release: ProjectRelease) -> dict:
         item = {"task_id": str(task.pk), "pr_number": task.forgejo_pr_number}
         try:
             result = _merge_release_task(task, release)
-        except ForgejoSyncError as exc:
+        except GitServerError as exc:
             result = "forgejo_error", str(exc)
         if result is None:
             merged.append(item)

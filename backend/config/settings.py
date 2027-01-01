@@ -230,7 +230,7 @@ OLLAMA_DEFAULT_MODEL = _config.get_str('OLLAMA_DEFAULT_MODEL')
 # (Portainer-Stack-Webhooks gibt es nur in der Business Edition, daher kein Portainer-Webhook mehr.)
 WATCHTOWER_API_URL = _config.get_str('WATCHTOWER_API_URL')  # z. B. http://watchtower:8080
 WATCHTOWER_API_TOKEN = _config.get_str('WATCHTOWER_API_TOKEN')
-# Nur diese Images werden per Deploy-Knopf aktualisiert (leer = alle von Watchtower überwachten Container).
+# Nur diese Images lässt KIKokon auf Test-Stages mit eigenem Watchtower aktualisieren (leer = alle dort überwachten Container).
 WATCHTOWER_IMAGES = _config.get_list('WATCHTOWER_IMAGES')
 # Hosts, an die das Backend einen Deploy-Trigger (samt Token) senden darf.
 DEPLOY_ALLOWED_HOSTS = _config.get_list('DEPLOY_ALLOWED_HOSTS', lowercase=True)
@@ -250,6 +250,9 @@ DEPLOY_TRIGGER_WAIT_SECONDS = _config.get_float('DEPLOY_TRIGGER_WAIT_SECONDS')
 SELF_IMAGE_NAME_PREFIX = _config.get_str('KIKOKON_IMAGE_NAME_PREFIX')
 
 # Forgejo Integration (Issue-/PR-Synchronisation & Container-Registry Promotion)
+GIT_SERVER = _config.get_str('GIT_SERVER')
+GITHUB_API_BASE_URL = _config.get_str('GITHUB_API_BASE_URL').rstrip('/')
+GITHUB_API_TOKEN = _config.get_str('GITHUB_API_TOKEN')
 FORGEJO_BASE_URL = _config.get_str('FORGEJO_BASE_URL').rstrip('/')
 FORGEJO_API_TOKEN = _config.get_str('FORGEJO_API_TOKEN')
 REGISTRY_BASE_URL = normalize_registry_url(_config.get_str('REGISTRY_BASE_URL') or FORGEJO_BASE_URL)

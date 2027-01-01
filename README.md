@@ -35,7 +35,6 @@ cd kikokon
 
 # Secrets live outside the clone and are never committed.
 cat > ../kikokon.env <<EOF
-WATCHTOWER_API_TOKEN=$(openssl rand -hex 32)
 WEBHOOK_SECRET=$(openssl rand -hex 32)
 DJANGO_SECRET_KEY=$(openssl rand -hex 50)
 KIKOKON_IMAGE_REGISTRY=local/kikokon
@@ -44,11 +43,13 @@ EOF
 docker compose --env-file ../kikokon.env -f docker/docker-compose.yml up -d --build
 ```
 
-This builds the images from source (10–20 minutes on a Raspberry Pi). `local/kikokon` is only a name for them; it keeps Watchtower
-from replacing them with images from the internet.
+This builds the images from source (10–20 minutes on a Raspberry Pi). `local/kikokon` is only a name for them; it keeps Docker
+from loading images from the internet instead.
 
-Planning, board and releases work on their own. Pull requests, merges and AI runs need your own [Forgejo](https://forgejo.org/)
-server. A bundled Forgejo, an installer and a GitHub connection are planned but not part of this version.
+Planning, board and releases work on their own. Pull requests, merges and AI runs need a [Forgejo](https://forgejo.org/)
+server: your own or the bundled one. An [installer](docs/installation.en.md#installer-for-a-new-installation) sets up KIKokon and,
+if you like, this Forgejo. It needs [ready-made images](docs/installation.en.md#34-option-0-ready-made-images-from-ghcrio) of this version.
+With GitHub, KIKokon can only connect repositories and sync issues and milestones so far.
 
 Check that it runs, read the one-time setup code from the backend log, optionally load the neutral demo project
 and open [http://localhost/](http://localhost/):

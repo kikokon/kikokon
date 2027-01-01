@@ -42,6 +42,8 @@ from apps.ai_assistant.models import (
     ReleaseAutomationRun,
     task_control_conflict,
 )
+from apps.git_server import GitServerError, check_state, git_server, server_name
+from apps.git_server.shared import COMMIT_SHA, job_short_name, normalize_status_context, runner_wait_note
 from apps.notifications import service as notifications
 from apps.tasks.models import Task
 from apps.tasks.plan_order import dependency_block_reason, is_settled, release_merge_order, release_tasks
@@ -460,7 +462,6 @@ def _step(run: ReleaseAutomationRun) -> str:
 def _merged_in_forgejo(task: Optional[Task]) -> bool:
     """Ist der PR des Tasks (auch extern in Forgejo) gemergt? Ein neuer Merge wird einmalig übernommen."""
     from apps.cicd.services_forgejo import mark_pr_merged
-    from apps.tasks import services_forgejo
 
     if task is None or not task.forgejo_pr_number:
         return False
@@ -468,9 +469,9 @@ def _merged_in_forgejo(task: Optional[Task]) -> bool:
     if task.forgejo_pr_merged:
         return True
     try:
-        pr = services_forgejo.get_pr(task)
-    except services_forgejo.ForgejoSyncError as exc:
-        logger.info("[%s] Merge-Stand in Forgejo nicht abrufbar: %s", task.task_key, exc)
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
+        logger.info("[%s] Merge-Stand nicht abrufbar: %s", task.task_key, exc)
         return False
     if not pr.get("merged"):
         return False
@@ -513,7 +514,7 @@ def _settle_merge_halt(run: ReleaseAutomationRun, child: AutomationRun) -> tuple
     task = run.current_task
     number = task.forgejo_pr_number if task else None
     if _merged_in_forgejo(task):
-        _log(run, f"{_label(task)}: PR #{number} wurde in Forgejo gemergt; der Merge ist übernommen.", "MERGED")
+        _log(run, f"{_label(task)}: PR #{number} wurde in {server_name()} gemergt; der Merge ist übernommen.", "MERGED")
         child.refresh_from_db()
         return automation.refresh(child), ""
     if run.merge_rule != "AUTO_AFTER_CI" or task is None:
@@ -569,12 +570,11 @@ def _execution_running(task: Task) -> bool:
 def _existing_pr(run: ReleaseAutomationRun, task: Task) -> str:
     """Der Task hat schon einen Pull-Request: dessen Zustand in Forgejo entscheidet, nie ein zweiter PR."""
     from apps.cicd.services_forgejo import mark_pr_merged
-    from apps.tasks import services_forgejo
 
     number = task.forgejo_pr_number
     try:
-        pr = services_forgejo.get_pr(task)
-    except services_forgejo.ForgejoSyncError as exc:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
         return _halt(run, "FORGEJO", f"{_label(task)}: PR #{number} ist nicht abrufbar: {exc}", ["resume", "skip_task"])
     if pr.get("merged"):
         mark_pr_merged(task, pr.get("url") or "", external_head=pr.get("head_sha", ""))
@@ -624,27 +624,24 @@ def _gate_halt(run: ReleaseAutomationRun, code: str, task: Task, reason: str, *a
 def _gate_scope(task: Task):
     """Repository (owner/repo) und Build-Ziel des Tasks; beide müssen eindeutig dasselbe Repository sein."""
     from apps.projects.models_applications import task_application, task_repo
-    from apps.tasks import services_forgejo
 
     git_url, _ = task_repo(task)
-    _, owner, repo = services_forgejo.parse_forgejo_repo(git_url)
+    _, owner, repo = git_server().parse_repo(git_url)
     slug = f"{owner}/{repo}"
     app = task_application(task)
     if app is not None and (app.git_url or "").strip():
-        _, app_owner, app_repo = services_forgejo.parse_forgejo_repo(app.git_url)
+        _, app_owner, app_repo = git_server().parse_repo(app.git_url)
         if f"{app_owner}/{app_repo}".lower() != slug.lower():
-            raise services_forgejo.ForgejoSyncError(
+            raise GitServerError(
                 f"Die Anwendung „{app.name}“ zeigt auf {app_owner}/{app_repo}, der Task auf {slug}."
             )
     if app is None and task.project is None:
-        raise services_forgejo.ForgejoSyncError("Der Task gehört weder zu einem Projekt noch zu einer Anwendung.")
+        raise GitServerError("Der Task gehört weder zu einem Projekt noch zu einer Anwendung.")
     return slug, (str(app.id) if app else ""), ("" if app else str(task.project_id))
 
 
 def _open_gate(run: ReleaseAutomationRun, task: Task) -> Optional[str]:
     """Merge-Commit und Zielbranch aus Forgejo ermitteln und am Lauf speichern. None = Gate offen."""
-    from apps.tasks import services_forgejo
-
     number = task.forgejo_pr_number
     if not number:
         return _gate_halt(
@@ -653,19 +650,19 @@ def _open_gate(run: ReleaseAutomationRun, task: Task) -> Optional[str]:
         )
     try:
         slug, application_id, project_id = _gate_scope(task)
-        pr = services_forgejo.get_pr(task)
-    except services_forgejo.ForgejoSyncError as exc:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
         return _gate_halt(run, "BUILD_UNVERIFIABLE", task, f"Merge von PR #{number} nicht prüfbar: {exc}")
     path = urlsplit(pr.get("url") or "").path.lower()
-    if not path.startswith(f"/{slug.lower()}/pulls/"):
+    if not path.startswith((f"/{slug.lower()}/pulls/", f"/{slug.lower()}/pull/")):  # GitHub schreibt „pull“
         return _gate_halt(
             run, "BUILD_REPO", task,
-            f"PR #{number} gehört laut Forgejo nicht zum Repository {slug} ({pr.get('url') or 'ohne URL'}).",
+            f"PR #{number} gehört laut {server_name()} nicht zum Repository {slug} ({pr.get('url') or 'ohne URL'}).",
         )
     commit = str(pr.get("merge_commit_sha") or "").lower()
-    if not pr.get("merged") or not services_forgejo.COMMIT_SHA.fullmatch(commit):
+    if not pr.get("merged") or not COMMIT_SHA.fullmatch(commit):
         return _gate_halt(
-            run, "BUILD_UNVERIFIABLE", task, f"Forgejo liefert für PR #{number} keinen gültigen Merge-Commit.",
+            run, "BUILD_UNVERIFIABLE", task, f"{server_name()} liefert für PR #{number} keinen gültigen Merge-Commit.",
         )
     branch = str(pr.get("base_ref") or "")
     expected = (run.release.target_branch or "main").strip() or "main"
@@ -711,16 +708,8 @@ FAILURE_JOB = "CI-Fehler auf main an KIKokon melden"
 UNCHECKED_JOBS = (REPORT_JOB, STAGE_JOB, FAILURE_JOB)
 
 
-def _job_name(context: str) -> str:
-    from apps.tasks import services_forgejo
-
-    return services_forgejo._job_short_name(context)
-
-
 def _runner_note(ci: Dict[str, Any]) -> str:
-    from apps.tasks import services_forgejo
-
-    return services_forgejo.runner_wait_note(ci.get("waiting_jobs"))
+    return runner_wait_note(ci.get("waiting_jobs"))
 
 
 def _red_check(ci: Dict[str, Any]) -> bool:
@@ -728,7 +717,7 @@ def _red_check(ci: Dict[str, Any]) -> bool:
         return False
     # Der Versand ist ein eigener Job. Sein Fehler lässt die gebauten Images gültig.
     failed = ci.get("failed_jobs") or []
-    return not failed or any(_job_name(name) != REPORT_JOB for name in failed)
+    return not failed or any(job_short_name(name) != REPORT_JOB for name in failed)
 
 
 def _note_ci(gate: Dict[str, Any], ci: Dict[str, Any], sha: str) -> None:
@@ -743,18 +732,16 @@ def _note_ci(gate: Dict[str, Any], ci: Dict[str, Any], sha: str) -> None:
     if state == "unknown":
         return
     known = gate.setdefault("open_checks", {})
-    failed = [name for name in ci.get("failed_jobs") or [] if _job_name(name) != REPORT_JOB]
-    pending = [name for name in ci.get("pending_jobs") or [] if _job_name(name) not in UNCHECKED_JOBS]
+    failed = [name for name in ci.get("failed_jobs") or [] if job_short_name(name) != REPORT_JOB]
+    pending = [name for name in ci.get("pending_jobs") or [] if job_short_name(name) not in UNCHECKED_JOBS]
     known[sha] = list(dict.fromkeys(_vanished_checks(gate, ci, sha) + failed + pending))
 
 
 def _vanished_checks(gate: Dict[str, Any], ci: Dict[str, Any], sha: str) -> List[str]:
     """Offene Prüfungen, die in der Antwort fehlen. Ein Neustart zählt auch mit anderem Auslöser als derselbe Job."""
-    from apps.tasks.services_forgejo import _normalize_status_context
-
-    reported = {_normalize_status_context(name) for name in ci.get("jobs") or []}
+    reported = {normalize_status_context(name) for name in ci.get("jobs") or []}
     return [
-        name for name in (gate.get("open_checks") or {}).get(sha, []) if _normalize_status_context(name) not in reported
+        name for name in (gate.get("open_checks") or {}).get(sha, []) if normalize_status_context(name) not in reported
     ]
 
 
@@ -766,11 +753,9 @@ def _reports_only(task: Task, gate: Dict[str, Any], ci: Dict[str, Any]) -> bool:
     Frist die Bestätigung an (`ci_unconfirmed`). Ein Ausfall (HTTP 5xx) zählt nie.
     Der übliche Fall ohne CI ist eine lesbare, leere Statusliste und kommt hier nicht an.
     """
-    from apps.tasks import services_forgejo
-
     if ci.get("http_status") not in (403, 404) or gate.get("ci_seen"):
         return False
-    if services_forgejo.actions_disabled(task):
+    if git_server().actions_disabled(task):
         return True
     if gate.get("no_ci_confirmed"):
         return True
@@ -792,9 +777,9 @@ def _running_checks(task: Task, gate: Dict[str, Any], ci: Dict[str, Any], sha: s
             return ""
         reason = "Forgejo meldet zu diesem Commit keine Prüfungen mehr"
     else:
-        names = [_job_name(name) for name in ci.get("pending_jobs") or []]
+        names = [job_short_name(name) for name in ci.get("pending_jobs") or []]
         names = [name for name in names if name not in UNCHECKED_JOBS]
-        vanished = [_job_name(name) for name in _vanished_checks(gate, ci, sha)]
+        vanished = [job_short_name(name) for name in _vanished_checks(gate, ci, sha)]
         reason = ". ".join(filter(None, (
             f"Noch nicht fertig: {', '.join(names)}" if names else "",
             f"Forgejo meldet nicht mehr: {', '.join(vanished)}" if vanished else "",
@@ -808,9 +793,7 @@ def _running_checks(task: Task, gate: Dict[str, Any], ci: Dict[str, Any], sha: s
 
 
 def _push_evidence(task: Task, commit: str, branch: str, pending_image: str = "") -> tuple:
-    from apps.tasks import services_forgejo
-
-    run_number, jobs = services_forgejo.get_push_jobs(task, commit, branch)
+    run_number, jobs = git_server().get_push_jobs(task, commit, branch)
     image_status = None
     for job in jobs:
         name, status = job["name"], job.get("status")
@@ -821,7 +804,7 @@ def _push_evidence(task: Task, commit: str, branch: str, pending_image: str = ""
         ):
             return "FAILED", f"Prüfung „{name}“ im Push-Lauf #{run_number} fehlgeschlagen", None
     if image_status == "success":
-        return "PASS", f"Image-Bau grün, Meldung fehlt (Forgejo-Push #{run_number})", {
+        return "PASS", f"Image-Bau grün, Meldung fehlt ({server_name()}-Push #{run_number})", {
             "forgejo_run_id": run_number, "build_commit": commit,
         }
     if image_status == "skipped":
@@ -838,26 +821,19 @@ def _push_evidence(task: Task, commit: str, branch: str, pending_image: str = ""
 
 
 def _descends(task: Task, gate: Dict[str, Any], sha: str, other: str) -> bool:
-    """True, wenn `sha` ein anderer Commit ist, der `other` enthält. Scheitert der Vergleich, ForgejoSyncError."""
-    from apps.tasks import services_forgejo
-
+    """True, wenn `sha` ein anderer Commit ist, der `other` enthält. Scheitert der Vergleich, GitServerError."""
     if sha == other or sha == gate["merge_commit"]:
         return False
     if other == gate["merge_commit"]:
         return True  # nur Commits mit dem Merge-Commit werden bewertet
     key = f"{sha}>{other}"
     if key not in gate["checked"]:
-        gate["checked"][key] = bool(services_forgejo.commit_includes(task, sha, other))
+        gate["checked"][key] = bool(git_server().commit_includes(task, sha, other))
     return gate["checked"][key]
 
 
 def _read_ci(task: Task, gate: Dict[str, Any], sha: str) -> Dict[str, Any]:
-    from apps.tasks import services_forgejo
-
-    try:
-        ci = services_forgejo.get_ci_state(task, sha, exclude_pull_request=True)
-    except services_forgejo.ForgejoSyncError as exc:
-        ci = {"state": "unknown", "description": str(exc)}
+    ci = check_state(task, sha, exclude_pull_request=True)
     _note_ci(gate, ci, sha)
     return ci
 
@@ -882,7 +858,7 @@ def _decide_builds(task: Task, gate: Dict[str, Any], results: Dict[str, tuple]) 
     """Entscheidet nach der Abstammung der Commits, nie nach der Reihenfolge der Meldungen.
 
     Ein roter Commit hält an, bis ein Nachfolger grün ist oder noch läuft. Ein grüner Commit genügt, solange kein
-    Nachfolger rot ist. Scheitert ein Vergleich, auf den es ankommt, ForgejoSyncError.
+    Nachfolger rot ist. Scheitert ein Vergleich, auf den es ankommt, GitServerError.
     """
     red = [sha for sha, result in results.items() if result[0] == "FAILED"]
     seen = gate.setdefault("red_commits", [])
@@ -912,8 +888,6 @@ def _decide_builds(task: Task, gate: Dict[str, Any], results: Dict[str, tuple]) 
 
 def _evaluate_gate(task: Task, gate: Dict[str, Any]) -> tuple:
     """(Ergebnis, Grund, Nachweis): PASS | WAIT | FAILED | UNVERIFIABLE."""
-    from apps.tasks import services_forgejo
-
     commit, branch, repo = gate["merge_commit"], gate["target_branch"], gate["repo"]
     checked = gate.setdefault("checked", {})
     gate.pop("ci_unconfirmed", None)
@@ -924,15 +898,15 @@ def _evaluate_gate(task: Task, gate: Dict[str, Any]) -> tuple:
             pending.append(build)
             if sha == commit:
                 continue  # Den Merge-Commit ohne fertigen Build belegt Forgejo selbst
-        if services_forgejo.COMMIT_SHA.fullmatch(sha):
+        if COMMIT_SHA.fullmatch(sha):
             reported.setdefault(sha, build)
     builds = {}
     for sha, build in reported.items():
         key = str(build.id)
         if key not in checked:
             try:
-                checked[key] = bool(services_forgejo.commit_includes(task, sha, commit))
-            except services_forgejo.ForgejoSyncError as exc:
+                checked[key] = bool(git_server().commit_includes(task, sha, commit))
+            except GitServerError as exc:
                 # Auf einen laufenden Bau kommt es noch nicht an. Der nächste Durchlauf fragt erneut.
                 state = "UNVERIFIABLE" if build.status in ("SUCCESS", "FAILURE") else "WAIT"
                 return state, f"Build {sha[:12]} von {repo}:{branch} nicht prüfbar: {exc}", None
@@ -942,6 +916,9 @@ def _evaluate_gate(task: Task, gate: Dict[str, Any]) -> tuple:
     # „ohne Forgejo-CI“.
     shas = dict.fromkeys([sha for sha, build in builds.items() if build.status != "FAILURE"] + [commit])
     states = {sha: _read_ci(task, gate, sha) for sha in shas}
+    for sha, ci in states.items():
+        if ci.get("unsupported"):
+            return "UNVERIFIABLE", f"CI-Status für {repo}:{branch} mit Commit {sha[:12]} nicht abrufbar: {ci.get('description')}", None
     # Ein laufender Bau zählt nur, wenn am Commit schon eine Prüfung rot ist.
     results = {
         sha: _judge_build(task, gate, build, sha, states.get(sha)) for sha, build in builds.items()
@@ -953,14 +930,12 @@ def _evaluate_gate(task: Task, gate: Dict[str, Any]) -> tuple:
             return decision
         # Ohne Meldung zum Merge-Commit belegt Forgejo selbst seinen Stand. Es gelten dieselben Regeln.
         return _decide_builds(task, gate, {**results, commit: _judge_merge_commit(task, gate, states[commit], pending)})
-    except services_forgejo.ForgejoSyncError as exc:
+    except GitServerError as exc:
         return "WAIT", f"Reihenfolge der Commits auf {repo}:{branch} nicht abrufbar: {exc}", None
 
 
 def _judge_merge_commit(task: Task, gate: Dict[str, Any], ci: Dict[str, Any], pending: list) -> tuple:
     """(PASS | WAIT | FAILED, Grund, Nachweis) für den Merge-Commit ohne Build-Meldung, allein aus Forgejo."""
-    from apps.tasks import services_forgejo
-
     commit, branch, repo = gate["merge_commit"], gate["target_branch"], gate["repo"]
     context = f"{repo}:{branch} mit dem Merge-Commit {commit[:12]}"
     if _red_check(ci):
@@ -970,8 +945,8 @@ def _judge_merge_commit(task: Task, gate: Dict[str, Any], ci: Dict[str, Any], pe
     pending_image = ci.get("pending_push_jobs", {}).get(IMAGE_JOB, "")
     try:
         result, reason, proof = _push_evidence(task, commit, branch, pending_image)
-    except services_forgejo.ForgejoSyncError as exc:
-        return "WAIT", f"Forgejo-Prüfung für {context} fehlgeschlagen: {exc}", None
+    except GitServerError as exc:
+        return "WAIT", f"{server_name()}-Prüfung für {context} fehlgeschlagen: {exc}", None
     waiting = _running_checks(task, gate, ci, commit) if result == "PASS" else ""
     if waiting:
         return "WAIT", f"{waiting} für {context}. {_runner_note(ci)}".strip(), None

@@ -31,6 +31,7 @@ from apps.ai_assistant.models_workers import (
 from apps.ai_assistant.sandbox_proof import clean_names
 from apps.ai_assistant.services import check_ai_execution_guard
 from apps.ai_assistant.skills_registry import build_augmented_system_prompt
+from apps.git_server.config import git_server_config
 from apps.system_settings.credential_targets import target_for
 from apps.system_settings.models import SystemSettings, _setting_or_env
 from config.cli_adapters import (
@@ -82,23 +83,15 @@ def _worker_path(raw: str) -> PurePosixPath:
 
 
 def validate_clone_url(git_url: str) -> str:
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+    """Name des Repos, wenn der eingestellte Git-Server nutzbar ist und die Adresse zu ihm gehört."""
+    from apps.git_server import GitServerError, git_server
 
+    if error := git_server_config().blocking_error:
+        raise WorkerRepoError(error)
     try:
-        parts = urlsplit(git_url)
-    except ValueError:
-        raise WorkerRepoError("Die Git-Adresse ist ungültig.") from None
-    if parts.username is not None or any(char in git_url for char in "?#"):
-        raise WorkerRepoError("Die Git-Adresse darf keine Zugangsdaten, Query oder Fragmente enthalten.")
-    try:
-        base, owner, name = parse_forgejo_repo(git_url)
-    except ForgejoSyncError:
-        raise WorkerRepoError("Die Git-Adresse fehlt oder ist für Forgejo nicht freigegeben.") from None
-    prefix = urlsplit(base).path.rstrip("/")
-    path = f"{prefix}/{owner}/{name}"
-    if parts.path not in (path, path + ".git") or any(char.isspace() or ord(char) < 32 for char in git_url):
-        raise WorkerRepoError("Die Git-Adresse ist ungültig.")
-    return name
+        return git_server().clone_name(git_url)
+    except GitServerError as exc:
+        raise WorkerRepoError(str(exc)) from None
 
 
 def check_project_assignment(worker: Worker, project) -> None:
@@ -131,7 +124,7 @@ def worker_repo_path(
 ) -> str:
     """Repo-Pfad auf dem Worker. `keep_worktree=False`: ohne Rücksicht auf einen vorhandenen Worktree des Tasks."""
     from apps.projects.models_applications import task_application, task_repo
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+    from apps.git_server import GitServerError, git_server
 
     binding = None
     if keep_worktree and worker and getattr(task, "pk", None):
@@ -162,11 +155,11 @@ def worker_repo_path(
         if not worker.repo_root.strip():
             raise WorkerRepoMissing(_missing_root_message(worker))
         try:
-            name = parse_forgejo_repo(git_url)[2]
-        except ForgejoSyncError:
+            name = git_server().parse_repo(git_url)[2]
+        except GitServerError:
             if not git_url:
                 raise WorkerRepoMissing("Am Projekt fehlt das Git-Repository.") from None
-            raise WorkerRepoError("Der Forgejo-Repo-Name ist ungültig oder fehlt.") from None
+            raise WorkerRepoError("Der Repo-Name ist ungültig oder fehlt.") from None
         path = _worker_path(worker.repo_root.strip()) / name
     validate_worker_paths(worker, str(path))
     return str(path)
@@ -226,11 +219,11 @@ def missing_repo_message(worker: Worker | None, task, repo: str, message: str, *
     if message not in repo_errors and not (message == MISSING_DIRECTORY and repo and cwd == repo):
         return ""
     from apps.projects.models_applications import task_repo
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
+    from apps.git_server import GitServerError, git_server
 
     try:
-        name = parse_forgejo_repo(project.git_url if project is not None else task_repo(task)[0])[2]
-    except ForgejoSyncError:
+        name = git_server().parse_repo(project.git_url if project is not None else task_repo(task)[0])[2]
+    except GitServerError:
         name = PurePosixPath(repo).name
     return f"Repo {name} fehlt auf Worker {worker.name}"
 
@@ -967,6 +960,8 @@ class WorkerService:
             return {"success": False, "skipped": True, "message": CLI_WORKER_DISABLED_MESSAGE}
         if not git_url or not repo_path:
             return {"success": False, "skipped": True, "message": "git_url oder repo_path fehlt."}
+        if error := git_server_config().blocking_error:
+            return {"success": False, "skipped": True, "message": error}
         try:
             if self.worker is not None and project is not None:
                 check_project_assignment(self.worker, project)

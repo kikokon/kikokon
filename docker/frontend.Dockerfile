@@ -46,6 +46,9 @@ RUN chgrp -R 0 /var/cache/nginx /var/run /var/log/nginx /etc/nginx/conf.d && \
     sed -i 's/\r$//' /docker-entrypoint.d/25-nginx-port-80.sh /docker-entrypoint.d/26-nginx-login-proxy.sh /docker-entrypoint.d/27-nginx-base-path.sh /portal-bridge.sh && \
     chmod 755 /docker-entrypoint.d/25-nginx-port-80.sh /docker-entrypoint.d/26-nginx-login-proxy.sh /docker-entrypoint.d/27-nginx-base-path.sh /portal-bridge.sh
 
+# Benutzer nginx mit Gruppe 0. Port 80 ist unter Docker auch ohne root frei, sonst bleibt 8080 (nginx-port-80.sh).
+USER 101:0
+
 EXPOSE 80 8080
 
 CMD ["nginx", "-g", "daemon off;"]

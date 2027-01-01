@@ -15,18 +15,15 @@ Regeln:
 """
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
-import requests
-from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 
-from config.outbound_http import credentialed_request
+from apps.git_server import GitServerError, git_server
+from apps.git_server.config import git_server_config
 
 from .models import Project, ProjectRelease, ProjectThread
 from .models_applications import ProjectApplication, resolve_repo
@@ -209,63 +206,29 @@ def require_clean(draft: Draft) -> None:
 # --- Vorschlag als Pull-Request ----------------------------------------------------------------------------
 
 
-def _api(project: Project) -> Tuple[str, Dict[str, str]]:
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
-    token = (getattr(settings, "FORGEJO_API_TOKEN", "") or "").strip()
-    if not token:
-        raise RoadmapError("FORGEJO_API_TOKEN ist im Backend nicht konfiguriert.", 409)
+def _repo_url(project: Project) -> str:
+    config = git_server_config()
+    if config.error or config.blocking_error:
+        raise RoadmapError(config.error or config.blocking_error, 409)
     git_url, _ = resolve_repo(project=project)
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
+        git_server().parse_repo(git_url)
+    except GitServerError as exc:
         raise RoadmapError(str(exc), 409) from exc
-    return f"{base_url}/api/v1/repos/{owner}/{repo}", {"Authorization": f"token {token}", "Content-Type": "application/json"}
-
-
-def _call(method, url: str, headers: Dict[str, str], **kwargs) -> requests.Response:
-    try:
-        return credentialed_request(method, url, headers=headers, timeout=20, **kwargs)
-    except (requests.RequestException, ValueError) as exc:
-        raise RoadmapError(f"Forgejo ist nicht erreichbar: {exc}", 502) from exc
-
-
-def _existing_sha(api: str, headers: Dict[str, str], path: str) -> str:
-    resp = _call(requests.get, f"{api}/contents/{quote(path)}", headers, params={"ref": BASE_BRANCH})
-    if resp.status_code == 404:
-        return ""
-    if resp.status_code != 200:
-        raise RoadmapError(f"Forgejo-API Fehler ({resp.status_code}) beim Lesen von {path}.", 502)
-    try:
-        return str(resp.json().get("sha") or "")
-    except (ValueError, AttributeError) as exc:
-        raise RoadmapError("Forgejo lieferte keine lesbare Antwort zur Datei.", 502) from exc
+    return git_url
 
 
 def propose_pull_request(project: Project, today: Optional[date] = None, actor: str = "") -> Dict[str, Any]:
     """Legt einen eigenen Zweig mit dem Entwurf an und öffnet einen Pull-Request nach main. Mergt nie."""
     draft = build_draft(project, today=today)
     require_clean(draft)
-    api, headers = _api(project)
+    git_url = _repo_url(project)
     stamp = timezone.localtime()
     branch = f"roadmap-entwurf-{stamp:%Y%m%d-%H%M%S}"
-    files = []
-    for path, content in draft.files.items():
-        sha = _existing_sha(api, headers, path)
-        entry = {
-            "operation": "update" if sha else "create",
-            "path": path,
-            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-        }
-        if sha:
-            entry["sha"] = sha
-        files.append(entry)
-    message = "docs: Roadmap-Entwurf aus KIKokon"
-    resp = _call(requests.post, f"{api}/contents", headers, json={
-        "branch": BASE_BRANCH, "new_branch": branch, "message": message, "files": files,
-    })
-    if resp.status_code not in (200, 201):
-        raise RoadmapError(f"Der Entwurf konnte nicht committet werden ({resp.status_code}): {resp.text[:200]}", 502)
+    try:
+        git_server().commit_files(git_url, BASE_BRANCH, branch, "docs: Roadmap-Entwurf aus KIKokon", draft.files)
+    except GitServerError as exc:
+        raise RoadmapError(f"Der Entwurf konnte nicht committet werden: {exc}", 502) from exc
     by = f" von {actor}" if actor else ""
     body = (
         f"Entwurf der Roadmap, erzeugt{by} aus offenen Releases, Backlog-Themen und Konzept-Threads.\n\n"
@@ -273,13 +236,8 @@ def propose_pull_request(project: Project, today: Optional[date] = None, actor: 
         "Themen zusammenfassen, die englische Fassung übersetzen und Nutzen-Sätze ergänzen.\n\n"
         f"Einträge: {draft.counts}"
     )
-    resp = _call(requests.post, f"{api}/pulls", headers, json={
-        "head": branch, "base": BASE_BRANCH, "title": f"Roadmap-Entwurf {stamp:%Y-%m-%d}", "body": body,
-    })
-    if resp.status_code not in (200, 201):
-        raise RoadmapError(f"Der Pull-Request konnte nicht angelegt werden ({resp.status_code}): {resp.text[:200]}", 502)
     try:
-        data = resp.json()
-    except ValueError:
-        data = {}
-    return {"branch": branch, "number": data.get("number"), "url": data.get("html_url") or "", "counts": draft.counts}
+        pull = git_server().create_repo_pull(git_url, branch, BASE_BRANCH, f"Roadmap-Entwurf {stamp:%Y-%m-%d}", body)
+    except GitServerError as exc:
+        raise RoadmapError(f"Der Pull-Request konnte nicht angelegt werden: {exc}", 502) from exc
+    return {"branch": branch, "number": pull["number"], "url": pull["url"], "counts": draft.counts}

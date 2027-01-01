@@ -443,7 +443,7 @@ class DeviceSimBackendIntegrationTests(TestCase):
         )
         pr = {"number": 19, "state": "open", "merged": False, "head_sha": "c" * 40, "base_ref": "dummy"}
         with (
-            patch.object(pr_previews, "get_pr", return_value=pr),
+            patch("apps.git_server.forgejo.pulls.get_pr", return_value=pr),
             patch.object(pr_previews, "run_in_background", side_effect=lambda fn, pk: fn(pk)),
             patch.object(
                 pr_previews, "_worker",

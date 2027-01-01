@@ -104,12 +104,14 @@ class HeaderSizeTests(SimpleTestCase):
         self.assertEqual(self.gunicorn_limit(""), GUNICORN_DEFAULT)
 
     def gunicorn_limit(self, trusted_proxies: str) -> int:
-        """Startet das echte entrypoint.sh. Ersetzt sind nur manage.py und gunicorn, die Einstellungen sind echt."""
+        """Startet das echte entrypoint.sh. Ersetzt sind nur manage.py, gunicorn und id, die Einstellungen sind echt."""
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             for name, script in {
                 "python": 'if [ "$1" = "manage.py" ]; then exit 0; fi\nexec "$REAL_PYTHON" "$@"\n',
                 "gunicorn": 'echo "GUNICORN $*"\n',
+                # Hier geht es nur um die Grenze. Ohne Benutzerwechsel gilt der Test auch dort, wo nur root an das Python der CI kommt.
+                "id": "echo 1000\n",
             }.items():
                 (folder / name).write_text("#!/bin/sh\n" + script, encoding="utf-8", newline="\n")
                 (folder / name).chmod(0o755)

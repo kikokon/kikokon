@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 from typing import Any, List, Optional, Tuple
 
-import requests
 from django.core.cache import cache
 
 from apps.ai_assistant.inventory_context import InventoryError, repo_tree
@@ -36,8 +35,8 @@ def _load_paths(project: Any) -> Optional[List[str]]:
     if git_url:
         try:
             return repo_tree(git_url)[1]
-        except (InventoryError, requests.RequestException) as exc:
-            logger.info("Dateiliste über Forgejo nicht abrufbar: %s", exc)
+        except InventoryError as exc:
+            logger.info("Dateiliste beim Git-Server nicht abrufbar: %s", exc)
     if project.repo_path:
         scan = _scan_via_worker(project.repo_path, max_files=10000)  # weckt den Worker nicht
         if scan.get("success"):

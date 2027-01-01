@@ -4,7 +4,9 @@ from urllib.parse import urlsplit
 from django.db.models import Q
 from django.utils.dateparse import parse_datetime
 
-from apps.tasks.services_forgejo import COMMIT_SHA, ForgejoSyncError, commit_includes, get_pr
+from apps.git_server import GitServerError, git_server
+from apps.git_server.config import GITHUB, git_server_config
+from apps.git_server.shared import COMMIT_SHA
 
 
 def _merges_on_main(release):
@@ -16,14 +18,14 @@ def _merges_on_main(release):
     latest = []
     latest_at = None
     for task in tasks:
-        number = task.forgejo_pr_number
-        if not number:
+        if not task.forgejo_pr_number:
             # Ältere Webhooks haben nur die PR-URL am Task gespeichert.
-            match = re.search(r"/pulls/([1-9][0-9]*)/?$", urlsplit(task.forgejo_pr_url).path)
+            kind = "pull" if git_server_config().server == GITHUB else "pulls"
+            match = re.search(rf"/{kind}/([1-9][0-9]*)/?$", urlsplit(task.forgejo_pr_url).path)
             if not match:
-                raise ForgejoSyncError(f"PR-Nummer für {task.task_key} fehlt.")
-            number = int(match[1])
-        pr = get_pr(task, number=number)
+                raise GitServerError(f"PR-Nummer für {task.task_key} fehlt.")
+            task.forgejo_pr_number = int(match[1])  # nur für diese Prüfung, wird nicht gespeichert
+        pr = git_server().get_pull(task)
         if not task.forgejo_pr_merged and (not pr["merged"] or pr["base_ref"] != "main"):
             continue
         commit, merged_at = pr["merge_commit_sha"], pr["merged_at"]
@@ -33,12 +35,12 @@ def _merges_on_main(release):
             not pr["merged"] or pr["base_ref"] != "main" or not COMMIT_SHA.fullmatch(commit)
             or merged_at is None or merged_at.utcoffset() is None
         ):
-            raise ForgejoSyncError(f"Merge-Commit für {task.task_key} konnte nicht ermittelt werden.")
+            raise GitServerError(f"Merge-Commit für {task.task_key} konnte nicht ermittelt werden.")
         merged.append((task, commit))
         if latest_at is None or merged_at > latest_at:
             latest, latest_at = [(task, commit)], merged_at
         elif merged_at == latest_at:
-            # Forgejo meldet die Zeit sekundengenau. Mehrere Merges können gleichzeitig erscheinen.
+            # Der Git-Server meldet die Zeit sekundengenau. Mehrere Merges können gleichzeitig erscheinen.
             latest.append((task, commit))
     return merged, latest
 
@@ -63,7 +65,7 @@ def staging_build_check(release, revisions):
             if not COMMIT_SHA.fullmatch(image_commit):
                 continue
             for task, merge_commit in merges:
-                if not commit_includes(task, image_commit, merge_commit):
+                if not git_server().commit_includes(task, image_commit, merge_commit):
                     return (
                         "WAITING_FOR_BUILD",
                         (
@@ -77,7 +79,7 @@ def staging_build_check(release, revisions):
                 "FAILED",
                 "Der Commit der laufenden :staging-Images konnte nicht vollständig ermittelt werden.",
             ), []
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         return ("FAILED", f"Der Merge- oder Image-Commit konnte nicht geprüft werden. {exc}"), []
     except ValueError:
         return ("FAILED", "Der Merge- oder Image-Commit konnte nicht geprüft werden."), []

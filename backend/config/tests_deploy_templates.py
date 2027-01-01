@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
+import shutil
+import subprocess
 import tempfile
+import unittest
 from pathlib import Path
 
 import yaml
@@ -333,11 +337,11 @@ class DatabaseChoiceComposeTests(SimpleTestCase):
         self.services = self.compose["services"]
         self.postgres = self.services["postgres"]
 
-    def test_only_postgres_is_behind_a_profile(self):
-        # Ohne Profil starten genau die bisherigen Dienste.
+    def test_optional_services_are_behind_a_profile(self):
         self.assertEqual(self.postgres["profiles"], ["postgres"])
+        self.assertEqual(self.services["forgejo"]["profiles"], ["forgejo"])
         unprofiled = {name for name, service in self.services.items() if "profiles" not in service}
-        self.assertEqual(unprofiled, {"backend", "frontend", "watchtower"})
+        self.assertEqual(unprofiled, {"backend", "frontend"})
 
     def test_postgres_image_is_pinned_by_digest(self):
         self.assertRegex(self.postgres["image"], r"^postgres:16@sha256:[0-9a-f]{64}$")
@@ -381,6 +385,100 @@ class DatabaseChoiceComposeTests(SimpleTestCase):
         portainer = yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))
         self.assertNotIn("postgres", portainer["services"])
         self.assertNotIn("postgres", PORTAINER_FILE.read_text(encoding="utf-8").lower())
+
+
+class ForgejoComposeTests(SimpleTestCase):
+    """TW-661: Forgejo ist über das Compose-Profil ``forgejo`` zuschaltbar."""
+
+    def setUp(self):
+        self.source = COMPOSE_FILE.read_text(encoding="utf-8")
+        self.compose = yaml.safe_load(self.source)
+        self.forgejo = self.compose["services"]["forgejo"]
+        self.env = dict(entry.split("=", 1) for entry in self.forgejo["environment"])
+
+    def test_image_tag_comes_only_from_the_environment(self):
+        # Ohne Wert entsteht ein Tag, das es nicht gibt. Der Fehler nennt dann die fehlende Variable.
+        self.assertEqual(
+            self.forgejo["image"], "codeberg.org/forgejo/forgejo:${FORGEJO_IMAGE_TAG:-FORGEJO_IMAGE_TAG-fehlt}-rootless"
+        )
+        self.assertEqual(_env_template_values()["FORGEJO_IMAGE_TAG"], "15")
+
+    def test_own_volume_and_port_without_a_default(self):
+        self.assertEqual(self.forgejo["volumes"], ["kikokon_forgejo:/var/lib/gitea"])
+        self.assertEqual(
+            self.compose["volumes"]["kikokon_forgejo"]["name"], "${KIKOKON_FORGEJO_VOLUME:-kikokon_forgejo}"
+        )
+        self.assertEqual(self.forgejo["ports"], ["${FORGEJO_BIND_HOST:-127.0.0.1}:${FORGEJO_HTTP_PORT:-}:3000"])
+
+    def test_watchtower_never_updates_forgejo(self):
+        self.assertNotIn("labels", self.forgejo)
+
+    def test_setup_page_registration_and_ssh_are_off(self):
+        self.assertEqual(self.env["FORGEJO__security__INSTALL_LOCK"], "true")
+        self.assertEqual(self.env["FORGEJO__service__DISABLE_REGISTRATION"], "true")
+        self.assertEqual(self.env["FORGEJO__server__DISABLE_SSH"], "true")
+        self.assertEqual(self.env["FORGEJO__database__DB_TYPE"], "${FORGEJO_DB_TYPE:-sqlite3}")
+        # Die Datenbank bleibt am Standardort im Volume.
+        self.assertNotIn("FORGEJO__database__PATH", self.env)
+
+    def test_postgres_is_optional_and_its_password_has_no_fallback(self):
+        names = {"HOST": "HOST", "NAME": "NAME", "USER": "USER", "PASSWD": "PASSWORD"}
+        for setting, name in names.items():
+            self.assertEqual(self.env[f"FORGEJO__database__{setting}"], f"${{FORGEJO_DB_{name}:-}}")
+        self.assertEqual(self.env["FORGEJO__database__SSL_MODE"], "${FORGEJO_DB_SSL_MODE:-disable}")
+        self.assertEqual(self.forgejo["depends_on"], {"postgres": {"condition": "service_healthy", "required": False}})
+        for name in ("FORGEJO_DB_TYPE", "FORGEJO_DB_HOST", "FORGEJO_DB_NAME", "FORGEJO_DB_USER", "FORGEJO_DB_PASSWORD", "FORGEJO_DB_SSL_MODE"):
+            self.assertEqual(_env_template_values()[name], "")
+
+    def test_secret_key_has_no_fallback(self):
+        self.assertEqual(self.env["FORGEJO__security__SECRET_KEY"], "${FORGEJO_SECRET_KEY:-}")
+
+    def test_webhooks_may_reach_the_backend_but_no_other_internal_host(self):
+        self.assertEqual(self.env["FORGEJO__webhook__ALLOWED_HOST_LIST"], "external,backend")
+
+    def test_kikokon_and_forgejo_use_the_same_address(self):
+        self.assertEqual(self.env["FORGEJO__server__ROOT_URL"], "${FORGEJO_BASE_URL:-}")
+        self.assertIn("FORGEJO_BASE_URL=${FORGEJO_BASE_URL:-}", self.compose["services"]["backend"]["environment"])
+
+    def test_missing_values_only_stop_the_forgejo_container(self):
+        # ${...:?} würde auch Installationen ohne das Profil abbrechen.
+        self.assertNotRegex(self.source, r"\$\{(?:KIKOKON_)?FORGEJO_[A-Z_]+:\?")
+        self.assertNotIn("forgejo", self.compose["services"]["backend"]["depends_on"])
+        # YAML-Entrypoint: Compose macht aus $$ ein $.
+        shell, option, guard = self.forgejo["entrypoint"]
+        self.assertEqual((shell, option), ("sh", "-c"))
+        start = "exec /usr/bin/dumb-init -- /usr/local/bin/docker-entrypoint.sh"
+        self.assertTrue(guard.endswith(start))
+        script = guard.replace("$$", "$").replace(start, "echo gestartet")
+        complete = {
+            "FORGEJO__server__ROOT_URL": "https://git.example.org", "FORGEJO__security__SECRET_KEY": "x" * 40,
+            "FORGEJO_HTTP_PORT": "3000", "FORGEJO__database__DB_TYPE": "postgres", "FORGEJO__database__PASSWD": "y",
+        }
+        shell_path = shutil.which("sh")
+        if shell_path is None:
+            self.skipTest("Keine POSIX-Shell vorhanden.")
+        for missing, name in ((None, ""), ("FORGEJO__server__ROOT_URL", "FORGEJO_BASE_URL"),
+                              ("FORGEJO__security__SECRET_KEY", "FORGEJO_SECRET_KEY"), ("FORGEJO_HTTP_PORT", "FORGEJO_HTTP_PORT"),
+                              ("FORGEJO__database__PASSWD", "FORGEJO_DB_PASSWORD")):
+            with self.subTest(missing=missing):
+                env = {key: "" if key == missing else value for key, value in complete.items()}
+                result = subprocess.run([shell_path, "-c", script], env=env, capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(result.returncode, 1 if missing else 0, result.stderr)
+                self.assertEqual("gestartet" in result.stdout, not missing)
+                self.assertIn(name, result.stderr)
+                self.assertNotIn("x" * 40, result.stdout + result.stderr)
+
+    def test_healthcheck_uses_the_forgejo_endpoint(self):
+        self.assertIn("http://127.0.0.1:3000/api/healthz", self.forgejo["healthcheck"]["test"])
+
+    def test_env_template_has_no_address_port_or_secret(self):
+        values = _env_template_values()
+        for key in ("FORGEJO_HTTP_PORT", "FORGEJO_BIND_HOST", "FORGEJO_SECRET_KEY", "KIKOKON_FORGEJO_VOLUME"):
+            with self.subTest(key=key):
+                self.assertEqual(values.get(key), "")
+
+    def test_portainer_stack_stays_without_forgejo_service(self):
+        self.assertNotIn("forgejo", yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))["services"])
 
 
 class EntrypointDatabaseBackupTests(SimpleTestCase):
@@ -488,6 +586,129 @@ class RustWorkerComposeTests(SimpleTestCase):
         self.assertNotIn("MODELL_SCHLUESSEL", example)
 
 
+class LeastPrivilegeTests(SimpleTestCase):
+    """TW-871: Container ohne root, Zugriff auf den Docker-Socket nur auf Wunsch."""
+
+    def test_docker_socket_needs_the_updates_profile(self):
+        for path in (COMPOSE_FILE, PORTAINER_FILE):
+            services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+            with self.subTest(path=path.name):
+                with_socket = {name for name, service in services.items() if "docker.sock" in str(service.get("volumes"))}
+                self.assertEqual(with_socket, {"watchtower"})
+                self.assertEqual(services["watchtower"]["profiles"], ["updates"])
+
+    def test_token_is_not_required_without_the_profile(self):
+        # Compose prüft ${...:?} auch in inaktiven Profilen.
+        for path in (COMPOSE_FILE, PORTAINER_FILE):
+            with self.subTest(path=path.name):
+                self.assertNotIn("WATCHTOWER_API_TOKEN:?", path.read_text(encoding="utf-8"))
+
+    def test_guides_and_template_name_the_profile(self):
+        for name in ("docs/installation.md", "docs/installation.en.md", "deploy/compose.env.example"):
+            with self.subTest(name=name):
+                source = (REPO_ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("COMPOSE_PROFILES=updates", source)
+                self.assertIn("COMPOSE_PROFILES=postgres,updates", source)
+
+    def test_images_do_not_run_as_root(self):
+        frontend = (REPO_ROOT / "docker" / "frontend.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"^USER (\S+)", frontend, re.MULTILINE), ["101:0"])
+        backend = (REPO_ROOT / "docker" / "backend.Dockerfile").read_text(encoding="utf-8")
+        uid = re.search(r"^APP_UID=(\d+)", ENTRYPOINT.read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertRegex(backend, rf"useradd [^\n]*--uid {uid[1]} --gid 0 ")
+        # Sonst könnte KIKokon sein eigenes Startskript ändern, das beim nächsten Start als root läuft.
+        self.assertNotRegex(backend, r"chmod -R g=u /app(\s|$)")
+        self.assertIn("chmod -R g=u /app/data /app/staticfiles", backend)
+        # Kein USER: Nur root kann die Rechte vorhandener Volumes anpassen, das Startskript gibt root danach ab.
+        self.assertNotRegex(backend, r"(?m)^USER ")
+
+    def test_frontend_is_reached_on_the_port_that_needs_no_root(self):
+        for path, service in ((COMPOSE_FILE, "frontend"), (PORTAINER_FILE, "frontend")):
+            with self.subTest(path=path.name):
+                (port,) = yaml.safe_load(path.read_text(encoding="utf-8"))["services"][service]["ports"]
+                self.assertTrue(port.endswith(":8080"), port)
+
+    def test_updates_profile_checks_for_new_images_by_itself(self):
+        for path in (COMPOSE_FILE, PORTAINER_FILE):
+            with self.subTest(path=path.name):
+                watchtower = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["watchtower"]
+                self.assertIn("--http-api-periodic-polls", watchtower["command"])
+                self.assertTrue(any(value.startswith("WATCHTOWER_POLL_INTERVAL=300") for value in watchtower["environment"]))
+
+    def test_podman_uses_the_port_open_to_everyone(self):
+        script = (REPO_ROOT / "deploy" / "podman" / "kikokon.sh").read_text(encoding="utf-8")
+        self.assertIn(':${port:-8080}:8080"', script)
+
+    def test_portal_bridge_can_still_read_private_keys(self):
+        source = (REPO_ROOT / "docker" / "docker-compose.portal-bridge.yml").read_text(encoding="utf-8")
+        self.assertEqual(yaml.safe_load(source)["services"]["portal-bridge"]["user"], "0:0")
+
+
+@unittest.skipUnless(shutil.which("sh"), "Keine POSIX-Shell vorhanden")
+class EntrypointUserTests(SimpleTestCase):
+    """Das echte Startskript bis zur Übergabe, mit nachgestellten Systembefehlen."""
+
+    def _run(self, *, uid="0", setpriv_works=True, writable=True, secret_readable=True, copy_works=True):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data" / "backups").mkdir(parents=True)
+            (root / "data" / "db.sqlite3").write_text("alt", encoding="utf-8")
+            secret = root / "secret"
+            secret.write_text("wert", encoding="utf-8")
+            tools = {
+                "id": f"echo {uid}",
+                "find": 'echo "FIND $*" >> "$LOG"',
+                "install": f'echo "INSTALL $*" >> "$LOG"; exit {int(not copy_works)}',
+                "mkdir": ":",
+                "python": 'echo "PYTHON als root" >> "$LOG"; exit 1',
+                "setpriv": (
+                    f'[ {int(setpriv_works)} = 1 ] || exit 1\n'
+                    'while [ "${1#--}" != "$1" ]; do case "$1" in --reuid|--regid) shift ;; esac; shift; done\n'
+                    f'case "$1 $2" in "true "*) exit 0 ;; "sh -c") exit {int(not writable)} ;; "test -r") exit {int(not secret_readable)} ;; esac\n'
+                    'echo "APP $* secret=$KIKOKON_PROXY_SECRET_FILE home=$HOME" >> "$LOG"'
+                ),
+            }
+            for name, body in tools.items():
+                (root / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n")
+                (root / name).chmod(0o755)
+            script = root / "entrypoint.sh"
+            source = ENTRYPOINT.read_text(encoding="utf-8").replace("/app/data", (root / "data").as_posix())
+            script.write_text(source, encoding="utf-8", newline="\n")
+            result = subprocess.run(
+                [shutil.which("sh"), script.as_posix()], capture_output=True, encoding="utf-8", timeout=60,
+                env={**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "LOG": (root / "log").as_posix(),
+                     "KIKOKON_PROXY_SECRET_FILE": secret.as_posix()},
+            )
+            log = (root / "log").read_text(encoding="utf-8") if (root / "log").exists() else ""
+            return log, result.stdout + result.stderr, secret.as_posix()
+
+    def test_root_adjusts_the_volume_and_hands_over(self):
+        log, _, secret = self._run()
+        self.assertIn("-exec chown -h 10001:0", log)
+        self.assertRegex(log, rf"APP \S*entrypoint\.sh secret={re.escape(secret)} home=/tmp")
+        self.assertNotIn("PYTHON als root", log)
+        self.assertNotIn("INSTALL", log)
+
+    def test_secret_only_root_can_read_is_passed_on_as_private_copy(self):
+        log, _, _ = self._run(secret_readable=False)
+        self.assertRegex(log, r"INSTALL -m 0400 -o 10001 -g 0 \S+ /run/kikokon/KIKOKON_PROXY_SECRET_FILE")
+        self.assertIn("secret=/run/kikokon/KIKOKON_PROXY_SECRET_FILE", log)
+
+    def test_start_continues_as_root_with_a_warning_if_the_change_is_impossible(self):
+        for options in ({"setpriv_works": False}, {"writable": False}, {"secret_readable": False, "copy_works": False}):
+            with self.subTest(options=options):
+                log, output, _ = self._run(**options)
+                self.assertNotIn("APP ", log)
+                self.assertIn("PYTHON als root", log)
+                self.assertIn("läuft weiter als root", output)
+
+    def test_any_other_user_changes_nothing(self):
+        log, output, _ = self._run(uid="1000650000")
+        self.assertNotIn("FIND", log)
+        self.assertNotIn("APP ", log)
+        self.assertNotIn("root", output.replace("als root", ""))
+
+
 class FirstRunSecurityComposeTests(SimpleTestCase):
     """TW-565: Öffentliches Compose ohne Port 8000, Standard-Bindung 127.0.0.1:80, Portainer & Zugang."""
 
@@ -495,7 +716,7 @@ class FirstRunSecurityComposeTests(SimpleTestCase):
         compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
         services = compose["services"]
         self.assertNotIn("ports", services["backend"])
-        self.assertEqual(services["frontend"]["ports"], ["${KIKOKON_BIND_HOST:-127.0.0.1}:80:80"])
+        self.assertEqual(services["frontend"]["ports"], ["${KIKOKON_BIND_HOST:-127.0.0.1}:80:8080"])
 
     def test_compose_env_template_documents_bind_host_default_loopback(self):
         values = _env_template_values()
@@ -505,7 +726,7 @@ class FirstRunSecurityComposeTests(SimpleTestCase):
         portainer = yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))
         services = portainer["services"]
         self.assertEqual(services["backend"]["network_mode"], "host")
-        self.assertIn("3080:80", services["frontend"]["ports"])
+        self.assertIn("3080:8080", services["frontend"]["ports"])
         self.assertIn("127.0.0.1:8085:8080", services["watchtower"]["ports"])
 
     def test_entrypoint_ensures_one_time_setup_code_after_migrations(self):

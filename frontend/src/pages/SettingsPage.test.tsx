@@ -77,6 +77,7 @@ const SAMPLE_PROFILES: RoleProfile[] = [
 
 const user = vi.hoisted(() => ({ role: 'ADMIN' }));
 const apiMock = vi.hoisted(() => ({
+  getGitServerStatus: vi.fn(async () => ({ server: 'forgejo', error: '', values: [] })),
   listWorkers: vi.fn(async () => [] as typeof workers),
   orderWorkers: vi.fn(),
   saveWorker: vi.fn(),

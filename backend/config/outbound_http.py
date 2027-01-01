@@ -13,6 +13,14 @@ class CredentialedRequestError(requests.RequestException):
     """Das Ziel oder eine HTTP-Weiterleitung ist nicht zulässig."""
 
 
+class RedirectBlockedError(CredentialedRequestError):
+    """Der Server wollte weiterleiten. `location` ist das ungeprüfte Ziel, ihm folgt KIKokon nie von selbst."""
+
+    def __init__(self, status: int, location: str):
+        super().__init__(f"HTTP-Weiterleitung (HTTP {status}) wurde blockiert.")
+        self.location = location
+
+
 def valid_url(value: str) -> bool:
     try:
         parts = urlsplit(value)
@@ -67,35 +75,25 @@ def credentialed_request(
     response = method(url, timeout=timeout, allow_redirects=False, **kwargs)
     if 300 <= response.status_code < 400:
         response.close()
-        raise CredentialedRequestError(f"HTTP-Weiterleitung (HTTP {response.status_code}) wurde blockiert.")
+        raise RedirectBlockedError(response.status_code, str(response.headers.get("Location") or ""))
     return response
 
 
-def download_forgejo_text(
-    method: Callable[..., requests.Response],
-    url: str,
-    *,
-    timeout: float,
-    max_bytes: int,
-    headers: dict[str, str],
-    params: dict[str, str] | None = None,
-) -> str:
-    """Liest eine Forgejo-Datei in begrenzten Chunks und schließt die Verbindung auch bei Fehlern."""
-    response = credentialed_request(method, url, headers=headers, params=params, timeout=timeout, stream=True)
+def read_limited_text(response: requests.Response, max_bytes: int) -> str:
+    """Liest eine mit `stream=True` geholte Datei in begrenzten Chunks und schließt die Verbindung auch bei Fehlern."""
+    too_large = f"Die abgerufene Datei überschreitet die Größengrenze von {max_bytes} Bytes."
     try:
-        if response.status_code != 200:
-            raise requests.HTTPError(f"Repository-Datei nicht lesbar (HTTP {response.status_code}).")
         data = bytearray()
         for chunk in response.iter_content(chunk_size=64 * 1024):
             if len(data) + len(chunk) > max_bytes:
-                raise requests.RequestException(f"Die abgerufene Datei überschreitet die Größengrenze von {max_bytes} Bytes.")
+                raise requests.RequestException(too_large)
             data.extend(chunk)
         try:
             text = data.decode(response.encoding or "utf-8", errors="replace")
         except LookupError:
             text = data.decode("utf-8", errors="replace")
         if len(text.encode("utf-8")) > max_bytes:
-            raise requests.RequestException(f"Die abgerufene Datei überschreitet die Größengrenze von {max_bytes} Bytes.")
+            raise requests.RequestException(too_large)
         return text
     finally:
         response.close()

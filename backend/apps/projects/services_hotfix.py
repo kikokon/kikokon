@@ -2,22 +2,18 @@
 
 Ein Hotfix baut nicht auf main auf, sondern auf dem, was auf Prod läuft: Das Patch-Release bekommt
 das zuletzt ausgerollte Release als Basis, die Version „Prod plus Patch“ und einen eigenen Zweig
-`hotfix/x.y.z`, der über die Forgejo-API genau vom Prod-Commit des Basis-Release abzweigt. Der Zweig
+`hotfix/x.y.z`, der beim Git-Server genau vom Prod-Commit des Basis-Release abzweigt. Der Zweig
 ist der Zielbranch des Release: Der Worker zweigt Tasks davon ab, und ihre Pull-Requests zielen dorthin.
 """
 import os
 import re
 from typing import Any, Dict, Optional
-from urllib.parse import quote
 
-import requests
-from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q
 
-from config.outbound_http import credentialed_request
-
-from apps.tasks.services_forgejo import parse_forgejo_repo
+from apps.git_server import GitServerError, git_server
+from apps.git_server.config import git_server_config
 
 from .models import Project, ProjectRelease
 from .models_applications import Application, is_self_application, resolve_repo
@@ -78,51 +74,33 @@ def next_patch_version(version: str) -> str:
     return f"{prefix}{parsed[0]}.{parsed[1]}.{parsed[2] + 1}"
 
 
-def _api(project: Project, base: ProjectRelease):
-    token = getattr(settings, "FORGEJO_API_TOKEN", "").strip()
-    if not token:
-        raise HotfixError("FORGEJO_API_TOKEN ist im Backend nicht konfiguriert.")
+def repo_url(project: Project, base: ProjectRelease) -> str:
+    """Adresse des Repos. HotfixError, wenn der Git-Server oder die Adresse nicht nutzbar eingestellt ist."""
+    config = git_server_config()
+    if config.error or config.blocking_error:
+        raise HotfixError(config.error or config.blocking_error)
     git_url, _ = resolve_repo(project=project, application=base.application)
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ValueError as exc:
-        raise HotfixError(str(exc))
-    return f"{base_url}/api/v1/repos/{owner}/{repo}", {"Authorization": f"token {token}", "Content-Type": "application/json"}
-
-
-def _branch_commit(api: str, headers: dict, branch: str) -> Optional[str]:
-    """Commit, auf den der Zweig zeigt (None = Zweig gibt es nicht)."""
-    try:
-        resp = credentialed_request(requests.get, f"{api}/branches/{quote(branch, safe='')}", headers=headers, timeout=10)
-    except requests.RequestException as exc:
-        raise HotfixError(f"Forgejo ist nicht erreichbar: {exc}", 502)
-    if resp.status_code == 404:
-        return None
-    if resp.status_code != 200:
-        raise HotfixError(f"Forgejo-API Fehler ({resp.status_code}) beim Lesen des Zweigs.", 502)
-    try:
-        return str((resp.json().get("commit") or {}).get("id") or "").lower()
-    except ValueError as exc:
-        raise HotfixError("Forgejo lieferte keine lesbare Antwort zum Zweig.", 502) from exc
+        git_server().parse_repo(git_url)
+    except GitServerError as exc:
+        raise HotfixError(str(exc)) from exc
+    return git_url
 
 
 def ensure_branch(project: Project, base: ProjectRelease, branch: str, sha: str) -> Dict[str, Any]:
     """Legt den Zweig vom Prod-Commit an und prüft, dass er genau dorthin zeigt."""
-    api, headers = _api(project, base)
-    created = False
-    current = _branch_commit(api, headers, branch)
-    if current is None:
-        try:
-            resp = credentialed_request(
-                requests.post,
-                f"{api}/branches", json={"new_branch_name": branch, "old_ref_name": sha}, headers=headers, timeout=15,
-            )
-        except requests.RequestException as exc:
-            raise HotfixError(f"Forgejo ist nicht erreichbar: {exc}", 502)
-        if resp.status_code not in (200, 201):
-            raise HotfixError(f"Der Zweig {branch} konnte nicht angelegt werden ({resp.status_code}): {resp.text[:200]}", 502)
-        created = True
-        current = _branch_commit(api, headers, branch)
+    git_url, created = repo_url(project, base), False
+    try:
+        current = git_server().find_branch(git_url, branch)
+        if current is None:
+            try:
+                git_server().create_branch(git_url, branch, sha)
+            except GitServerError as exc:
+                raise HotfixError(f"Der Zweig {branch} konnte nicht angelegt werden: {exc}", 502) from exc
+            created = True
+            current = git_server().find_branch(git_url, branch)
+    except GitServerError as exc:
+        raise HotfixError(f"Der Zweig {branch} ist nicht lesbar: {exc}", 502) from exc
     if current != sha:
         raise HotfixError(
             f"Der Zweig {branch} zeigt nicht auf den Prod-Commit ({(current or 'unbekannt')[:12]} statt {sha[:12]})."

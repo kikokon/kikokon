@@ -1079,23 +1079,24 @@ def find_merged_overlaps(task: Task, with_worktrees: bool = False) -> List[Dict[
     return result
 
 
-def _merge_commit_of(task: Task, api: str, next_timeout) -> str:
+def _merge_commit_of(task: Task, repo: str, next_timeout) -> str:
     """Merge-Commit des anderen Tasks. KIKokon speichert ihn nicht, er steht nur am Pull-Request auf dem Git-Server."""
-    from .services_forgejo import COMMIT_SHA, ForgejoSyncError, _api, get_pr
+    from apps.git_server import GitServerError, git_server, server_name
+    from apps.git_server.shared import COMMIT_SHA
 
     if not task.forgejo_pr_number:
-        raise ForgejoSyncError("Am Task ist kein Pull-Request gespeichert.")
-    if _api(task)[0] != api:
-        raise ForgejoSyncError("Der Task nutzt ein anderes Repository.")
-    key = f"overlap:merge-commit:{api}:{task.forgejo_pr_number}"
+        raise GitServerError("Am Task ist kein Pull-Request gespeichert.")
+    if git_server().repo_id(task) != repo:
+        raise GitServerError("Der Task nutzt ein anderes Repository.")
+    key = f"overlap:merge-commit:{repo}:{task.forgejo_pr_number}"
     commit = cache.get(key)
     if commit is None:
-        pr = get_pr(task, timeout=next_timeout())
+        pr = git_server().get_pull(task, timeout=next_timeout())
         if not pr["merged"]:
-            raise ForgejoSyncError(f"PR #{pr['number']} ist laut Forgejo nicht gemergt.")
+            raise GitServerError(f"PR #{pr['number']} ist laut {server_name()} nicht gemergt.")
         commit = str(pr["merge_commit_sha"]).lower()
         if not COMMIT_SHA.fullmatch(commit):
-            raise ForgejoSyncError(f"Forgejo nennt für PR #{pr['number']} keinen Merge-Commit.")
+            raise GitServerError(f"{server_name()} nennt für PR #{pr['number']} keinen Merge-Commit.")
         cache.set(key, commit, CONTAINED_CACHE_SECONDS)
     return commit
 
@@ -1110,7 +1111,7 @@ def drop_contained_overlaps(
     """
     from requests.exceptions import RequestException
 
-    from .services_forgejo import ForgejoSyncError, _api, commit_is_ancestor, get_pr
+    from apps.git_server import GitServerError, git_server
 
     if not overlaps:
         return []
@@ -1127,7 +1128,7 @@ def drop_contained_overlaps(
         if not stop_reason and left < 0.5:
             stop_reason = "Die Abfrage beim Git-Server dauert zu lange."
         if stop_reason:
-            raise ForgejoSyncError(stop_reason)
+            raise GitServerError(stop_reason)
         connect = min(3, left / 2)
         return connect, min(10, left - connect)
 
@@ -1135,15 +1136,16 @@ def drop_contained_overlaps(
         error = ""
         contained = False
         try:
-            api = _api(task)[0]
-            head_sha = (head_sha or get_pr(task, timeout=next_timeout())["head_sha"]).lower()
-            commit = _merge_commit_of(others[overlap["task_id"]], api, next_timeout)
-            key = f"overlap:contained:{api}:{head_sha}:{commit}"
+            server = git_server()
+            repo = server.repo_id(task)
+            head_sha = (head_sha or server.get_pull(task, timeout=next_timeout())["head_sha"]).lower()
+            commit = _merge_commit_of(others[overlap["task_id"]], repo, next_timeout)
+            key = f"overlap:contained:{repo}:{head_sha}:{commit}"
             contained = cache.get(key)
             if contained is None:
-                contained = commit_is_ancestor(task, commit, head_sha, next_timeout=next_timeout)
+                contained = server.is_ancestor(task, commit, head_sha, next_timeout=next_timeout)
                 cache.set(key, contained, CONTAINED_CACHE_SECONDS)
-        except ForgejoSyncError as exc:
+        except GitServerError as exc:
             contained = False
             error = " ".join(str(exc).split())[:200]
             if isinstance(exc.__cause__, RequestException) or not head_sha:

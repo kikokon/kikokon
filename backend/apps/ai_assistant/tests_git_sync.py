@@ -232,7 +232,7 @@ class GitSyncTests(TestCase):
         pr = {"number": 7, "head_sha": "a" * 40, "base_ref": "stable", "state": "open",
               "merged": False, "mergeable": True}
         with patch.object(services_forgejo, "get_pr_settled", return_value=pr), \
-                patch.object(services_forgejo, "is_current_pr_approved", return_value=True), \
+                patch("apps.tasks.pr_approval.is_current_pr_approved", return_value=True), \
                 patch.object(services_forgejo, "get_ci_state", return_value={"state": "pending"}), \
                 patch.object(services_forgejo, "merge_pr") as merge, \
                 patch("apps.tasks.overlap.merge_check_state", return_value={"ok_to_merge": True}):

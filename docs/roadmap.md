@@ -13,7 +13,7 @@ The roadmap lists topics, not individual tasks. Delivered changes are listed in 
 What is being worked on. Some of it is already built but not yet part of the published code.
 
 - **Maintenance**: Clear handling of faulty workers and stuck check runs, and a maintenance lock that holds new AI runs during updates.
-- **Choice of Git server**: Forgejo is bundled, an installer sets everything up, and GitHub can be connected, including webhooks.
+- **GitHub as a Git server**: Besides connecting repositories and syncing issues and milestones, pull requests, merges, AI runs and webhooks will work with GitHub too.
 - **Release companion**: A second model reviews every change before the merge; control files always need a human approval.
 - **Clear overview**: A tidier user interface and a search field in the header.
 - **Documentation per application**: The documentation of an application is written in KIKokon and grows with every change.

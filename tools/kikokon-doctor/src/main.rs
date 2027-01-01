@@ -113,7 +113,7 @@ enum Doctor {
         #[command(flatten)]
         change: Change,
     },
-    /// Die Datenbank in KIKOKON_BACKUP_DIR sichern
+    /// Die Datenbank und ein mitgeliefertes Forgejo in KIKOKON_BACKUP_DIR sichern
     Backup {
         #[command(flatten)]
         change: Change,
@@ -222,11 +222,7 @@ fn main() -> ExitCode {
                 repair::container(&config, docker, "start", dienst.name(), options)
             })
         }
-        Command::Doctor(Doctor::Backup { change }) => with_backup_dir(&config, |dir| {
-            change_with(&config, "doctor backup".into(), &change, |docker, options| {
-                repair::backup(&config, docker, dir, options)
-            })
-        }),
+        Command::Doctor(Doctor::Backup { change }) => with_backup_dir(&config, |dir| backup(&config, dir, &change)),
         Command::Doctor(Doctor::Update { change }) => {
             change_with(&config, "doctor update".into(), &change, |_, options| update::update(&config, options))
         }
@@ -247,6 +243,30 @@ fn with_backup_dir(config: &Config, action: impl FnOnce(&Path) -> u8) -> u8 {
         }
         dir => action(dir.as_deref().unwrap_or("".as_ref())),
     }
+}
+
+/// Sichert KIKokon und danach ein mitgeliefertes Forgejo. Beides steht einzeln im Protokoll: Scheitert Forgejo, gilt die
+/// Sicherung von KIKokon trotzdem.
+fn backup(config: &Config, dir: &Path, change: &Change) -> u8 {
+    let stamp = repair::stamp();
+    let code = change_with(config, "doctor backup".into(), change, |docker, options| {
+        repair::backup(config, docker, dir, &stamp, options)
+    });
+    let docker = config.docker.as_ref().map(|addr| Docker::new(addr.clone(), config.timeout));
+    let bundled = docker.filter(|_| !config.readonly).map(|docker| repair::has_forgejo(config, &docker));
+    if code != 0 {
+        if let Some(Ok(true)) = bundled {
+            eprintln!("Auch Forgejo wurde nicht gesichert.");
+        }
+        return code;
+    }
+    // Lässt sich die Containerliste nicht lesen, meldet die Sicherung den Fehler.
+    if let None | Some(Ok(false)) = bundled {
+        return code;
+    }
+    change_with(config, "doctor backup forgejo".into(), change, |docker, options| {
+        repair::backup_forgejo(config, docker, dir, &stamp, options)
+    })
 }
 
 /// Antwortet Docker nicht, steht der Grund schon im Befund.

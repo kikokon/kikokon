@@ -9,14 +9,90 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-02
+
+Versions 1.0 and 1.1 were used internally only and never published.
+
 ### Added
 
 - TW-883: A new [guide](docs/installation/raspberry-pi-portainer.en.md) covers the installation on a Raspberry Pi with Portainer CE,
   without a registry: build the images, create the stack, log in, update, back up and restore.
+- TW-657: `GIT_SERVER` selects the Git server. The default is `forgejo`, so existing installations stay as they are. With a wrong
+  setting KIKokon still starts; connecting, cloning, publishing, sync and merge refuse with the reason before
+  anything is pushed. `github` only covers the functions listed under TW-670 and TW-671.
+- TW-659: `kikokon doctor check` reports a wrong or incomplete `GIT_SERVER` setting, without showing any value.
+
+- TW-661: The compose template can run a bundled Forgejo (`COMPOSE_PROFILES=forgejo`). It is off by default, keeps its data
+  in its own volume and is never updated automatically.
+- TW-662: `deploy/install.sh` can set up this bundled Forgejo and connect KIKokon to it, with an admin account, an organization
+  and an access token. If a step fails, nothing is left behind.
+- TW-663: `deploy/install.sh` also sets up PostgreSQL, bundled or on an existing server. The bundled Forgejo then gets its own
+  database there. An existing server is checked first and never changed by the installer.
+- TW-664: `kikokon doctor backup` also backs up the repositories and the database of the bundled Forgejo, which stops for a
+  short time. If only this part fails, the KIKokon backup still counts.
+- TW-669: With `GIT_SERVER` set, KIKokon refuses a repository address that does not belong to this Git server when you create
+  or edit a project or an application. Addresses saved earlier stay as they are.
+- TW-670: First step towards GitHub as a Git server: KIKokon signs in with a fine-grained token and checks address, access and
+  the write role of the account before it saves a repository. Apart from the sync in TW-671, all other Git functions stay locked with
+  `GIT_SERVER=github`.
+- TW-671: With GitHub, KIKokon syncs issues and milestones of a project. Pull requests and merges are prepared, but stay locked
+  until KIKokon can read the check results.
+
+- TW-748: `deploy/install.sh` sets up a new installation with Docker Compose. It checks the requirements, generates
+  the secrets, starts KIKokon and names the next step. Existing installations are detected and stay unchanged
+  ([installation guide](docs/installation.en.md#installer-for-a-new-installation)).
+
 - TW-877: KIKokon and the worker can be installed with Podman alone, without root, Docker or Compose. One
   [guide](docs/installation/podman.en.md) covers macOS, Windows and Linux, and `deploy/podman/kikokon.sh` builds, starts, backs up and
   restores. It can also set up a local Forgejo. Tested on Linux, not yet on macOS and Windows. The Dockerfiles now name the registry of their base images, because Podman
   does not resolve short names by itself. Existing Docker and Portainer installations do not change.
+
+### Changed
+
+- TW-884: The Portainer template no longer contains the old project name. **Existing Portainer stacks** must set `KIKOKON_DATA_VOLUME` and
+  `KIKOKON_DOCS_VOLUME` to their current volume names before they use the new template; the
+  [guide](docs/installation/raspberry-pi-portainer.en.md#6-update) shows how to find them. Without them the stack does not start, and the
+  data stays untouched. On OpenShift the data PVC is now called `kikokon-data`.
+- After switching to another Forgejo server or repository, a stored pull request or issue number is used only if its saved address
+  belongs to the configured repository, or if the entry names the task ID or uses the branch of the task. A repository that was
+  renamed or moved to another owner on the same Forgejo is recognised by the redirect of its old name. Otherwise KIKokon
+  leaves the entry unchanged and says how to link it again. This covers reading and merging pull requests, closing issues,
+  milestones and webhooks. Tasks without a saved address work as before. Webhook events without a repository are only matched by
+  task ID, and those for a pull request are rejected if the task has a repository. Limit: a newly installed
+  server under the same address with the same repository name cannot be told apart.
+- The pull request that brings a hotfix back to `main` is recognised after a rename or a move by the release ID in its description.
+  The same path on another server no longer lifts the lock for production.
+- A release uses its stored milestone only if the title matches its version. Otherwise KIKokon looks for the milestone by title or
+  creates it, so switching to GitHub and back no longer touches or closes somebody else's milestone. A draft milestone is renamed
+  with its release. If a released version is renamed, a new milestone is created and the old one stays as it is.
+- The issue import names issues it skips because their number is already linked to a task under another server address.
+
+- TW-665: The installation guide explains how to choose a Git server, prepare an existing PostgreSQL and work without CI. The
+  runbook describes how to move the bundled Forgejo to a new major version and back with the backup.
+
+- TW-658: The settings page "Verbindungen" shows the selected Git server, which of its values are set (never the values) and,
+  if the configuration is wrong, the reason. Only administrators can see it.
+
+- TW-777: The manual pull request, previews of pull requests, the repository name on a worker and the release pages use the
+  common Git server interface and also support GitHub. An existing release page is updated instead of being created twice.
+  With GitHub, a missing tag is created only on the commit that runs in production. GitHub stays locked until KIKokon can read its checks.
+
+- TW-776: Files of a repository are read through the common Git server interface, which also supports GitHub: code map, design
+  guides and implementation templates, inventory, check catalogs, plan checks, the migration check before a rollback, the
+  roadmap draft and the pull requests of APEX exports. Paths that lead out of the repository are rejected, and error
+  messages contain neither file contents nor tokens. Large Forgejo repositories are now listed completely up to 10,000 entries.
+  If the Git server stops answering, the check before a rollback ends with the reason instead of a list of unread files.
+  The migration check and the roadmap draft stay locked with GitHub until KIKokon can read its checks.
+
+- TW-775: Test deployments of a release, hotfix branches, the back-merge pull request of a hotfix and the version shown for
+  `:staging` use the common Git server interface and also work with GitHub. If the server cannot be reached, KIKokon stops
+  the deployment check, hotfix or back-merge and shows the reason; the version display stays empty. Hotfixes with GitHub stay locked until KIKokon can read its checks.
+
+- TW-774: Approving, merging, automation, release runs and the project overview reach the Git server through the common
+  interface instead of calling Forgejo directly, so they also work with GitHub pull requests. If the server cannot report
+  the check state, KIKokon shows the reason, never treats the state as green and stops the automation at once. The
+  automatic project status now shows the real CI state of open pull requests instead of always "none". GitHub stays
+  locked until KIKokon can read its checks. A GitHub pull request whose target branch changed after the approval is not merged.
 
 ### Security
 
@@ -29,6 +105,13 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 - TW-869: Failed logins and wrong setup codes no longer make the server wait. Instead, KIKokon limits attempts across all server
   processes and answers 429 with the remaining seconds. A browser that has signed in before keeps its own counter, so an attacker cannot
   lock out its user. Admins change the limits under "Sicherheit und Konten".
+
+### Changed
+
+- TW-871: With Docker Compose and Podman the backend and frontend no longer run as root. At startup the backend adjusts the permissions of
+  an existing data volume once; going back to an older version still works. Watchtower and its access to the Docker socket are now the
+  Compose profile `updates`. **Existing installations with automatic updates:** set `COMPOSE_PROFILES=updates` before the next
+  `docker compose up` or stack update (with PostgreSQL `postgres,updates`), otherwise updates stop (docs/installation.md, section 3.13).
 
 ### Fixed
 
@@ -52,6 +135,10 @@ version badge and the release images carry it as `org.opencontainers.image.versi
   each worker. With a single worker, or with workers that do not report their agents, nothing changes.
 - TW-873: The privacy scan now checks file type changes with `--changed`, including symlinks replaced by regular files.
 - TW-872: Codex audits now recognize a final verdict after a separate introduction. Earlier verdicts still invalidate the audit.
+- TW-656: The CI/CD webhooks accept `X-Hub-Signature-256` as a real HMAC-SHA256 signature, checked before the JSON body is
+  read. Before, KIKokon compared this header with the secret itself, so signed calls always got `401`. No webhook accepts the
+  plain secret in `X-Hub-Signature-256` any more; send it in `X-Webhook-Secret`, which works as before. Non-ASCII
+  values no longer cause a server error. Pull requests and merges with GitHub stay locked (TW-671).
 - TW-808: Tasks use the repository path of the main application first again, then the path of the project. If both are set and differ, the project card shows a hint. A task whose worktree still lies in the project's repository stays there until it is cleaned up. A missing path no longer demands a confirmation when merging, and a missing "Repo-Wurzel" on the worker is named in the message.
 - TW-806: If a worker's stored token can no longer be read or its address is not approved, KIKokon names the worker and the remedy instead of answering with a server error. Such a worker counts as not reachable and automatic scaling prefers the others. Other workers keep working, and the worker guide explains how to change a token.
 

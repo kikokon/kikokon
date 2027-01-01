@@ -105,7 +105,7 @@ class MainBuildStatusAndRestartTests(TestCase):
         self.assertEqual(res_ok.json()["failed_job"], "")
         self.assertEqual(res_ok.json()["run_url"], f"{FORGEJO}/team/ai-taskmanager/actions/runs/546")
 
-    @patch("apps.cicd.services.requests")
+    @patch("apps.git_server.forgejo.pulls.requests")
     def test_main_status_reports_divergence_and_failure_state(self, req):
         # :staging stammt von SHA_STAGING (grün), neuerer main-Lauf auf SHA_MAIN_NEW ist rot
         BuildRun.objects.create(

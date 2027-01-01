@@ -197,7 +197,7 @@ class VerifyRunTests(TestCase):
         with ExitStack() as stack:
             stack.enter_context(patch("apps.tasks.services_forgejo.get_pr_settled", return_value=PR))
             stack.enter_context(patch("apps.tasks.services_forgejo.get_ci_state", return_value={"state": ci, "description": ""}))
-            stack.enter_context(patch("apps.tasks.services_forgejo.is_current_pr_approved", return_value=True))
+            stack.enter_context(patch("apps.tasks.pr_approval.is_current_pr_approved", return_value=True))
             stack.enter_context(patch("apps.tasks.overlap.merge_check_state", return_value={"ok_to_merge": True, "reasons": []}))
             stack.enter_context(patch("apps.projects.services_release_merge.check_current_merge_scope", side_effect=lambda t, _pr: t))
             stack.enter_context(patch("apps.ai_assistant.router._record_pr_merge"))

@@ -8,14 +8,13 @@ steht der Hinweis „Mit main abgleichen“ am Release und an den Tasks des Hotf
 import logging
 from typing import Any, Dict, Optional
 
-import requests
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Project, ProjectRelease
-from config.outbound_http import credentialed_request
+from apps.git_server import GitServerError, git_server
 
-from .services_hotfix import HotfixError, _api
+from .models import Project, ProjectRelease
+from .services_hotfix import HotfixError, repo_url
 from .services_release import release_delete_block_reason
 from .services_release_deploy import is_hotfix
 from .services_release_merge import application_release_scope, project_release_scope, release_scope
@@ -37,49 +36,44 @@ def _save(rel: ProjectRelease, **fields) -> Dict[str, Any]:
     return data
 
 
-def _summary(pr: dict) -> Dict[str, Any]:
-    return {
-        "number": pr.get("number"),
-        "url": pr.get("html_url") or "",
-        "merged": bool(pr.get("merged")),
-        "open": pr.get("state") == "open",
-        "mergeable": pr.get("mergeable"),
-    }
+def _marker(rel: ProjectRelease) -> str:
+    return f"Release: {rel.id}"
+
+
+def _is_backmerge(pr: Dict[str, Any], saved_url: str, rel: ProjectRelease) -> bool:
+    """Nach einem Wechsel des Git-Servers gehört die gespeicherte Nummer zu einem fremden Pull-Request.
+
+    Nach dem Löschen des Branches nennt Forgejo seinen Namen nicht mehr. Dann belegen es dieselbe Adresse oder, auch nach
+    einer Umbenennung des Repos, die Release-ID in der Beschreibung.
+    """
+    same_address = bool(pr["url"]) and pr["url"].lower() == saved_url.lower()
+    return pr["base_ref"] == MAIN and (pr["head_ref"] == rel.target_branch or same_address or _marker(rel) in pr["body"])
 
 
 def _find_or_create(rel: ProjectRelease) -> Dict[str, Any]:
-    api, headers = _api(rel.project, rel)
-    head = rel.target_branch
-    known = (rel.backmerge or {}).get("number")
-    if known:
-        resp = credentialed_request(requests.get, f"{api}/pulls/{known}", headers=headers, timeout=10)
-        if resp.status_code == 200:
-            return _summary(resp.json())
-    resp = credentialed_request(requests.get, f"{api}/pulls", params={"state": "open", "limit": 50}, headers=headers, timeout=10)
-    if resp.status_code != 200:
-        raise HotfixError(f"Forgejo-API Fehler ({resp.status_code}) beim Lesen der Pull-Requests.", 502)
-    for pr in resp.json() or []:
-        if (pr.get("head") or {}).get("ref") == head and (pr.get("base") or {}).get("ref") == MAIN:
-            return _summary(pr)
-    resp = credentialed_request(
-        requests.post,
-        f"{api}/pulls",
-        json={
-            "head": head,
-            "base": MAIN,
-            "title": f"Rückführung Hotfix {rel.version} nach {MAIN}"[:250],
-            "body": (
-                f"Der Hotfix {rel.version} ist auf Prod ausgerollt. Dieser Pull-Request bringt die Korrektur nach {MAIN}.\n\n"
-                "Von KIKokon angelegt; gemergt wird er von einem Menschen. Solange er offen ist, sind Releases "
-                f"der betroffenen Anwendung von {MAIN} für Prod gesperrt.\n\nRelease: {rel.id}"
-            ),
-        },
-        headers=headers,
-        timeout=15,
-    )
-    if resp.status_code not in (200, 201):
-        raise HotfixError(f"Der Rückführungs-PR konnte nicht angelegt werden ({resp.status_code}): {resp.text[:200]}", 502)
-    return {**_summary(resp.json()), "created": True}
+    git_url, server, head = repo_url(rel.project, rel), git_server(), rel.target_branch
+    saved, hint = rel.backmerge or {}, ""
+    if saved.get("number"):
+        pr = server.get_repo_pull(git_url, saved["number"])
+        if pr and _is_backmerge(pr, saved.get("url") or "", rel):
+            return pr
+        if pr:
+            hint = (
+                f" Der gespeicherte Pull-Request #{saved['number']} lässt sich dem Hotfix nicht zuordnen. Gehört er dazu, "
+                f"„{_marker(rel)}“ in seine Beschreibung eintragen und am Release „Erneut anlegen“ wählen."
+            )
+    pr = server.find_repo_pull(git_url, head, MAIN)
+    if pr:
+        return pr
+    try:
+        return server.create_repo_pull(
+            git_url, head, MAIN, f"Rückführung Hotfix {rel.version} nach {MAIN}"[:250],
+            f"Der Hotfix {rel.version} ist auf Prod ausgerollt. Dieser Pull-Request bringt die Korrektur nach {MAIN}.\n\n"
+            "Von KIKokon angelegt; gemergt wird er von einem Menschen. Solange er offen ist, sind Releases "
+            f"der betroffenen Anwendung von {MAIN} für Prod gesperrt.\n\n{_marker(rel)}",
+        )
+    except GitServerError as exc:
+        raise HotfixError(f"Der Rückführungs-PR konnte nicht angelegt werden: {str(exc)[:200]}{hint}", 502) from exc
 
 
 def _note_conflict(rel: ProjectRelease, number) -> None:
@@ -109,14 +103,15 @@ def ensure_backmerge(rel: ProjectRelease) -> Dict[str, Any]:
         return rel.backmerge
     try:
         pr = _find_or_create(rel)
-    except (HotfixError, requests.RequestException, ValueError) as exc:
+    except ValueError as exc:
         logger.warning("[Release %s] Rückführung nicht lesbar/anlegbar: %s", rel.version, exc)
         return _save(rel, state="ERROR", message=str(exc)[:500])
     if pr["merged"]:
         return _save(rel, state="MERGED", number=pr["number"], url=pr["url"], conflict=False,
                      message=f"Rückführungs-PR #{pr['number']} ist gemergt.")
-    conflict = pr["open"] and pr["mergeable"] is False
-    if not pr["open"]:
+    is_open = pr["state"] == "open"
+    conflict = is_open and pr["mergeable"] is False
+    if not is_open:
         message = f"Rückführungs-PR #{pr['number']} ist geschlossen, aber nicht gemergt. Bitte wieder öffnen oder neu anlegen."
     elif conflict:
         message = f"Rückführungs-PR #{pr['number']} hat einen Konflikt: Bitte {rel.target_branch} mit {MAIN} abgleichen."
@@ -192,7 +187,7 @@ def _scope_block_message(scope: Q) -> Optional[str]:
         state = (hotfix.backmerge or {}).get("state")
         if state == "MERGED":
             continue
-        data = ensure_backmerge(hotfix)  # aktuellen Stand von Forgejo holen: der Merge hebt die Sperre auf
+        data = ensure_backmerge(hotfix)  # aktuellen Stand vom Git-Server holen: der Merge hebt die Sperre auf
         if data.get("state") == "MERGED":
             continue
         number = f" (PR #{data['number']})" if data.get("number") else ""

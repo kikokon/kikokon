@@ -24,7 +24,7 @@ class HandbookPullRequestTests(TestCase):
             repo_path="repos/projekt",
         )
         self.url = f"/api/v1/projects/{self.project.pk}/handbook/pull-request"
-        self.worker = self.enterContext(patch("apps.ai_assistant.worker_service.WorkerService"))
+        self.worker = self.enterContext(patch("apps.projects.handbook_pr.WorkerService"))
         self.worker.return_value.base_url = "http://worker.example.org"
         self.worker.return_value.ensure_awake.return_value = {"success": True}
         self.request = self.enterContext(patch("requests.post"))
@@ -38,6 +38,21 @@ class HandbookPullRequestTests(TestCase):
             self.assertEqual(self.publish(role).status_code, 403)
         self.worker.assert_not_called()
         self.request.assert_not_called()
+
+    def test_wrong_git_server_setting_is_named_before_the_worker_is_used(self):
+        with override_settings(GIT_SERVER="gitlab"):
+            response = self.publish("ADMIN")
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertIn("GIT_SERVER", response.json()["detail"])
+        self.worker.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_missing_forgejo_token_stops_before_the_worker_is_used(self):
+        with override_settings(FORGEJO_API_TOKEN=" "):
+            response = self.publish("ADMIN")
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertIn("Forgejo-Konfiguration", response.json()["detail"])
+        self.worker.assert_not_called()
 
     def test_unchanged_export_returns_message_without_pr(self):
         for role in ("ADMIN", "PRODUCT_OWNER"):
@@ -60,7 +75,7 @@ class HandbookPullRequestTests(TestCase):
         self.request.return_value.json.side_effect = [
             {"success": True, "base_sha": "a" * 40, "readme": "# Handbuch\n\n- [Alt](alt.md)\n"},
             {"success": True, "changed": True, "pushed": True},
-            {"number": 7},
+            {"number": 7, "html_url": "https://git.example.org/team/projekt/pulls/7"},
         ]
         response = self.publish("PRODUCT_OWNER")
         self.assertEqual(response.status_code, 200, response.content)
@@ -77,7 +92,7 @@ class HandbookPullRequestTests(TestCase):
         self.assertRegex(data["branch"], r"^docs/handbuch-\d{4}-\d{2}-\d{2}-")
         self.assertEqual(pr.args[0], "https://git.example.org/api/v1/repos/team/projekt/pulls")
         self.assertEqual(pr.kwargs["json"], {
-            "head": data["branch"], "base": "main", "title": "Handbuch aktualisieren",
+            "head": data["branch"], "base": "main", "title": "Handbuch aktualisieren", "body": "",
         })
         self.assertEqual(response.json()["url"], "https://git.example.org/team/projekt/pulls/7")
 

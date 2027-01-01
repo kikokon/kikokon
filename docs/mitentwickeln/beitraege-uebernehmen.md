@@ -11,7 +11,7 @@ Dieses Dokument richtet sich an Maintainer. Beitragende lesen [CONTRIBUTING.md](
   in einer Sandbox ohne Secrets geprüft und erst nach menschlichem Review intern gebaut.
 - **Die KI-Automatik übernimmt keine Fremd-PRs.** KIKokon mergt nur Pull-Requests, die es selbst
   für einen Task angelegt hat (`ai/tw-<Nr>`, Freigabe des aktuellen Head-Commits). Webhook-Ereignisse
-  von PRs aus Forks werden ignoriert (`_is_fork_pull_request` in `backend/apps/cicd/services_forgejo.py`).
+  von PRs aus Forks werden ignoriert (`_is_fork_pull_request` in `backend/apps/git_server/forgejo/webhooks.py`).
 
 ## Absicherung der CI
 

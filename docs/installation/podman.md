@@ -192,8 +192,8 @@ sh deploy/podman/kikokon.sh build
 sh deploy/podman/kikokon.sh start
 ```
 
-Mit Worker danach auch `sh deploy/podman/kikokon.sh worker`. Der Knopf zum Aktualisieren in KIKokon braucht Watchtower und geht
-hier nicht.
+Mit Worker danach auch `sh deploy/podman/kikokon.sh worker`. Automatische Updates gibt es mit Podman
+nicht.
 
 **Zurück zum alten Stand:** `build` hebt die bisherigen Images als `vorher` auf. Setze für `DATEI` die Sicherung von vor dem
 Aktualisieren ein:

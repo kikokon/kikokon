@@ -5,6 +5,7 @@
 | `check-output.example.json` | Ausgabe von `kikokon doctor check --json` |
 | `protokoll.example.jsonl` | Zeilen der Protokolldatei |
 | `metrics.md` | Messwerte des Wächters |
+| `git-server.json` | feste Texte des Punkts `git_server`, gemeinsam für Backend und doctor |
 
 Die Tests in `tools/kikokon-doctor/` lesen diese Dateien. Unbekannte Felder werden beim Lesen ignoriert, damit die Formate
 wachsen können.
@@ -39,6 +40,7 @@ Der Anker führt in `docs/betrieb/runbook-kikokon-reagiert-nicht.md`.
 | `worker` | Worker-Agent erreichbar, ab zwei Workern die Zahl der fehlenden | `worker-warteschlange`, `backend`, `konfiguration`, `datenbank` |
 | `laeufe` | keine hängenden Läufe | `backend`, `datenbank` |
 | `sperren` | keine verwaisten Migrationssperren | `migrationen`, `datenbank` |
+| `git_server` | Einstellung `GIT_SERVER` ist gültig und vollständig | `konfiguration` |
 | `speicherplatz.docker` | Platte mit den Docker-Daten | `speicherplatz` |
 | `speicherplatz.protokoll` | Platte mit dem Protokoll | `speicherplatz` |
 | `protokoll` | Größe der Protokolldatei | `protokoll-archivieren` |
@@ -61,6 +63,10 @@ verwerfen.
 Auf dem Docker-Rechner liefert `python manage.py doctor_check_db --json` die sechs Punkte von `datenbank` bis
 `sperren`. Die Exit-Codes 0 bis 3 beschreiben den Befund. Kennt ein älteres Backend den Befehl noch nicht,
 prüft `check` wie bisher Datenbank und Migrationen. Im Wächter ist die Ausführung im Backend gesperrt.
+
+Der Punkt `git_server` steht in der Antwort des Backends getrennt im Feld `zusatz` und zählt dort nicht für `stufe` und
+`exit_code`, weil ältere doctor-Versionen genau sechs Punkte erwarten. `check` übernimmt ihn als normalen Prüfpunkt.
+Ohne `GIT_SERVER` gilt `forgejo` und der Punkt ist `ok`. Werte von Tokens stehen nie in der Ausgabe.
 
 `kikokon doctor db check [--json]` liefert den einzelnen Punkt `db_integritaet` im selben Format.
 Der feste Aufruf `python manage.py doctor_db check --json` ist auch im lesenden Modus erlaubt.
@@ -99,7 +105,7 @@ Protokollzeile an die Fehlerausgabe.
 
 ## Protokolldatei
 
-JSON Lines, eine Zeile je Aufruf, höchstens 4096 Byte, geschrieben im Anhängemodus mit einem Schreibaufruf. `ts` ist UTC,
+JSON Lines, eine Zeile je Aufruf (`doctor backup` mit mitgeliefertem Forgejo: zusätzlich eine Zeile `doctor backup forgejo`), höchstens 4096 Byte, geschrieben im Anhängemodus mit einem Schreibaufruf. `ts` ist UTC,
 `source` ist `rust` oder `python`, `result` ist `ok`, `fehler` oder `abgebrochen`. `result` beschreibt den Aufruf: Eine Prüfung
 mit Befund ist `ok`, der Befund steht in `exit_code`. `doctor bericht` endet immer mit 0, sein Format ist frei und kein Vertrag. Ausgaben aus Containern werden nie protokolliert, sie könnten
 Zugangsdaten enthalten. Im Wächter wird nichts geschrieben.

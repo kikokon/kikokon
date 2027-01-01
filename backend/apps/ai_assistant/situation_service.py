@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from datetime import timedelta
+from time import monotonic
 from typing import Any, Dict, List, Optional
 
 from django.utils import timezone
@@ -21,6 +22,7 @@ from apps.tasks.schemas import TaskKindIn
 logger = logging.getLogger(__name__)
 
 DEFAULT_SITUATION_MAX_CHARS = 12000
+PR_SECONDS = 30  # Der Aufruf steckt in einem Request, der nach 120 s abbricht.
 MAX_ACTIONS = 10
 ACTION_TYPES = ("set_status", "sync", "publish", "create_task")
 # Ziele für set_status: „In Arbeit“ (Überschneidungsprüfung) und „Freigegeben“ (PR-Ablauf) bleiben ausgenommen
@@ -109,21 +111,23 @@ def _task_lines(project) -> List[str]:
 
 def _pr_lines(project) -> List[str]:
     """Offene PRs der Tasks mit CI-Stand (nur Tasks mit PR-Nummer, die noch nicht gemergt sind)."""
+    from apps.git_server import check_state, git_server
     from apps.tasks.models import Task
-    from apps.tasks.services_forgejo import get_ci_state, get_pr
 
-    lines = []
+    lines, started = [], monotonic()
     open_pr_tasks = Task.objects.filter(project=project, forgejo_pr_number__isnull=False, forgejo_pr_merged=False)[:10]
     for t in open_pr_tasks:
+        if monotonic() - started > PR_SECONDS:
+            lines.append("- Der Git-Server antwortet langsam, weitere Pull-Requests nicht abgefragt.")
+            break
         try:
-            pr = get_pr(t)
-            sha = ((pr.get("head") or {}).get("sha")) or ""
-            ci = get_ci_state(t, sha).get("state", "unknown")
+            pr = git_server().get_pull(t)
+            ci = check_state(t, pr.get("head_sha") or "").get("state", "unknown")
             lines.append(
                 f"- PR #{t.forgejo_pr_number} ({t.task_key}): {pr.get('state', '?')}, CI {ci}"
                 + (", mergebar" if pr.get("mergeable") else ", NICHT mergebar (Konflikt?)")
             )
-        except Exception as exc:  # Lagebild darf an Forgejo nicht scheitern
+        except Exception as exc:  # Lagebild darf am Git-Server nicht scheitern
             lines.append(f"- PR #{t.forgejo_pr_number} ({t.task_key}): Stand nicht abrufbar ({_short(str(exc), 80)})")
     return lines
 

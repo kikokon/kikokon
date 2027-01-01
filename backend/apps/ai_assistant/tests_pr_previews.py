@@ -32,7 +32,7 @@ class PrPreviewTests(TestCase):
             "number": 12, "state": "open", "merged": False, "head_sha": SHA,
             "base_ref": "dummy", "url": f"{BASE}/team/web/pulls/12",
         }
-        get_pr = patch.object(pr_previews, "get_pr", return_value=self.pr)
+        get_pr = patch("apps.git_server.forgejo.pulls.get_pr", return_value=self.pr)
         get_pr.start()
         self.addCleanup(get_pr.stop)
         scheduler = patch.object(pr_previews, "run_in_background", side_effect=lambda fn, pk: fn(pk))

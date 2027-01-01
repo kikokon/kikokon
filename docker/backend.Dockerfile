@@ -65,6 +65,7 @@ RUN sed -i 's/\r$//' /app/entrypoint.sh && \
     chmod +x /app/entrypoint.sh
 
 # Create persistent folders and grant GID 0 write permissions for OpenShift Restricted SCC
+# Der Code bleibt für KIKokon schreibgeschützt: entrypoint.sh läuft bei jedem Start zuerst als root (TW-871).
 # collectstatic läuft mit Wegwerf-Schlüssel und Wegwerf-Datenordner: Sonst lägen ein Django-Schlüssel und Protokolle
 # in /app/data, und jede Installation ohne DJANGO_SECRET_KEY übernähme denselben, öffentlich bekannten Schlüssel.
 RUN set -eu; \
@@ -74,8 +75,10 @@ RUN set -eu; \
         python manage.py collectstatic --noinput; \
     rm -rf "$build_data"; \
     test -z "$(find /app/data ! -type d)"; \
+    useradd --no-log-init --no-create-home --home-dir /tmp --shell /usr/sbin/nologin --uid 10001 --gid 0 kikokon; \
     chgrp -R 0 /app; \
-    chmod -R g=u /app
+    chmod -R g-w,g+rX /app; \
+    chmod -R g=u /app/data /app/staticfiles
 
 # Commit-Kennung erst hier setzen: Stünde sie weiter oben, würde jeder Commit die apt- und
 # pip-Schichten ungültig machen und sie müssten (für arm64 emuliert) jedes Mal neu gebaut werden.
@@ -85,6 +88,8 @@ ENV CI_COMMIT_SHA=${CI_COMMIT_SHA}
 EXPOSE 8000
 
 # Automated self-healing migration and server launch
+# Ohne USER: entrypoint.sh passt als root das Daten-Volume an und läuft dann als kikokon (10001) weiter (TW-871).
+# OpenShift startet das Image mit einer beliebigen Benutzer-ID, dort entfällt dieser Schritt.
 ENTRYPOINT ["/app/entrypoint.sh"]
 
 FROM backend-base

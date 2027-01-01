@@ -7,14 +7,9 @@ import re
 import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
-from urllib.parse import quote
-
-import requests
-from django.conf import settings as django_settings
-
-from config.outbound_http import CredentialedRequestError, credentialed_request, download_forgejo_text
 
 from apps.ai_assistant.skills_registry import get_skill_instruction
+from apps.git_server import GitServerError, git_server, server_name
 
 logger = logging.getLogger(__name__)
 
@@ -133,54 +128,26 @@ def _read_local_git_files(repo_path: str, rel_dir: str, commit_sha: str) -> Opti
     return files, ""
 
 
-def _read_forgejo_files(git_url: str, rel_dir: str, commit_sha: str) -> Tuple[List[Tuple[str, str, bool]], str]:
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
+def _read_repo_files(git_url: str, rel_dir: str, commit_sha: str) -> Tuple[List[Tuple[str, str, bool]], str]:
     try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
-        return [], str(exc)
+        server = git_server()
+        tree = server.list_files(git_url, commit_sha)
+    except GitServerError as exc:
+        return [], f"Vorlagen-Commit {commit_sha[:12]} über {server_name()} nicht lesbar: {exc}"
 
-    token = str(getattr(django_settings, "FORGEJO_API_TOKEN", "") or "").strip()
-    headers = {"Authorization": f"token {token}"} if token else {}
-    api = f"{base_url}/api/v1/repos/{owner}/{repo}"
-    try:
-        tree_resp = credentialed_request(
-            requests.get,
-            f"{api}/git/trees/{quote(commit_sha)}",
-            headers=headers,
-            params={"recursive": "1", "per_page": "5000"},
-            timeout=15,
-        )
-    except Exception as exc:
-        return [], f"Forgejo-Abfrage fehlgeschlagen ({exc})."
-
-    if tree_resp.status_code != 200:
-        return [], f"Vorlagen-Commit {commit_sha[:12]} über Forgejo nicht lesbar (HTTP {tree_resp.status_code})."
-
-    entries = (tree_resp.json() or {}).get("tree") or []
-    blob_paths = [
-        str(e.get("path") or "").strip().lstrip("./")
-        for e in entries
-        if isinstance(e, dict) and e.get("type") == "blob" and e.get("path")
-    ]
-    candidates = _filter_under_dir(blob_paths, rel_dir)
+    candidates = _filter_under_dir([item["path"].strip().lstrip("./") for item in tree["files"]], rel_dir)
     if not candidates:
         return [], "Unter dem angegebenen Pfad und Commit wurden keine lesbaren Textdateien gefunden."
 
     files: List[Tuple[str, str, bool]] = []
-    remaining = MAX_TOTAL_CHARS
+    remaining, error = MAX_TOTAL_CHARS, ""
     for path in candidates:
         if remaining <= 0:
             break
         try:
-            text = download_forgejo_text(
-                requests.get, f"{api}/raw/{quote(path)}", headers=headers,
-                params={"ref": commit_sha}, timeout=15, max_bytes=MAX_FILE_BYTES,
-            )
-        except CredentialedRequestError as exc:
-            return [], str(exc)
-        except requests.RequestException:
+            text = server.read_file(git_url, path, commit_sha, max_bytes=MAX_FILE_BYTES)
+        except GitServerError as exc:
+            error = str(exc)
             continue
         if "\x00" in text:
             continue
@@ -189,7 +156,7 @@ def _read_forgejo_files(git_url: str, rel_dir: str, commit_sha: str) -> Tuple[Li
         snippet = text[:limit]
         files.append((path, snippet, truncated))
         remaining -= len(snippet)
-    return files, ""
+    return files, "" if files else error
 
 
 def _read_template_files(template) -> Tuple[List[Tuple[str, str, bool]], str]:
@@ -209,9 +176,9 @@ def _read_template_files(template) -> Tuple[List[Tuple[str, str, bool]], str]:
 
     git_url = (getattr(template, "git_url", "") or "").strip()
     if git_url:
-        return _read_forgejo_files(git_url, rel_dir, commit_sha)
+        return _read_repo_files(git_url, rel_dir, commit_sha)
 
-    return [], "Weder ein erreichbarer lokaler Repo-Pfad noch eine Forgejo-Git-URL sind für diese Vorlage verfügbar."
+    return [], "Weder ein erreichbarer lokaler Repo-Pfad noch eine Git-URL sind für diese Vorlage verfügbar."
 
 
 def build_design_template_section(task, *, existing_prompt: str = "") -> str:

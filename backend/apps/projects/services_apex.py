@@ -11,10 +11,10 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, Optional
 
 import requests
-from django.conf import settings
 from django.utils import timezone
 
-from config.outbound_http import CredentialedRequestError, credentialed_request
+from apps.git_server import GitServerError, git_server
+from apps.git_server.config import git_server_config
 
 from . import apex, secret_box
 from .dummy_stage import effective_dummy_mode, extract_active_dummy_switches, prod_dummy_block_reason
@@ -315,34 +315,24 @@ def green_main_commit(stage: ProjectStage, label: str = "APEX-App") -> str:
 
     Ohne CI-Status bleibt `apex validate` vor dem Einspielen das Tor (siehe run_job).
     """
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
     git_url, _ = repo_of(stage)
-    token = getattr(settings, "FORGEJO_API_TOKEN", "").strip()
-    if not token:
-        raise ApexJobError("FORGEJO_API_TOKEN ist im Backend nicht konfiguriert.")
+    config = git_server_config()
+    if config.error or config.blocking_error:
+        raise ApexJobError(config.error or config.blocking_error)
     try:
-        base, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
-        raise ApexJobError(str(exc), 400)
-    headers = {"Authorization": f"token {token}"}
-    api = f"{base}/api/v1/repos/{owner}/{repo}"
+        git_server().parse_repo(git_url)
+    except GitServerError as exc:
+        raise ApexJobError(str(exc), 400) from exc
     try:
-        branch = credentialed_request(requests.get, f"{api}/branches/main", headers=headers, timeout=10)
-        sha = ((branch.json() or {}).get("commit") or {}).get("id", "") if branch.status_code == 200 else ""
-        if not SHA_RE.match(sha or ""):
+        sha = git_server().find_branch(git_url, "main")
+        if not sha:
             raise ApexJobError(f"main im Repo der {label} nicht gefunden.")
-        status = credentialed_request(requests.get, f"{api}/commits/{sha}/status", headers=headers, timeout=10)
-        data = status.json() if status.status_code == 200 else {}
-    except CredentialedRequestError as exc:
+        state = git_server().get_repo_check_state(git_url, sha)
+    except GitServerError as exc:
         raise ApexJobError(str(exc)) from exc
-    except (requests.RequestException, ValueError) as exc:
-        raise ApexJobError(f"Forgejo nicht erreichbar: {type(exc).__name__}")
-    statuses = (data or {}).get("statuses") or []
-    state = ((data or {}).get("state") or "").lower()
-    if statuses and state != "success":
-        label = "rot" if state in ("failure", "error") else "noch nicht fertig"
-        raise ApexJobError(f"Die CI für main ({sha[:12]}) ist {label} – erst ein grüner Stand wird eingespielt.")
+    if state not in ("none", "success"):
+        reason = "rot" if state == "failure" else "noch nicht fertig"
+        raise ApexJobError(f"Die CI für main ({sha[:12]}) ist {reason} – erst ein grüner Stand wird eingespielt.")
     return sha
 
 
@@ -516,6 +506,9 @@ def start_db_scripts(stage: ProjectStage, actor: str = "", commit: str = "") -> 
 def start_export(stage: ProjectStage, actor: str = "") -> ApexJob:
     if stage.role == "PROD":
         raise ApexJobError("Den Stand holt KIKokon nur aus einer Test-DB.", 400)
+    # Der Worker pusht den Export selbst, deshalb vor dem Auftrag prüfen.
+    if error := git_server_config().blocking_error:
+        raise ApexJobError(error)
     stamp = timezone.localtime().strftime("%Y%m%d-%H%M%S")
     safe = re.sub(r"[^A-Za-z0-9_-]+", "-", stage.name).strip("-")[:40] or "stage"
     branch = f"apex/export-{safe}-{stamp}"
@@ -526,35 +519,20 @@ def start_export(stage: ProjectStage, actor: str = "") -> ApexJob:
 
 
 def create_export_pr(job: ApexJob) -> None:
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
     result = dict(job.result or {})
     branch = str(result.get("branch") or "")
-    token = getattr(settings, "FORGEJO_API_TOKEN", "").strip()
-    git_url, _ = repo_of(job.stage)
-    if not branch or not token:
-        result["pr_error"] = "Kein Branch oder FORGEJO_API_TOKEN fehlt – PR bitte von Hand anlegen."
+    if not branch:
+        result["pr_error"] = "Kein Branch – PR bitte von Hand anlegen."
     else:
+        body = (
+            f"Stand der App {job.stage.apex_app_id} aus der Test-DB „{job.stage.name}“ als APEXlang "
+            f"(Ordner `{job.stage.apex_source_dir or 'apex'}`), angelegt von KIKokon.\n\n"
+            f"Geänderte Dateien: {len(result.get('files') or [])}\n\nVor dem Mergen: CI/`apex validate` grün?"
+        )
         try:
-            base, owner, repo = parse_forgejo_repo(git_url)
-            files = result.get("files") or []
-            body = (
-                f"Stand der App {job.stage.apex_app_id} aus der Test-DB „{job.stage.name}“ als APEXlang "
-                f"(Ordner `{job.stage.apex_source_dir or 'apex'}`), angelegt von KIKokon.\n\n"
-                f"Geänderte Dateien: {len(files)}\n\nVor dem Mergen: CI/`apex validate` grün?"
-            )
-            resp = credentialed_request(
-                requests.post,
-                f"{base}/api/v1/repos/{owner}/{repo}/pulls",
-                json={"head": branch, "base": "main", "title": f"APEX-Export aus {job.stage.name}", "body": body},
-                headers={"Authorization": f"token {token}"}, timeout=15,
-            )
-            if resp.status_code in (200, 201):
-                data = resp.json()
-                result.update(pr_url=data.get("html_url", ""), pr_number=data.get("number"))
-            else:
-                result["pr_error"] = f"Forgejo HTTP {resp.status_code}"
-        except (ForgejoSyncError, requests.RequestException, ValueError) as exc:
+            pull = git_server().create_repo_pull(repo_of(job.stage)[0], branch, "main", f"APEX-Export aus {job.stage.name}", body)
+            result.update(pr_url=pull["url"], pr_number=pull["number"])
+        except GitServerError as exc:
             result["pr_error"] = str(exc)[:300]
     job.result = result
     if result.get("pr_url"):
@@ -659,28 +637,18 @@ FEEDBACK_AUTHOR = "APEX-Worker"
 def tasks_for_commit(stage: ProjectStage, commit: str) -> list:
     """Tasks, deren gemergter Pull-Request genau diesen Commit erzeugt hat (Merge-Commit oder PR-Kopf)."""
     from apps.tasks.models import Task
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
 
-    token = getattr(settings, "FORGEJO_API_TOKEN", "").strip()
     git_url, _ = repo_of(stage)
-    if not token or not git_url or not SHA_RE.match(commit or ""):
+    if not git_url or not SHA_RE.match(commit or ""):
         return []
     try:
-        base, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError:
-        return []
-    try:
-        resp = credentialed_request(requests.get, f"{base}/api/v1/repos/{owner}/{repo}/pulls",
-                            params={"state": "closed", "sort": "recentupdate", "limit": 50},
-                            headers={"Authorization": f"token {token}"}, timeout=15)
-        prs = resp.json() if resp.status_code == 200 else []
-    except (requests.RequestException, ValueError):
+        pulls = git_server().recent_closed_pulls(git_url)
+    except GitServerError:
         return []
     numbers = set()
-    for pr in prs if isinstance(prs, list) else []:
-        heads = {(pr.get("merge_commit_sha") or "").lower(), ((pr.get("head") or {}).get("sha") or "").lower()}
-        if pr.get("merged") and commit.lower() in heads:
-            numbers.update(int(n) for n in TASK_KEY_RE.findall(pr.get("title") or ""))
+    for pull in pulls:
+        if pull["merged"] and commit.lower() in (pull["merge_commit_sha"].lower(), pull["head_sha"].lower()):
+            numbers.update(int(n) for n in TASK_KEY_RE.findall(pull["title"] or ""))
     return list(Task.objects.filter(task_number__in=numbers)) if numbers else []
 
 

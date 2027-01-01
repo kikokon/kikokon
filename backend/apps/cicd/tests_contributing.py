@@ -351,7 +351,7 @@ class CommunityFilesTests(SimpleTestCase):
         import json
 
         self.assertEqual(VERSION_FILE, REPO_ROOT / "backend" / "VERSION")
-        self.assertEqual(APP_VERSION, "0.2.1")
+        self.assertEqual(APP_VERSION, "1.2.0")
         package = json.loads(self._read("frontend/package.json"))
         lock = json.loads(self._read("frontend/package-lock.json"))
         self.assertEqual(package["version"], APP_VERSION)

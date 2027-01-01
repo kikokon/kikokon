@@ -20,6 +20,7 @@ vi.mock('../api/client', () => ({
     getRoleProfiles: vi.fn(async () => [
       { key: 'ADMIN', label: 'Administrator', start_route: '/', hidden_routes: [], extra_nav: [], dashboard_tiles: [], thread_templates: [] },
     ]),
+    getGitServerStatus: vi.fn(async () => ({ server: 'forgejo', error: '', values: [] })),
     getLiteLLMModels: state.loadedModels,
     getWorkerAdapters: vi.fn(async () => []),
     listWorkers: vi.fn(async () => []),

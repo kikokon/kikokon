@@ -96,4 +96,4 @@ class PublicReadmeTests(SimpleTestCase):
             (REPO_ROOT / "backend/apps/projects/management/commands/seed_demo.py").is_file()
         )
         self.assertNotIn("ports", services["backend"])
-        self.assertIn("${KIKOKON_BIND_HOST:-127.0.0.1}:80:80", services["frontend"]["ports"])
+        self.assertIn("${KIKOKON_BIND_HOST:-127.0.0.1}:80:8080", services["frontend"]["ports"])

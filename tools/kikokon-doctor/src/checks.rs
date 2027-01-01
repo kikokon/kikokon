@@ -295,12 +295,26 @@ fn db_points(
     unavailable("Python-Umgebung startet nicht", "Logs des Backends ansehen", "python-startet-nicht")
 }
 
+/// Feste Texte aus `contracts/doctor/git-server.json`. Andere gibt der doctor nicht aus.
+const GIT_SERVER_FEHLER: [&str; 7] = [
+    "FORGEJO_API_TOKEN ist im Backend nicht konfiguriert.",
+    "FORGEJO_BASE_URL ist nicht konfiguriert.",
+    "GIT_SERVER ist github, aber GITHUB_API_BASE_URL ist nicht konfiguriert.",
+    "GIT_SERVER ist github, aber GITHUB_API_TOKEN ist nicht konfiguriert.",
+    "Mit GitHub lassen sich bisher nur Repos verbinden und Issues abgleichen.",
+    "GIT_SERVER hat einen unbekannten Wert. Erlaubt sind forgejo und github.",
+    "GIT_SERVER ist github, aber GITHUB_API_BASE_URL ist keine gültige https-Adresse.",
+];
+
 #[derive(Deserialize)]
 struct DjangoReport {
     version: u8,
     exit_code: u8,
     stufe: Stufe,
     punkte: Vec<DjangoPoint>,
+    /// Weitere Punkte neuerer Backends, nicht in Stufe und Exit-Code enthalten.
+    #[serde(default)]
+    zusatz: Vec<DjangoPoint>,
     // Eigenes Feld statt eines neuen Textes, damit ältere Doctor-Fassungen den Bericht weiter annehmen.
     #[serde(default)]
     worker_token_rejected: bool,
@@ -328,6 +342,12 @@ fn django_points(out: &[u8], code: i64) -> Option<Report> {
     if report.stufe() != input.stufe || report.exit_code() != input.exit_code || i64::from(input.exit_code) != code {
         return None;
     }
+    report.punkte.extend(input.zusatz.into_iter().find(|point| point.id == "git_server").map(|point| {
+        point.checked().unwrap_or_else(|| {
+            let step = "Git-Server-Einstellung prüfen";
+            Punkt::neu("git_server", NichtPruefbar, "Antwort des Backends unbekannt", step, "konfiguration")
+        })
+    }));
     if input.worker_token_rejected
         && let Some(point) = report.punkte.iter_mut().find(|point| point.id == "worker" && point.stufe == Warnung)
     {
@@ -348,6 +368,7 @@ impl DjangoPoint {
             | ("worker", Stufe::Ok, "Worker-Agent erreichbar" | "Worker absichtlich ausgeschaltet")
             | ("laeufe", Stufe::Ok, "Keine hängenden Läufe")
             | ("sperren", Stufe::Ok, "Keine verwaisten Migrationssperren")
+            | ("git_server", Stufe::Ok, "Git-Server: forgejo")
                 if self.naechster_schritt.is_none() && self.runbook.is_none() =>
             {
                 return Some(Punkt::ok(self.id, self.meldung));
@@ -363,6 +384,9 @@ impl DjangoPoint {
             ("sperren", Warnung, _) if count("Verwaiste Migrationssperren: ") => ("Sperren prüfen", "migrationen"),
             ("worker" | "laeufe" | "sperren", NichtPruefbar, "Datenbankabfrage fehlgeschlagen") => {
                 ("Datenbank prüfen", "datenbank")
+            }
+            ("git_server", Fehler, text) if GIT_SERVER_FEHLER.contains(&text) => {
+                ("Git-Server-Einstellung prüfen", "konfiguration")
             }
             _ => return None,
         };
@@ -531,6 +555,49 @@ mod tests {
             });
             assert_eq!(report.json(), input);
         }
+    }
+
+    fn mit_zusatz(zusatz: serde_json::Value) -> Report {
+        let mut input = django_report();
+        input["zusatz"] = zusatz;
+        db_points(Duration::from_secs(5), |_, _, out, _| {
+            out.write_all(input.to_string().as_bytes()).map_err(|e| e.to_string())?;
+            Ok(1)
+        })
+    }
+
+    #[test]
+    fn git_server_steht_als_eigener_punkt_im_bericht() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/doctor/git-server.json");
+        let contract: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let ok = json!({"id":"git_server","stufe":"ok","meldung":contract["ok"]});
+        let report = mit_zusatz(json!([ok]));
+        assert_eq!((report.exit_code(), &report.json()["punkte"][6]), (1, &ok));
+        let errors = contract["fehler"].as_array().unwrap();
+        assert_eq!(errors.len(), GIT_SERVER_FEHLER.len());
+        for error in errors {
+            let point = json!({
+                "id":"git_server","stufe":"fehler","meldung":error,
+                "naechster_schritt":contract["naechster_schritt"],"runbook":contract["runbook"]
+            });
+            let report = mit_zusatz(json!([point]));
+            assert_eq!((report.exit_code(), &report.json()["punkte"][6]), (2, &point));
+        }
+    }
+
+    #[test]
+    fn unbekannter_zusatz_bleibt_vertraulich_und_verdeckt_nichts() {
+        let secret = ["test", "wert", "42"].join("-");
+        let report = mit_zusatz(json!([
+            {"id":"git_server","stufe":"ok","meldung":secret},
+            {"id":"datenbank","stufe":"fehler","meldung":secret},
+            {"id":secret,"stufe":"fehler","meldung":secret}
+        ]));
+        assert_eq!(report.punkte.len(), 7);
+        assert_eq!((report.punkte[6].id.as_ref(), report.punkte[6].stufe), ("git_server", NichtPruefbar));
+        assert!(!report.json().to_string().contains(&secret));
+        // Ein älteres Backend nennt den Git-Server nicht.
+        assert_eq!(mit_zusatz(json!([])).punkte.len(), 6);
     }
 
     #[test]

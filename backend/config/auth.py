@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import ipaddress
 import logging
@@ -5,9 +6,12 @@ import re
 import threading
 import time
 import unicodedata
+from functools import wraps
 from typing import Callable, FrozenSet, Iterable, Optional, Tuple
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.exceptions import RequestDataTooBig
+from django.http import JsonResponse
 from ninja.errors import HttpError
 from config import portal_headers, portal_roles, proxy_accounts
 from config.actor import looks_like_token
@@ -811,12 +815,27 @@ def warn_if_webhook_secret_missing() -> bool:
     return True
 
 
-def verify_webhook_secret(request) -> None:
+def _has_valid_webhook_signature(request, secret: str) -> bool:
+    """Prüft X-Hub-Signature-256 („sha256=<hex>“, HMAC-SHA256 über den unveränderten Inhalt)."""
+    provided = request.headers.get("X-Hub-Signature-256", "").strip()
+    if not provided.startswith("sha256="):
+        return False
+    try:
+        body = request.body
+    except RequestDataTooBig as exc:
+        raise HttpError(413, "Der Inhalt des Webhooks ist zu groß.") from exc
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(provided.encode("utf-8", "replace"), expected.encode())
+
+
+def verify_webhook_secret(request, *, accept_signature: bool = False) -> None:
     """
     Prüft bei eingehenden Webhooks (Forgejo, CI/CD, Test-/SBOM-Metriken, Service-Desk/Ticketsysteme),
     dass WEBHOOK_SECRET gesetzt ist, und gleicht es konstant-zeit-sicher mit
     X-Webhook-Secret ab. Fehlt WEBHOOK_SECRET, wird mit HTTP 401 abgelehnt – außer
     WEBHOOK_SECRET_OPTIONAL=true ist für die lokale Entwicklung ausdrücklich gesetzt.
+    Mit accept_signature genügt auch eine gültige Signatur in X-Hub-Signature-256. Dafür wird der
+    Inhalt gelesen, Endpunkte mit eigener Größenprüfung lassen den Schalter deshalb aus.
     """
     expected = (getattr(settings, "WEBHOOK_SECRET", "") or "").strip()
     if not expected:
@@ -826,9 +845,25 @@ def verify_webhook_secret(request) -> None:
             401,
             "Webhook-Secret ist nicht konfiguriert (WEBHOOK_SECRET setzen oder für lokale Entwicklung WEBHOOK_SECRET_OPTIONAL=true).",
         )
-    provided = (
-        request.headers.get("X-Webhook-Secret", "")
-        or request.headers.get("X-Hub-Signature-256", "")
-    ).strip()
-    if not provided or not hmac.compare_digest(provided.encode("utf-8", "replace"), expected.encode()):
-        raise HttpError(401, "Ungültiges oder fehlendes Webhook-Secret (X-Webhook-Secret).")
+    provided = request.headers.get("X-Webhook-Secret", "").strip()
+    if provided and hmac.compare_digest(provided.encode("utf-8", "replace"), expected.encode()):
+        return
+    if accept_signature and _has_valid_webhook_signature(request, expected):
+        return
+    raise HttpError(401, "Ungültiges oder fehlendes Webhook-Secret (X-Webhook-Secret).")
+
+
+def accept_signed_webhook(run: Callable) -> Callable:
+    """Für ``decorate_view``: prüft Secret oder Signatur, bevor Ninja den JSON-Inhalt liest."""
+
+    @wraps(run)
+    def wrapper(request, *args, **kwargs):
+        try:
+            verify_webhook_secret(request, accept_signature=True)
+        except HttpError as exc:
+            return JsonResponse(
+                {"detail": str(exc)}, status=exc.status_code, content_type="application/json; charset=utf-8",
+            )
+        return run(request, *args, **kwargs)
+
+    return wrapper

@@ -4,7 +4,6 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import requests
-from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.utils import timezone
 from ninja.errors import HttpError
@@ -14,7 +13,8 @@ from apps.ai_assistant.worker_queue import worker_for_new_run
 from apps.ai_assistant.worker_selection import WorkerClosed
 from apps.ai_assistant.worker_service import WorkerRepoError, WorkerService, worker_repo_path
 from apps.cicd.services import validate_deploy_url
-from apps.tasks.services_forgejo import ForgejoSyncError, forgejo_request, parse_forgejo_repo
+from apps.git_server import GitServerError, git_server, server_name
+from apps.git_server.config import git_server_config
 from config.outbound_http import credentialed_request
 
 from .management.commands.export_handbuch import README, previous_files
@@ -52,10 +52,11 @@ def _worker_call(worker, path, payload):
 
 @maintenance.guarded("Handbuch veröffentlichen")
 def propose_handbook(project):
+    if error := git_server_config().blocking_error:
+        raise HttpError(409, error)
     git_url, repo_path = resolve_repo(project=project)
-    token = settings.FORGEJO_API_TOKEN.strip()
-    if not repo_path or not token:
-        raise HttpError(409, "Für das Handbuch fehlen der Worker-Repository-Pfad oder die Forgejo-Konfiguration.")
+    if not repo_path or git_server_config().error:
+        raise HttpError(409, f"Für das Handbuch fehlen der Worker-Repository-Pfad oder die {server_name()}-Konfiguration.")
     try:
         replacement = worker_for_new_run(project, start=True)
         if replacement is not None:
@@ -64,9 +65,9 @@ def propose_handbook(project):
         raise HttpError(409, str(exc)) from exc
     worker = WorkerService(replacement)
     try:
-        base, owner, repo = parse_forgejo_repo(git_url)
+        git_server().parse_repo(git_url)
         validate_deploy_url(worker.base_url)
-    except (ForgejoSyncError, ValueError) as exc:
+    except ValueError as exc:
         raise HttpError(409, "Das Repository oder der Worker ist nicht freigegeben.") from exc
     if not worker.ensure_awake().get("success"):
         raise HttpError(503, "Der Worker ist nicht erreichbar.")
@@ -89,16 +90,10 @@ def propose_handbook(project):
     if result.get("pushed") is not True:
         raise HttpError(502, "Der Worker hat den Push nicht bestätigt.")
 
-    repository = f"{base}/{owner}/{repo}"
     try:
-        response = forgejo_request(
-            requests.post, f"{base}/api/v1/repos/{owner}/{repo}/pulls",
-            headers={"Authorization": f"token {token}"}, timeout=20,
-            json={"head": branch, "base": "main", "title": "Handbuch aktualisieren"},
-        )
-        number = response.json().get("number") if response.status_code in (200, 201) else None
-    except (ForgejoSyncError, ValueError, AttributeError):
-        number = None
-    if type(number) is not int or number < 1:
-        raise HttpError(502, f"Forgejo hat den Pull-Request für {branch} nicht bestätigt.")
-    return {"message": "Handbuch aktualisieren", "url": f"{repository}/pulls/{number}", "branch": branch}
+        pull = git_server().create_repo_pull(git_url, branch, "main", "Handbuch aktualisieren", "")
+    except GitServerError:
+        pull = {}
+    if type(pull.get("number")) is not int or pull["number"] < 1:
+        raise HttpError(502, f"{server_name()} hat den Pull-Request für {branch} nicht bestätigt.")
+    return {"message": "Handbuch aktualisieren", "url": pull["url"], "branch": branch}

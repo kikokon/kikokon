@@ -17,12 +17,11 @@ GUARDED_CALLS = {  # Der Dekorator steht an der Funktion selbst
     AI + "litellm_service.py:LiteLLMService.chat_completion",
     AI + "litellm_service.py:LiteLLMService.chat_completion_meta",
     AI + "services.py:OllamaService.execute_prompt",
-    WORKER + "handbook_pr.py:propose_handbook",
 }
 # Schutz an anderer Stelle, mit eigenem Test in tests_maintenance*.py
 GUARDED_BY_CALLER = {
     WORKER + "handbook_pr.py:_worker_call": "nur aus propose_handbook",
-    "apps/tasks/services_forgejo.py:_merge_pr": "nur aus merge_pr",
+    "apps/git_server/forgejo/pulls.py:_merge_pr": "nur aus merge_pr",
 }
 READS_ONLY = {  # Liest auf dem Worker im Repo, beginnt dort keine Arbeit
     AI + "repo_context.py:build_concept_repo_context", AI + "repo_context.py:build_concept_repo_context.read_tree",
@@ -36,12 +35,11 @@ DEPLOYS = {  # Eine Person rollt aus oder zurück. Das zählt als offene Arbeit.
 }
 NO_WORKER = {  # Forgejo ohne Merge, Benachrichtigungen
     "apps/notifications/webhook.py:_session", "apps/notifications/webpush.py:_session._NoRedirectSession",
-    WORKER + "roadmap_draft.py:propose_pull_request", WORKER + "services_apex.py:create_export_pr",
-    WORKER + "services_backmerge.py:_find_or_create", WORKER + "services_forgejo.py:_upsert_wiki_page",
-    WORKER + "services_forgejo.py:sync_release_milestone_to_forgejo",
-    WORKER + "services_forgejo.py:sync_release_to_forgejo_releases", WORKER + "services_hotfix.py:ensure_branch",
-    "apps/tasks/services_forgejo.py:close_task_issue", "apps/tasks/services_forgejo.py:create_or_update_pr",
-    "apps/tasks/services_forgejo.py:dispatch_repo_workflow", "apps/tasks/services_forgejo.py:sync_task_to_forgejo",
+    "apps/git_server/forgejo/projects.py:_find_milestone", "apps/git_server/forgejo/projects.py:_upsert_wiki_page",
+    "apps/git_server/forgejo/projects.py:sync_release_milestone_to_forgejo",
+    "apps/git_server/forgejo/projects.py:sync_release_to_forgejo_releases",
+    "apps/git_server/forgejo/pulls.py:close_task_issue", "apps/git_server/forgejo/pulls.py:create_or_update_pr",
+    "apps/git_server/forgejo/pulls.py:dispatch_repo_workflow", "apps/git_server/forgejo/pulls.py:sync_task_to_forgejo",
 }
 
 
@@ -85,6 +83,11 @@ class OutgoingCallTests(SimpleTestCase):
         for key in sorted(GUARDED_CALLS):
             with self.subTest(key):
                 self.assertTrue(any(name.startswith("maintenance.guarded(") for name in calls[key]))
+
+    def test_handbook_is_guarded_although_the_git_server_sends_the_request(self):
+        tree = ast.parse((Path(settings.BASE_DIR) / "apps/projects/handbook_pr.py").read_text(encoding="utf-8"))
+        function = next(item for item in tree.body if getattr(item, "name", "") == "propose_handbook")
+        self.assertTrue(any(ast.unparse(item).startswith("maintenance.guarded(") for item in function.decorator_list))
 
     def test_worker_requests_pass_the_single_gate(self):
         """`_send` umgeht die Sperre und gehört nur `_request`. Eigene Sitzungen oder Bibliotheken gibt es nicht."""

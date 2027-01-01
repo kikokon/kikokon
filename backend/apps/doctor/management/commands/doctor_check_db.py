@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.ai_assistant import automation_overview, router, verify_runs
 from apps.ai_assistant.worker_service import WorkerService, is_agent_reachable
+from apps.git_server.config import git_server_config
 from apps.projects import secret_box, services_apex, services_container
 
 
@@ -96,6 +97,14 @@ def orphaned_locks():
     return point("sperren", "Keine verwaisten Migrationssperren")
 
 
+def git_server():
+    """Texte aus contracts/doctor/git-server.json. Ohne GIT_SERVER gilt Forgejo, auch wenn es nicht eingerichtet ist."""
+    config = git_server_config()
+    if config.blocking_error:
+        return point("git_server", config.blocking_error, "fehler", "Git-Server-Einstellung prüfen", "konfiguration")
+    return point("git_server", f"Git-Server: {config.server}")
+
+
 def checks():
     reachable = database_reachable()
     if reachable:
@@ -116,7 +125,7 @@ def checks():
 
 
 class Command(BaseCommand):
-    help = "Prüft Datenbank, Migrationen, Schlüssel, Worker, Läufe und Sperren lesend."
+    help = "Prüft Datenbank, Migrationen, Schlüssel, Worker, Läufe, Sperren und Git-Server lesend."
     requires_system_checks = []
 
     def add_arguments(self, parser):
@@ -130,6 +139,8 @@ class Command(BaseCommand):
             if level in levels:
                 break
         report = {"version": 1, "stufe": level, "exit_code": code, "punkte": points}
+        # Getrennt und ohne Einfluss auf Stufe und Exit-Code: Ältere doctor-Versionen verlangen genau sechs Punkte.
+        report["zusatz"] = [git_server()]
         if token_rejected:
             report["worker_token_rejected"] = True
         self.stdout.write(json.dumps(report, ensure_ascii=False))

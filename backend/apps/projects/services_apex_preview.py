@@ -1,4 +1,4 @@
-"""Vorschau-Aufträge für verknüpfte Forgejo-PRs auf apextest."""
+"""Vorschau-Aufträge für verknüpfte Pull-Requests auf apextest."""
 import logging
 import os
 from datetime import timedelta
@@ -8,8 +8,8 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.ai_assistant import maintenance
+from apps.git_server import GitServerError, git_server, server_name
 from apps.tasks.models import Task
-from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
 
 from . import apex, services_apex
 from .models import ProjectStage
@@ -47,8 +47,8 @@ def preview_stage(task):
 
 def _repo_key(task):
     try:
-        _, owner, repo = parse_forgejo_repo(task_repo(task)[0])
-    except ForgejoSyncError as exc:
+        _, owner, repo = git_server().parse_repo(task_repo(task)[0])
+    except GitServerError as exc:
         raise services_apex.ApexJobError(str(exc), 400) from exc
     return f"{owner}/{repo}".lower()
 
@@ -114,7 +114,7 @@ def start(task, pr):
         raise services_apex.ApexJobError("Eine Vorschau benötigt einen offenen Pull-Request.")
     commit = pr.get("head_sha") or ""
     if not services_apex.SHA_RE.fullmatch(commit):
-        raise services_apex.ApexJobError("Forgejo meldet keinen gültigen PR-Commit.", 400)
+        raise services_apex.ApexJobError(f"{server_name()} meldet keinen gültigen PR-Commit.", 400)
     repo_path = task_repo(task)[1]
     if not repo_path or not stage.apex_workspace or not stage.apex_parsing_schema or apex.missing_settings(stage):
         raise services_apex.ApexJobError("APEX-Zugang, Workspace, Parsing-Schema oder Repo-Pfad fehlen.", 400)

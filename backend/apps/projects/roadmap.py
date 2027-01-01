@@ -94,6 +94,12 @@ def _host_of(value: str) -> str:
         return ""
 
 
+def _own_github_hosts() -> List[str]:
+    """Adressen einer eigenen GitHub-Instanz. Die öffentliche darf in der Roadmap stehen."""
+    host = _host_of(getattr(django_settings, "GITHUB_API_BASE_URL", "") or "")
+    return [] if host in ("", "api.github.com") else [host, host.removeprefix("api.")]
+
+
 def _parse_words(raw: str) -> List[str]:
     words = []
     for line in (raw or "").replace(",", "\n").splitlines():
@@ -116,6 +122,7 @@ class FilterRules:
         cfg = SystemSettings.get_solo()
         hosts = {
             _host_of(getattr(django_settings, "FORGEJO_BASE_URL", "") or ""),
+            *_own_github_hosts(),
             _host_of(getattr(django_settings, "REGISTRY_BASE_URL", "") or ""),
             _host_of(cfg.worker_host or ""),
             _host_of(cfg.litellm_base_url or ""),

@@ -266,7 +266,7 @@ export const CodeMapPage: React.FC = () => {
               label="Grundriss aktualisieren"
               loading={scanning}
               onClick={() => void handleScan(false)}
-              tooltip="Aktualisiert den Dateibaum über den Worker bzw. Forgejo-Fallback und speichert ihn am Projekt"
+              tooltip="Aktualisiert den Dateibaum über den Worker oder den Git-Server und speichert ihn am Projekt"
             />
             {codeMap?.scan_result?.worker_sleeping && !codeMap.scan_result.success && (
               <Button
@@ -302,6 +302,8 @@ export const CodeMapPage: React.FC = () => {
                     ? 'Quelle: Worker'
                     : codeMap.cache.source === 'forgejo'
                       ? 'Quelle: Forgejo'
+                      : codeMap.cache.source === 'github'
+                      ? 'Quelle: GitHub'
                       : codeMap.cache.source === 'tasks_fallback'
                         ? 'Vorschau aus Task-Berührungsflächen'
                         : 'Noch kein Scan'
@@ -345,7 +347,7 @@ export const CodeMapPage: React.FC = () => {
           text={
             codeMap.has_repo_path || codeMap.has_git_url
               ? 'Der vollständige Repo-Dateibaum wurde für dieses Projekt noch nicht gescannt. Klicke oben auf „Grundriss aktualisieren“ – bis dahin werden bereits bekannte Dateien aus den Task-Berührungsflächen angezeigt.'
-              : 'An diesem Projekt ist noch kein Repo-Pfad (Worker) oder Forgejo-Repository hinterlegt. Bitte in den Projekteinstellungen ergänzen.'
+              : 'An diesem Projekt ist noch kein Repo-Pfad (Worker) oder Git-Repository hinterlegt. Bitte in den Projekteinstellungen ergänzen.'
           }
         />
       )}

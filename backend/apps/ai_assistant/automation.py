@@ -31,6 +31,9 @@ from apps.ai_assistant.sandbox_service import (
     check_merge_worktree,
     worktree_has_unpushed_changes,
 )
+from apps.git_server import GitServerError, check_state, git_server
+from apps.git_server.config import git_server_config
+from apps.git_server.shared import runner_wait_note
 from apps.notifications import service as notifications
 from apps.projects.secret_box import SecretDecryptError
 from apps.tasks.models import Task
@@ -940,6 +943,8 @@ def _step_sync(run: AutomationRun, task: Task) -> str:
     if wanted:
         if AgentExecutionRun.objects.filter(task=task, status="PENDING").exists():
             return _halt(run, "RUN_ACTIVE", "Für diesen Task läuft bereits ein KI-Lauf.", ["resume"])
+        if error := git_server_config().blocking_error:
+            return _halt(run, "FORGEJO", error, ["sync", "resume"])
         profile_id, error = _implementation_profile(run)
         if error:
             return _halt(run, "PROFILE", error, ["resume"])
@@ -1017,6 +1022,10 @@ def _squash_before_publish(run: AutomationRun, task: Task, ctx: Dict[str, Any]) 
     request = ctx.pop("squash_request", None)
     if not isinstance(request, dict):
         return None
+    # Vor dem Zusammenfassen, denn es schreibt den Branch schon beim Git-Server um.
+    # run.context behält die Anforderung, „Fortsetzen“ holt sie nach der Korrektur nach.
+    if error := git_server_config().blocking_error:
+        return _halt(run, "SQUASH_FAILED", f"Zusammenfassen der Commits nicht möglich: {error}", ["resume"])
     try:
         ensure_worktree_idle(task)
     except WorktreeMergeBlock as exc:
@@ -1211,13 +1220,12 @@ def build_ci_failure_details(pr: Dict[str, Any], ci: Dict[str, Any], previous_fa
 def ci_log_excerpt(task: Task, details: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Auszug aus dem Log des fehlgeschlagenen Jobs (TW-514). Fehler beim Abruf werden vermerkt, nie geworfen.
 
-    Vorrang hat, was die CI für genau diesen Commit selbst gemeldet hat; sonst wird das Log bei Forgejo geholt.
+    Vorrang hat, was die CI für genau diesen Commit selbst gemeldet hat; sonst wird das Log beim Git-Server geholt.
 
     Bei Funden des Secret-Scans prüft der Worker den aktuellen PR-Stand: Ist er sauber, steckt der Fund nur
     noch in einem früheren Commit (history_only=True).
     """
     from apps.cicd.ci_log import extract_ci_log_excerpt, unavailable_excerpt
-    from apps.tasks.services_forgejo import fetch_ci_job_log
 
     run_url = str(details.get("run_url") or "").strip()
     job = str(details.get("failed_job") or "").strip()
@@ -1226,7 +1234,7 @@ def ci_log_excerpt(task: Task, details: Dict[str, Any]) -> Optional[Dict[str, An
     try:
         excerpt = _reported_ci_excerpt(task, details)
         if excerpt is None:
-            excerpt = extract_ci_log_excerpt(fetch_ci_job_log(task, run_url, job), job=job)
+            excerpt = extract_ci_log_excerpt(git_server().get_job_log(task, run_url, job), job=job)
     except Exception as exc:  # Abruf ist Zusatzinformation; der Halt kommt trotzdem
         logger.info("CI-Log für Task %s nicht abrufbar: %s", task.pk, exc)
         return unavailable_excerpt(str(exc) or "Job-Log nicht abrufbar.", job=job)
@@ -1238,9 +1246,8 @@ def ci_log_excerpt(task: Task, details: Dict[str, Any]) -> Optional[Dict[str, An
 def _reported_ci_excerpt(task: Task, details: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from apps.cicd.failure_reports import reported_excerpt
     from apps.projects.models_applications import task_repo
-    from apps.tasks.services_forgejo import parse_forgejo_repo
 
-    _, owner, repo = parse_forgejo_repo(task_repo(task)[0])
+    _, owner, repo = git_server().parse_repo(task_repo(task)[0])
     jobs = [details.get("failed_job"), *(details.get("failed_jobs") or [])]
     return reported_excerpt(f"{owner}/{repo}", str(details.get("sha") or ""), [str(j) for j in jobs if j])
 
@@ -1361,23 +1368,16 @@ def build_pr_ci_details(
 
 
 def _step_ci_wait(run: AutomationRun, task: Task) -> str:
-    from apps.tasks.services_forgejo import (
-        ForgejoSyncError,
-        get_ci_state,
-        get_pr,
-        get_pr_settled,
-        runner_wait_note,
-        trigger_workflow_dispatch,
-    )
+    from apps.projects.models_applications import task_repo
 
     if task.forgejo_pr_merged:
         return _finish(run, "Der Pull-Request ist gemergt.")
     elapsed = _ci_wait_elapsed(run)
     limit = max(1, int(_settings().automation_ci_wait_minutes or 30)) * 60
     try:
-        pr = get_pr(task)
-    except ForgejoSyncError as exc:
-        if elapsed < limit:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
+        if elapsed < limit and not git_server_config().blocking_error:
             return WAIT
         return _halt(run, "FORGEJO", f"Der Pull-Request ist nicht abrufbar: {exc}", ["resume"])
     number = pr.get("number")
@@ -1460,8 +1460,8 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
 
     if pr.get("mergeable") is False:
         try:
-            pr = get_pr_settled(task)  # direkt nach dem Push rechnet Forgejo noch
-        except ForgejoSyncError as exc:
+            pr = git_server().get_settled_pull(task)  # direkt nach dem Push rechnet der Git-Server noch
+        except GitServerError as exc:
             if elapsed < limit:
                 return WAIT
             return _halt(run, "FORGEJO", f"Der Pull-Request ist nicht abrufbar: {exc}", ["resume"])
@@ -1492,8 +1492,8 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
                 ["restart_ci", "retry_run", "resume"],
             )
         try:
-            dispatched = trigger_workflow_dispatch(task, branch, head_sha=head_sha)
-        except ForgejoSyncError as exc:
+            dispatched = git_server().restart_checks(task_repo(task)[0], branch, head_sha=head_sha)
+        except GitServerError as exc:
             ctx.pop("ci_dispatch", None)
             run.context = ctx
             return _halt(
@@ -1524,9 +1524,9 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
                 return STOP
 
     ci = (
-        get_ci_state(task, head_sha, include_run_fallback=True, dispatch=active_dispatch)
+        check_state(task, head_sha, include_run_fallback=True, dispatch=active_dispatch)
         if active_dispatch
-        else get_ci_state(task, head_sha, include_run_fallback=True)
+        else check_state(task, head_sha, include_run_fallback=True)
     )
     if active_dispatch:
         updated_dispatch = dict(active_dispatch)
@@ -1546,6 +1546,8 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
                 return STOP
 
     state = ci["state"]
+    if ci.get("unsupported"):  # Warten hilft nicht, der Git-Server liefert den Prüfstatus nie.
+        return _halt(run, "FORGEJO", f"Der Prüfstatus von PR #{number} ist nicht abrufbar: {ci['description']}", ["resume"])
     if ctx.pop("recheck_merge_worktree", False):
         run.context = ctx
         # Bei grüner CI prüft _merge_halt. Auch bei einer inzwischen laufenden CI
@@ -1701,22 +1703,20 @@ def _merge_halt(
     missing_evidence: bool = False,
 ) -> str:
     from apps.projects.services_release_merge import check_task_merge
-    from apps.tasks.services_forgejo import (
-        ForgejoSyncError, get_ci_state, get_pr, is_current_pr_approved,
-    )
+    from apps.tasks.pr_approval import is_current_pr_approved
 
     run.step = "MERGE"
     if pr is None:
         try:
-            pr = get_pr(task)
-        except ForgejoSyncError as exc:
+            pr = git_server().get_pull(task)
+        except GitServerError as exc:
             return _halt(run, "FORGEJO", f"Der Pull-Request ist nicht abrufbar: {exc}", ["resume"])
     try:
         check_merge_worktree(task, pr["head_sha"])
         approved = is_current_pr_approved(task, pr)
     except WorktreeMergeBlock as exc:
         return _worktree_halt(run, exc)
-    except ForgejoSyncError as exc:
+    except GitServerError as exc:
         return _halt(run, "FORGEJO", f"Die PR-Freigabe konnte nicht geprüft werden: {exc}", ["resume"])
     ctx = dict(run.context or {})
     own_push = (
@@ -1730,7 +1730,7 @@ def _merge_halt(
             return _halt(run, "MERGE_READY", f"PR #{number}: {note}", ["resume"])
         try:
             _approve_sync_head(run, task, pr)
-        except (ForgejoSyncError, HttpError) as exc:
+        except (GitServerError, HttpError) as exc:
             detail = exc.message if isinstance(exc, HttpError) else str(exc)
             return _halt(run, "PUBLISH_FAILED", f"Freigabe für PR #{number} ausstehend: {detail}", ["resume"])
         approved = True
@@ -1749,7 +1749,7 @@ def _merge_halt(
         if ci_green is None:
             ci_is_green = (
                 bool(head_sha)
-                and get_ci_state(task, head_sha, include_run_fallback=True).get("state") == "success"
+                and check_state(task, head_sha, include_run_fallback=True).get("state") == "success"
             )
         else:
             ci_is_green = bool(ci_green)
@@ -1795,7 +1795,7 @@ def _merge_halt(
 @serialize_pr_operations
 def _approve_sync_head(run: AutomationRun, task: Task, pr: dict) -> None:
     from apps.projects.services_release_merge import task_merge_release
-    from apps.tasks.services_forgejo import mark_task_approved, record_linked_pr_approval
+    from apps.tasks.pr_approval import mark_task_approved, record_linked_pr_approval
 
     release = task_merge_release(task)
     if release and pr["base_ref"] != (release.target_branch or "main"):
@@ -1810,7 +1810,7 @@ def _approve_sync_head(run: AutomationRun, task: Task, pr: dict) -> None:
 @serialize_pr_operations
 def _approve_pr_head_locked(task: Task, branch: str, base: str, head_sha: str) -> dict:
     from apps.projects.services_release_merge import task_merge_release
-    from apps.tasks.services_forgejo import ForgejoSyncError, create_or_update_pr, mark_task_approved
+    from apps.tasks.pr_approval import mark_task_approved
 
     task.refresh_from_db()
     if task.is_paused or (task.project and getattr(task.project, "is_paused", False)):
@@ -1819,24 +1819,22 @@ def _approve_pr_head_locked(task: Task, branch: str, base: str, head_sha: str) -
         raise HttpError(409, "Der Pull-Request des Tasks wurde bereits gemergt.")
     release = task_merge_release(task)
     if release and base != (release.target_branch or "main"):
-        raise ForgejoSyncError("Der Pull-Request zielt nicht auf den Zielbranch des Releases.")
-    pr = create_or_update_pr(task, branch, base, head_sha)
+        raise GitServerError("Der Pull-Request zielt nicht auf den Zielbranch des Releases.")
+    pr = git_server().publish_pull(task, branch, base, head_sha)
     if pr.get("waiting_for_ci"):
-        raise ForgejoSyncError("Die CI für den aktuellen PR-Stand ist nicht grün.")
+        raise GitServerError("Die CI für den aktuellen PR-Stand ist nicht grün.")
     mark_task_approved(task)
     return pr
 
 
 def _reapprove_current_pr_head(run: AutomationRun, task: Task, ctx: Dict[str, Any], pending: Dict[str, Any]) -> str:
-    from apps.tasks.services_forgejo import ForgejoSyncError, get_ci_state, get_pr
-
     ctx.pop("pending_reapprove", None)
     run.context = ctx
     if task.forgejo_pr_merged:
         return _finish(run, "Der Pull-Request ist gemergt.")
     try:
-        pr = get_pr(task)
-    except ForgejoSyncError as exc:
+        pr = git_server().get_pull(task)
+    except GitServerError as exc:
         return _halt(run, "FORGEJO", f"Der Pull-Request ist nicht abrufbar: {exc}", ["resume"])
     number = pr.get("number")
     if pr.get("merged"):
@@ -1859,7 +1857,7 @@ def _reapprove_current_pr_head(run: AutomationRun, task: Task, ctx: Dict[str, An
         if not _commit(run):
             return STOP
         return _step_ci_wait(run, task)
-    ci = get_ci_state(task, head_sha, include_run_fallback=True)
+    ci = check_state(task, head_sha, include_run_fallback=True)
     if ci.get("state") != "success":
         ctx.pop("stale_approval_sha", None)
         ctx["ci_wait_started_at"] = timezone.now().isoformat()
@@ -1872,7 +1870,7 @@ def _reapprove_current_pr_head(run: AutomationRun, task: Task, ctx: Dict[str, An
         approved_pr = _approve_pr_head_locked(task, branch, base, head_sha)
     except WorktreeMergeBlock as exc:
         return _worktree_halt(run, exc)
-    except (ForgejoSyncError, HttpError) as exc:
+    except (GitServerError, HttpError) as exc:
         detail = exc.message if isinstance(exc, HttpError) else str(exc)
         return _halt(run, "PUBLISH_FAILED", f"Aktuellen Stand nicht freigegeben: {detail}", ["resume"])
     task.refresh_from_db(

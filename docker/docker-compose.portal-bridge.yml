@@ -13,6 +13,8 @@ services:
     image: ${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-latest}
     container_name: kikokon-portal-bridge
     restart: unless-stopped
+    # Nur root darf private Schlüssel mit Modus 600 lesen. Die Arbeitsprozesse von nginx laufen ohne root.
+    user: "0:0"
     entrypoint: ["/portal-bridge.sh"]
     command: []
     environment:

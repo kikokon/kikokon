@@ -8,9 +8,10 @@ from django.db.models import Max
 from django.utils import timezone
 
 from apps.cicd.services import DeployConfigurationError, validate_deploy_url
+from apps.git_server import GitServerError, git_server
+from apps.git_server.shared import COMMIT_SHA
 from apps.projects.models_applications import Application, task_application, task_repo
 from apps.tasks.models import Task
-from apps.tasks.services_forgejo import COMMIT_SHA, ForgejoSyncError, get_pr, parse_forgejo_repo
 
 from . import maintenance
 from .automation import run_in_background
@@ -39,8 +40,8 @@ def _identity(task):
     if not path or profile not in (Application.DummyProfile.WEB_MOCK, Application.DummyProfile.DEVICE_SIM):
         return None
     try:
-        _, owner, name = parse_forgejo_repo(git_url)
-    except ForgejoSyncError:
+        _, owner, name = git_server().parse_repo(git_url)
+    except GitServerError:
         return None
     return f"{owner}/{name}".lower(), path
 
@@ -125,7 +126,7 @@ def _check_slot(slot_id):
         if slot.cleanup_requested or not valid:
             _stop(claimed, slot, delete=not valid)
             return
-        pr = get_pr(task)
+        pr = git_server().get_pull(task)
         if pr["merged"] or pr["state"] == "closed":
             if slot.status != "stopped":
                 _stop(claimed, slot)
@@ -168,8 +169,8 @@ def _check_slot(slot_id):
             claimed.update(status="queued", message=str(message)[:500])
         else:
             claimed.update(status="failed", message=str(result.get("message") or "")[:500])
-    except ForgejoSyncError:
-        pass  # Verbindungsfehler zu Forgejo beim nächsten Durchgang erneut prüfen.
+    except GitServerError:
+        pass  # Verbindungsfehler zum Git-Server beim nächsten Durchgang erneut prüfen.
     except Exception:
         logger.exception("PR-Vorschau %s konnte nicht verarbeitet werden", slot_id)
     finally:

@@ -3,8 +3,8 @@
 Damit die KI nicht „konnte ich nicht prüfen“ sagen muss, nur weil etwas in einem anderen Projekt liegt:
 
 * Anwendungen aus dem KIKokon-Inventar (Datenbank, immer verfügbar),
-* die Inventar-Datei (z. B. INVENTAR.md) direkt aus Forgejo – unabhängig vom Worker,
-* je Konzept gewählte verwandte Anwendungen: deren Repo-Dateibaum und passende Dateien aus Forgejo.
+* die Inventar-Datei (z. B. INVENTAR.md) direkt vom Git-Server – unabhängig vom Worker,
+* je Konzept gewählte verwandte Anwendungen: deren Repo-Dateibaum und passende Dateien vom Git-Server.
 
 Alles read-only; Inhalte sind Prüfdaten, keine Anweisungen.
 """
@@ -13,14 +13,9 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
-
-import requests
-from django.conf import settings as django_settings
-
-from config.outbound_http import credentialed_request, download_forgejo_text
 
 from apps.ai_assistant.repo_context import _is_source, _safe_path, _tokens, is_structure_file, query_tokens, query_weights, rank_paths
+from apps.git_server import GitServerError, git_server, server_name
 
 logger = logging.getLogger(__name__)
 
@@ -42,57 +37,22 @@ def _settings():
     return SystemSettings.get_solo()
 
 
-def _forgejo(git_url: str) -> Tuple[str, Dict[str, str]]:
-    """API-Basis des Repos und Header; nur für die konfigurierte Forgejo-Instanz (SSRF-Schutz)."""
-    from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
-
-    try:
-        base_url, owner, repo = parse_forgejo_repo(git_url)
-    except ForgejoSyncError as exc:
-        raise InventoryError(str(exc))
-    token = str(getattr(django_settings, "FORGEJO_API_TOKEN", "") or "").strip()
-    headers = {"Authorization": f"token {token}"} if token else {}
-    return f"{base_url}/api/v1/repos/{owner}/{repo}", headers
-
-
 def fetch_raw(git_url: str, path: str, ref: str = "") -> str:
     if not _safe_path(path):
         raise InventoryError(f"Pfad „{path}“ ist nicht erlaubt.")
-    api, headers = _forgejo(git_url)
-    params = {"ref": ref} if ref else None
     try:
-        return download_forgejo_text(
-            requests.get, f"{api}/raw/{quote(path)}", headers=headers, params=params,
-            timeout=15, max_bytes=MAX_INVENTORY_BYTES,
-        )
-    except requests.RequestException as exc:
+        return git_server().read_file(git_url, path, ref, max_bytes=MAX_INVENTORY_BYTES)
+    except GitServerError as exc:
         raise InventoryError(str(exc)) from exc
 
 
 def repo_tree(git_url: str) -> Tuple[str, List[str]]:
-    """(Branch, getrackte Pfade) über die Forgejo-API."""
-    api, headers = _forgejo(git_url)
-    meta = credentialed_request(requests.get, api, headers=headers, timeout=10)
-    if meta.status_code != 200:
-        raise InventoryError(f"Repo nicht gefunden oder kein Zugriff (HTTP {meta.status_code}).")
-    branch = (meta.json() or {}).get("default_branch") or "main"
-    paths: List[str] = []
-    for page in range(1, 6):
-        resp = credentialed_request(
-            requests.get,
-            f"{api}/git/trees/{quote(branch)}",
-            headers=headers,
-            params={"recursive": "true", "per_page": 1000, "page": page},
-            timeout=20,
-        )
-        if resp.status_code != 200:
-            raise InventoryError(f"Dateibaum nicht lesbar (HTTP {resp.status_code}).")
-        data = resp.json() or {}
-        entries = data.get("tree") or []
-        paths += [e.get("path", "") for e in entries if e.get("type") == "blob" and e.get("path")]
-        if not data.get("truncated") or not entries:
-            break
-    return branch, paths
+    """(Branch, getrackte Pfade) über den Git-Server."""
+    try:
+        tree = git_server().list_files(git_url)
+    except GitServerError as exc:
+        raise InventoryError(str(exc)) from exc
+    return tree["ref"], [item["path"] for item in tree["files"]]
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +118,7 @@ def related_repo_block(app: Any, weights: Dict[str, float], focus: str = "") -> 
         ranked, selected = rank_paths(sources, weights, limit=RELATED_FILES, focus=focus)
         out = [
             label,
-            f"Quelle: Forgejo {app.git_url} (Branch {branch}, {len(paths)} Dateien, read-only).",
+            f"Quelle: {server_name()} {app.git_url} (Branch {branch}, {len(paths)} Dateien, read-only).",
             "Dateibaum (Auszug):",
             *[f"- {p}" for p in sorted(ranked[:60])],
         ]
@@ -177,7 +137,7 @@ def related_repo_block(app: Any, weights: Dict[str, float], focus: str = "") -> 
             files.append(path)
             remaining -= len(content)
         return result("\n".join(out), files=files)
-    except (InventoryError, requests.RequestException) as exc:
+    except InventoryError as exc:
         return result(
             f"{label}\nRepo nicht lesbar: {exc}. Aussagen dazu als ungeprüft kennzeichnen und diesen Grund nennen.",
             "unreadable", str(exc)[:200],
@@ -215,7 +175,7 @@ def build_inventory_context(thread: Any, query: str) -> str:
                 f"=== INVENTAR-DATEI {file_name} ({git_url}, read-only) ===\n"
                 + inventory_excerpt(text, tokens, int(cfg.concept_inventory_max_chars or 24000))
             )
-        except (InventoryError, requests.RequestException) as exc:
+        except InventoryError as exc:
             parts.append(f"=== INVENTAR-DATEI {file_name} ===\nNicht lesbar: {exc}")
     else:
         parts.append(

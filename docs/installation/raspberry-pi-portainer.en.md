@@ -15,12 +15,12 @@ expects ready-made images.
 
 ## 1. Requirements
 
-- Raspberry Pi 5 with a 64-bit system. A Raspberry Pi 4 should work but is not tested.
+- Raspberry Pi 5 with a 64-bit system. KIKokon is in use on a Raspberry Pi 5; only building it yourself and creating the stack are untested there. A Raspberry Pi 4 should work but is not tested.
 - 4 GB of memory and about 20 GB of free space, both mainly for building.
 - Docker 23 or later ([Docker guide](https://docs.docker.com/engine/install/debian/)) and Portainer CE
   ([Portainer guide](https://docs.portainer.io/start/install-ce/server/docker/linux)).
 - `git` and `openssl`.
-- The ports `3080` (web interface), `8008` (backend) and `8085` (only on the Raspberry Pi itself) are free.
+- The ports `3080` (web interface) and `8008` (backend) are free.
 
 Check in the terminal on the Raspberry Pi:
 
@@ -29,7 +29,7 @@ uname -m
 docker version --format '{{.Server.Version}}'
 free -h
 df -h /var/lib/docker
-sudo ss -ltn | grep -E ':(3080|8008|8085) '
+sudo ss -ltn | grep -E ':(3080|8008) '
 ```
 
 The first command must print `aarch64`, the last one must print nothing.
@@ -46,7 +46,21 @@ docker image ls localhost/kikokon/*
 
 This can take a while the first time. At the end, the list shows two images.
 
-## 3. Prepare the values
+## 3. Prepare volumes and values
+
+First create the two volumes. They will hold the database and files:
+
+```bash
+MARK=$(openssl rand -hex 16) && for NAME in kikokon_data kikokon_docs; do
+  if docker volume create --label "kikokon.created=$MARK" "$NAME" > /dev/null &&
+    FOUND=$(docker volume inspect --format '{{index .Labels "kikokon.created"}}' "$NAME") &&
+    [ "$FOUND" = "$MARK" ]; then echo "OK: $NAME"; else echo "STOP: $NAME"; fi
+done
+```
+
+Continue only if both lines start with `OK`. `STOP` means that the volume already existed or that Docker reported an error. An existing
+volume stays unchanged, but it may belong to another installation. Then choose other names for both, for example `kikokon2_data` and
+`kikokon2_docs`. Use them wherever this guide mentions the names, and run the command again with them.
 
 This command creates the keys and prints all variables. First replace `192.0.2.10` with the address of your Raspberry Pi in your
 network. Use the address, not `localhost`:
@@ -60,7 +74,8 @@ BACKEND_UPSTREAM=http://$PI:8008
 DJANGO_SECRET_KEY=$(openssl rand -hex 50)
 KIKOKON_SECRETS_KEY=$(openssl rand -hex 32)
 WEBHOOK_SECRET=$(openssl rand -hex 32)
-WATCHTOWER_API_TOKEN=$(openssl rand -hex 32)
+KIKOKON_DATA_VOLUME=kikokon_data
+KIKOKON_DOCS_VOLUME=kikokon_docs
 EOF
 cat ../kikokon-portainer.env
 ```
@@ -72,7 +87,8 @@ cat ../kikokon-portainer.env
 | `DJANGO_SECRET_KEY` | Signs the logins |
 | `KIKOKON_SECRETS_KEY` | Encrypts stored credentials. Without it they can no longer be read |
 | `WEBHOOK_SECRET` | Shared secret for messages from Forgejo |
-| `WATCHTOWER_API_TOKEN` | The template requires it. Watchtower does not update images you built yourself, see section 6 |
+| `KIKOKON_DATA_VOLUME` | Volume with the database and files |
+| `KIKOKON_DOCS_VOLUME` | Volume with generated documents |
 
 Keep a copy of the file separate from the backups. You need no other variables to start with. Leave out `KIKOKON_CONFIG_FILE`:
 KIKokon starts without a configuration file.
@@ -80,13 +96,13 @@ KIKokon starts without a configuration file.
 ## 4. Create the stack in Portainer
 
 1. Open the environment in Portainer, then **Stacks** and **Add stack**.
-2. Enter `kikokon` as the **Name**. Do not change it later, the name of the data volume depends on it.
+2. Enter `kikokon` as the **Name**.
 3. Choose **Web editor** and paste the whole content of `docker-compose.portainer.yml` from the clone. In the terminal,
    `cat docker-compose.portainer.yml` prints it.
 4. Under **Environment variables**, switch to **Advanced mode** and paste the lines from section 3.
 5. Click **Deploy the stack**.
 
-After about a minute, **Containers** shows `kikokon-backend`, `kikokon-frontend` and `watchtower` as **running**.
+After about a minute, **Containers** shows `kikokon-backend` and `kikokon-frontend` as **running**.
 
 ## 5. Log in and check
 
@@ -123,6 +139,15 @@ docker build --build-context doctor=tools/kikokon-doctor -f docker/backend.Docke
 docker build -f docker/frontend.Dockerfile -t localhost/kikokon/kikokon-frontend:latest .
 ```
 
+**Last updated before version 1.2.0?** Then the stack does not have the names of your volumes yet. This command shows them:
+
+```bash
+docker inspect kikokon-backend --format '{{range .Mounts}}{{.Destination}} {{.Name}}{{println}}{{end}}'
+```
+
+In the stack, under **Environment variables**, enter the name after `/app/data` as `KIKOKON_DATA_VOLUME` and the one after `/app/docs` as
+`KIKOKON_DOCS_VOLUME`. This keeps your data. Do not create new volumes for this.
+
 Then open the stack `kikokon` in Portainer, paste the new content of `docker-compose.portainer.yml` in the **Editor** and click
 **Update the stack**. Portainer asks again: leave **Re-pull image and redeploy** switched off there and confirm with **Update**. Otherwise
 Docker looks for a registry that does not exist and stops.
@@ -143,8 +168,7 @@ docker tag localhost/kikokon/kikokon-frontend:previous localhost/kikokon/kikokon
 
 ## 7. Back up and restore
 
-The database and files are in the volume `kikokon_threadweaver-data`. The old name in it is intentional:
-the data of existing installations depends on it. The backup stops the backend briefly:
+The database and files are in the volume named in `KIKOKON_DATA_VOLUME`. The backup stops the backend briefly:
 
 ```bash
 umask 077
@@ -184,19 +208,19 @@ under **Environment variables**. A worker also needs `WORKER_HOST` and `WORKER_T
 
 ## 9. With your own registry
 
-If you have your own registry with CI, you do not build on the Raspberry Pi, and Watchtower fetches new images by itself. The
+If you have your own registry with CI, you do not build on the Raspberry Pi, and Watchtower can fetch new images by itself if you [switch it on](../installation.en.md#313-automatic-updates-and-container-permissions). The
 [installation guide, section 3.5](../installation.en.md#35-option-b-portainer-with-your-own-registry) describes this way.
 
 ## 10. When something does not work
 
 | Message | Cause and fix |
 | :--- | :--- |
-| `address already in use` or `port is already allocated` | Another service uses `3080`, `8008` or `8085`. The last command in section 1 shows the used port |
+| `address already in use` or `port is already allocated` | Another service uses `3080` or `8008`. The last command in section 1 shows the used port |
 | The build stops with `Killed` or `signal: 9` | Not enough memory: stop other containers while building |
 | `no space left on device` | Not enough space. `docker system df` shows what uses it |
-| `required variable … is missing a value` | The named variable is missing in the stack, see section 3 |
+| `required variable … is missing a value` | The named variable is missing in the stack. New installation: section 3. If KIKokon already ran here and a volume name is missing: section 6, do not create new volumes |
+| `external volume … not found` | The volume does not exist. New installation: section 3. Existing one: enter the right name, see section 6 |
 | `pull access denied` or `manifest unknown` | `KIKOKON_IMAGE_REGISTRY` is missing, the images are not built or **Re-pull image** was switched on |
-| `container name "/watchtower" is already in use` | Another Watchtower is already running. Remove one of them |
 | `HTTP 400` in the browser | You open KIKokon under a name of your own such as `kikokon.example.org`. Add `DJANGO_ALLOWED_HOSTS=lan,kikokon.example.org` with your name to the stack |
 | The web interface shows `502` | The backend is not running yet, or `BACKEND_UPSTREAM` does not contain the address of the Raspberry Pi |
 | `kikokon-backend` keeps restarting | The reason is in the log of the container in Portainer |
@@ -205,10 +229,10 @@ If you have your own registry with CI, you do not build on the Raspberry Pi, and
 ## 11. Remove
 
 Open the stack `kikokon` in Portainer and click **Delete this stack**. The data stays in the volume. Only these commands also delete
-the data and the images:
+the data and the images. Delete only the volumes named in your stack. If yours have other names, use those:
 
 ```bash
-docker volume rm kikokon_threadweaver-data kikokon_threadweaver-docs kikokon_doctor
+docker volume rm kikokon_data kikokon_docs kikokon_doctor
 docker image rm localhost/kikokon/kikokon-backend:latest localhost/kikokon/kikokon-frontend:latest
 docker image rm localhost/kikokon/kikokon-backend:previous localhost/kikokon/kikokon-frontend:previous
 ```

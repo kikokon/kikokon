@@ -6,8 +6,8 @@ Die Datenbank bleibt, wie sie ist. Die Vorprüfung listet deshalb die Migratione
 Ziel und dem laufenden Stand und sagt, ob der alte Code mit dem neueren Schema zurechtkommt.
 """
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -17,10 +17,11 @@ from django.utils import timezone
 from config.outbound_http import CredentialedRequestError, credentialed_request
 
 from apps.cicd import services as cicd
+from apps.git_server import GitServerError, GitServerUnavailable, git_server
 
 from .models import ProjectRelease, ProjectStage, ReleaseStageDeployment
 from .models_applications import is_self_application
-from .services_hotfix import HotfixError, _api, base_release, running_prod_commit
+from .services_hotfix import HotfixError, base_release, repo_url, running_prod_commit
 from config.legacy_names import self_image_names
 from .services_release_deploy import INACTIVE_STAGE_REASON, _deployment_target, is_hotfix, target_stage_ids
 
@@ -97,25 +98,36 @@ def classify_migration(path: str, source: str) -> Dict[str, Any]:
     return {"path": path, "ops": sorted(set(ops)), "level": level, "notes": notes}
 
 
+MAX_MIGRATION_BYTES = 1024 * 1024
+# Danach beginnt keine weitere Datei mehr: Der Request endet nach 120 Sekunden.
+READ_BUDGET_SECONDS = 60
+
+
 def _migrations_between(project, older: str, newer: str) -> List[Dict[str, Any]]:
-    """Migrationen, die im neueren Stand dazugekommen sind (über die Vergleichs-API von Forgejo)."""
-    api, headers = _api(project, base_release(project) or ProjectRelease(project=project))
-    resp = credentialed_request(requests.get, f"{api}/compare/{older}...{newer}", headers=headers, timeout=20)
-    if resp.status_code != 200:
-        raise RollbackError(f"Forgejo konnte die Stände nicht vergleichen (HTTP {resp.status_code}).", 502)
-    data = resp.json()
+    """Migrationen, die im neueren Stand dazugekommen sind (über den Vergleich des Git-Servers)."""
+    end = time.monotonic() + READ_BUDGET_SECONDS
+    git_url = repo_url(project, base_release(project) or ProjectRelease(project=project))
+    try:
+        changed = git_server().changed_files(git_url, older, newer)
+    except GitServerError as exc:
+        raise RollbackError(f"Die Stände ließen sich nicht vergleichen: {exc}", 502) from exc
     paths = sorted({
-        f.get("filename", "") for f in (data.get("files") or [])
-        if "/migrations/" in f.get("filename", "") and f.get("filename", "").endswith(".py")
-        and not f.get("filename", "").endswith("__init__.py") and f.get("status") in ("added", "modified")
+        item["path"] for item in changed
+        if "/migrations/" in item["path"] and item["path"].endswith(".py")
+        and not item["path"].endswith("__init__.py") and item["status"] in ("added", "modified")
     })
     result = []
     for path in paths:
-        raw = credentialed_request(requests.get, f"{api}/raw/{quote(path)}", params={"ref": newer}, headers=headers, timeout=20)
-        if raw.status_code != 200:
+        if time.monotonic() > end:
+            raise RollbackError("Das Lesen der Migrationen dauert zu lange. Bitte später erneut versuchen.", 502)
+        try:
+            text = git_server().read_file(git_url, path, newer, max_bytes=MAX_MIGRATION_BYTES, timeout=20)
+        except GitServerUnavailable as exc:
+            raise RollbackError(f"Die Migrationen ließen sich nicht lesen: {exc}", 502) from exc
+        except GitServerError:
             result.append({"path": path, "ops": [], "level": "WARN", "notes": ["Datei nicht lesbar – bitte von Hand prüfen."]})
             continue
-        result.append(classify_migration(path, raw.text))
+        result.append(classify_migration(path, text))
     return result
 
 

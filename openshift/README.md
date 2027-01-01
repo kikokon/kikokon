@@ -23,7 +23,8 @@ die Image-Variablen `${KIKOKON_IMAGE_REGISTRY}` und `${KIKOKON_IMAGE_TAG}`.
 | `openshift/portal-bridge.example.yaml` | Nur bei Anmeldung über ein Portal im PVP-R-Profil: Brücke, Route und Netzregeln |
 | `openshift/container-probe.sh` | Prüft beide Images vorab mit den Einschränkungen von OpenShift |
 
-Das Daten-PVC heißt aus Rücksicht auf bestehende Installationen `threadweaver-data-pvc`.
+Das Daten-PVC heißt `kikokon-data`. Zeigt `oc get pvc` bei einer bestehenden Installation einen anderen Namen, trage ihn vor dem
+Aktualisieren in `backend-deployment.yaml` an beiden Stellen ein (`metadata.name` des PVC und `claimName`). Sonst entsteht ein neues, leeres PVC.
 
 ## 2. Eigene Werte ablegen
 Eigene Werte gehören **nie** in dieses Repository, sondern in ein eigenes, zugriffsgeschütztes

@@ -4,10 +4,7 @@ from __future__ import annotations
 import logging
 from typing import List
 
-import requests
-
 from config.legacy_names import REPO_META_WRITE_DIR
-from config.outbound_http import credentialed_request
 
 from apps.ai_assistant.check_tasks import is_check_task
 from apps.ai_assistant.skills_registry import (
@@ -15,6 +12,7 @@ from apps.ai_assistant.skills_registry import (
     _project_has_jakarta_angular,
     get_skill_instruction,
 )
+from apps.git_server import git_server
 from apps.projects.models_applications import Application, ImplementationTemplate, task_application
 from apps.tasks.models import Task
 
@@ -71,35 +69,13 @@ def resolve_dummy_skill_id(task: Task) -> str:
 
 
 def _fetch_dummy_pr_files(task: Task, pr_number: int) -> List[str]:
-    """Liest geänderte Dateipfade des archivierten Dummy-PRs aus Forgejo (SSRF-geschützt, best effort)."""
+    """Liest geänderte Dateipfade des archivierten Dummy-PRs vom Git-Server (best effort)."""
     try:
-        from apps.tasks.services_forgejo import _api
-
-        api, headers = _api(task)
-        resp = credentialed_request(
-            requests.get,
-            f"{api}/pulls/{int(pr_number)}/files",
-            headers=headers,
-            timeout=5,
-        )
-        if resp.status_code != 200:
-            return []
-        data = resp.json()
-        if not isinstance(data, list):
-            return []
-        items: List[str] = []
-        for entry in data[:MAX_PR_FILES]:
-            if not isinstance(entry, dict):
-                continue
-            path = str(entry.get("filename") or "").strip()
-            if not path:
-                continue
-            status = str(entry.get("status") or "").strip()
-            items.append(f"{path} ({status})" if status else path)
-        return items
+        files = git_server().get_pull_files(task, int(pr_number))
     except Exception as exc:
         logger.debug("Dummy-PR-Dateien für Task %s PR #%s nicht geladen: %s", getattr(task, "pk", "?"), pr_number, exc)
         return []
+    return [f"{item['path']} ({item['status']})" if item["status"] else item["path"] for item in files[:MAX_PR_FILES] if item["path"]]
 
 
 def _build_dummy_section(task: Task, story_key: str, existing_prompt: str) -> str:

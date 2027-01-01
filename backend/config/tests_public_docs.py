@@ -244,7 +244,7 @@ class PodmanGuideTests(SimpleTestCase):
         self.assertNotIn("docker.sock", self.script)
         self.assertNotIn("watchtower", self.script.lower())
         self.assertEqual(
-            re.findall(r" -p (\S+:\S+)", self.script), ['"${bind:-127.0.0.1}:${port:-8080}:80"', "127.0.0.1:3000:3000"])
+            re.findall(r" -p (\S+:\S+)", self.script), ['"${bind:-127.0.0.1}:${port:-8080}:8080"', "127.0.0.1:3000:3000"])
         self.assertIn("\nKIKOKON_BIND_HOST=127.0.0.1\n", self.script)
 
     def test_script_mounts_only_named_volumes(self):
@@ -330,11 +330,67 @@ class PortainerGuideTests(SimpleTestCase):
 
     def test_ports_and_volumes_match_the_template(self):
         for text in (self.de, self.en):
-            for port in ("3080", "8008", "8085"):
+            for port in ("3080", "8008"):
                 self.assertIn(port, self.template)
                 self.assertIn(f"`{port}`", text)
             for volume in re.search(r"docker volume rm (.*)", text)[1].split():
                 self.assertRegex(self.template, rf"(?m)^  {volume.removeprefix('kikokon_')}:|^  {volume}:")
+
+    def test_volumes_are_created_before_the_stack_and_existing_ones_can_be_found(self):
+        for text in (self.de, self.en):
+            section = re.search(r"^## 3\..*?^## 4\.", text, re.DOTALL | re.MULTILINE)[0]
+            for name in ("data", "docs"):
+                self.assertIn(f"\nKIKOKON_{name.upper()}_VOLUME=kikokon_{name}\n", section)
+            update = re.search(r"^## 6\..*?^## 7\.", text, re.DOTALL | re.MULTILINE)[0]
+            self.assertLess(update.index("docker inspect kikokon-backend"), update.index("**Update the stack**"))
+
+    def test_error_help_sends_existing_installations_to_their_own_volumes(self):
+        for text, section in ((self.de, "Abschnitt 6"), (self.en, "section 6")):
+            for error in ("is missing a value", "external volume"):
+                (row,) = [line for line in text.splitlines() if line.startswith("| `") and error in line]
+                self.assertIn(section, row)
+        # Auch die Meldung von Compose selbst darf niemanden mit Daten zum Anlegen neuer Volumes schicken.
+        for message in re.findall(r"\$\{KIKOKON_(?:DATA|DOCS)_VOLUME:\?([^}]+)\}", self.template):
+            self.assertRegex(message, "bestehend.*Abschnitt 6")
+        for name in ("installation.md", "installation.en.md"):
+            text = (REPO_ROOT / "docs" / name).read_text(encoding="utf-8")
+            self.assertNotIn("docker volume create", text)
+            self.assertNotIn("KIKOKON_DATA_VOLUME=kikokon_data", text)
+
+    @unittest.skipIf(os.name == "nt", "braucht sh und Unix-Rechte")
+    def test_existing_volume_is_never_reported_as_new(self):
+        """docker volume create meldet auch bei einem vorhandenen Volume Erfolg. Nur die eigene Kennung beweist, dass es neu ist."""
+        names = ["kikokon_data", "kikokon_docs"]
+        for text in (self.de, self.en):
+            (block,) = [found for found in re.findall(r"```bash\n(.*?)```", text, re.DOTALL) if "docker volume create" in found]
+            for existing, failing, new in (
+                ([], "", names), (["x_kikokon_data"], "", names), (["kikokon_data"], "", ["kikokon_docs"]), (["kikokon_docs"], "", ["kikokon_data"]),
+                (names, "", []), ([], "create", []), ([], "inspect", []), (names, "inspect", []), (names, "openssl", []), ([], "openssl", []),
+                ([], "inspect-late", []), ([], "create-late", []),
+            ):
+                with self.subTest(existing=existing, failing=failing), tempfile.TemporaryDirectory() as tmp:
+                    volumes = Path(tmp) / "volumes"
+                    volumes.mkdir()
+                    for name in existing:
+                        (volumes / name).write_text("", encoding="utf-8")
+                    # Nachgestellt: create lässt ein vorhandenes Volume samt Kennung unverändert, inspect gibt die Kennung aus.
+                    (Path(tmp) / "docker").write_text(f"""#!/bin/sh
+[ "$2" != "{failing}" ] || exit 1
+for last; do :; done
+case "$2" in
+  create) [ -e "{volumes}/$last" ] || printf '%s' "${{4#*=}}" > "{volumes}/$last"; echo "$last"; [ "{failing}" != create-late ] || exit 1;;
+  inspect) cat "{volumes}/$last"; [ "{failing}" != inspect-late ] || exit 1;;
+esac
+""", encoding="utf-8")
+                    (Path(tmp) / "openssl").write_text("#!/bin/sh\n" + ("exit 1\n" if failing == "openssl" else "echo abc123\n"), encoding="utf-8")
+                    for name in ("docker", "openssl"):
+                        (Path(tmp) / name).chmod(0o755)
+                    run = subprocess.run(["sh", "-c", block], env={"PATH": f"{tmp}:{os.environ['PATH']}"}, capture_output=True, text=True)
+                    self.assertEqual([line.removeprefix("OK: ") for line in run.stdout.splitlines() if line.startswith("OK")], new)
+                    stopped = [] if failing == "openssl" else [name for name in names if name not in new]
+                    self.assertEqual([line.removeprefix("STOP: ") for line in run.stdout.splitlines() if line.startswith("STOP")], stopped)
+                    for name in existing:
+                        self.assertEqual((volumes / name).read_text(encoding="utf-8"), "")
 
     def _run_guide(self, text, marker, folder, *, fail=""):
         """Führt den Befehlsblock mit `marker` mit einem nachgestellten docker aus und liefert dessen Aufrufe."""

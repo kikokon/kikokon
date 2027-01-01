@@ -20,10 +20,10 @@ from apps.projects.dummy_stage import is_preview_stage
 from apps.projects.models import ProjectStage
 from apps.projects.models_apex import ApexPreview
 from config.auth import ROLES_PO_ADMIN, allow_roles, role_exempt
+from apps.git_server import GitServerError, git_server
 from apps.projects.models_applications import ProjectApplication, task_application
 from apps.tasks.models import Task
 from apps.tasks.schemas import TaskKindIn
-from apps.tasks.services_forgejo import ForgejoSyncError, get_pr
 
 from . import pr_previews
 from .models_preview import PreviewFeedback, PreviewShare, PreviewSlot
@@ -159,11 +159,11 @@ def create_pr_share(request, task_id: UUID, data: ShareIn):
         raise HttpError(409, "Für diesen Task ist keine PR-Vorschau verfügbar.")
     _validate_share(data)
     try:
-        pr = get_pr(task)
+        pr = git_server().get_pull(task)
         if pr["state"] != "open" or pr["merged"] or pr["number"] != task.forgejo_pr_number:
             raise HttpError(409, "Eine PR-Freigabe benötigt einen offenen Pull-Request.")
         url = pr_previews.live_url(task, pr, share_expires_at=data.expires_at) if application else ""
-    except (ForgejoSyncError, DeployConfigurationError) as exc:
+    except (GitServerError, DeployConfigurationError) as exc:
         raise HttpError(409, "Die PR-Vorschau ist nicht erreichbar.") from exc
     head_sha = pr.get("head_sha") or ""
     if not head_sha:
