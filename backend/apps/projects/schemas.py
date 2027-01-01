@@ -137,6 +137,7 @@ class ProjectOut(Schema):
     description: str
     git_url: str
     repo_path: str = ""
+    repo_path_hint: str = ""
     status: str
     portfolio_prio: str = "MEDIUM"
     allocated_budget_sp: int = 50

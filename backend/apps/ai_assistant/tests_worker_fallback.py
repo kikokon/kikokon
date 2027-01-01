@@ -464,7 +464,7 @@ class WorkerFallbackTests(TestCase):
     def test_cleanup_requires_reachable_old_worker_and_confirmation(self):
         cleanup_id = self.restart()
         url = f"/api/v1/ai/worker/worktree/cleanup/{cleanup_id}"
-        with patch.object(TaskWorktreeService, "discard_worktree", autospec=True, return_value={
+        with patch.object(TaskWorktreeService, "_call_remote_worktree", autospec=True, return_value={
             "success": True,
         }) as discard:
             self.assertEqual(self.post(url).status_code, 409)

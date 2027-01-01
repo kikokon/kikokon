@@ -872,6 +872,52 @@ class PublicExportScanTests(SimpleTestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_public_scan_changed_type_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _, patterns, git = _export_fixture(Path(tmp))
+            path = repo / "link.txt"
+            path.write_text("public.txt", encoding="utf-8")
+            git("add", ".")
+            # Symlink nur im Index anlegen, auch ohne Symlink-Recht.
+            blob = subprocess.check_output(
+                ["git", "-C", str(repo), "hash-object", "-w", path.name], text=True,
+            ).strip()
+            git("update-index", "--cacheinfo", f"120000,{blob},{path.name}")
+            git("commit", "-m", "basis")
+            path.write_text("test-private-reference\n", encoding="utf-8")
+            git("update-index", "--force-remove", path.name)
+            git("add", path.name)
+            (repo / "private-dir" / "data.txt").unlink()
+            git("mv", "public.txt", "renamed.txt")
+            cmd = [sys.executable, str(PUBLIC_SCAN_SCRIPT), str(repo), "--patterns", str(patterns), "--changed", "HEAD"]
+            hit = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(hit.returncode, 1, hit.stderr)
+            self.assertIn('Privater Bezug: "link.txt":1', hit.stderr)
+
+            path.write_text("example.org\n", encoding="utf-8")
+            clean = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertIn("2 Dateien geprueft", clean.stdout)
+
+    def test_public_scan_changed_file_to_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _, patterns, git = _export_fixture(Path(tmp))
+            git("config", "core.symlinks", "true")
+            git("add", ".")
+            git("commit", "-m", "basis")
+            path = repo / "public.txt"
+            path.unlink()
+            try:
+                path.symlink_to("README.md")
+            except OSError as exc:
+                self.skipTest(f"Symlink nicht möglich: {exc}")
+            result = subprocess.run(
+                [sys.executable, str(PUBLIC_SCAN_SCRIPT), str(repo), "--patterns", str(patterns), "--changed", "HEAD"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("Export-Scan fehlgeschlagen", result.stderr)
+
     def test_public_scan_changed_and_files_from_respect_excludes(self):
         """TW-590: ci_public_scan.py prüft gezielt geänderte Dateien mit derselben Ausschlussliste."""
         with tempfile.TemporaryDirectory() as tmp:

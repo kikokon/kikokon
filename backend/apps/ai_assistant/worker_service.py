@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import requests
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 from ninja.errors import HttpError
 from requests.exceptions import Timeout
@@ -22,11 +23,13 @@ from apps.ai_assistant import worker_access, worker_quota
 from apps.ai_assistant.audit_verdict import ANSWER_FORMAT
 from apps.ai_assistant.check_tasks import is_check_task
 from apps.ai_assistant.models import AgentExecutionRun, PromptLog
-from apps.ai_assistant.models_workers import Worker, WorkerCounters, require_allowed_worker_address
+from apps.ai_assistant.models_workers import (
+    TaskWorkerBinding, Worker, WorkerAddressNotAllowed, WorkerConfigurationError, WorkerCounters, WorkerTokenUnreadable,
+    require_allowed_worker_address,
+)
 from apps.ai_assistant.sandbox_proof import clean_names
 from apps.ai_assistant.services import check_ai_execution_guard
 from apps.ai_assistant.skills_registry import build_augmented_system_prompt
-from apps.projects.secret_box import SecretDecryptError
 from apps.system_settings.credential_targets import target_for
 from apps.system_settings.models import SystemSettings, _setting_or_env
 from config.cli_adapters import (
@@ -57,6 +60,14 @@ def worker_protocol_error(status: dict) -> str:
 
 class WorkerRepoError(ValueError):
     """Fehler der Repo-Zuordnung vor dem Start eines Jobs."""
+
+
+class WorkerRepoMissing(WorkerRepoError):
+    """Es ist kein Repo-Pfad eingerichtet und keiner ableitbar."""
+
+
+def _missing_root_message(worker: Worker) -> str:
+    return f"Für Worker {worker.name} fehlt die Einstellung „Repo-Wurzel“. Bitte in der Worker-Verwaltung eintragen."
 
 
 def _worker_path(raw: str) -> PurePosixPath:
@@ -95,10 +106,38 @@ def check_project_assignment(worker: Worker, project) -> None:
             raise WorkerRepoError(f"Worker {worker.name} ist dem Projekt nicht zugeordnet.")
 
 
-def worker_repo_path(worker: Worker | None, task=None, *, project=None, fallback="", repo=None) -> str:
+def _works_in(worker: Worker, task, repo: str, binding) -> bool:
+    """Liegt der Worktree des Tasks auf diesem Worker in diesem Repo? Ist der Ort einer Bindung unbekannt, zählt er dazu."""
+    from .sandbox_service import TaskWorktreeService
+    from .worker_bindings import _recorded_target, _slugs
+
+    if not getattr(task, "pk", None):
+        return False
+    if binding and binding.repo_path == "":
+        return False
+    path = task.execution_runs.filter(
+        Q(worker=worker) | Q(worker__isnull=True), worktree_path__isnull=False,
+    ).exclude(worktree_path="").order_by("-created_at").values_list("worktree_path", flat=True).first()
+    target = _recorded_target(path, _slugs(TaskWorktreeService(), task)) if path else None
+    if target is None:
+        return bool(binding or path)
+    return PurePosixPath(target.repo_path) == PurePosixPath(repo)
+
+
+def worker_repo_path(
+    worker: Worker | None, task=None, *, project=None, fallback="", repo=None, keep_worktree: bool = True,
+) -> str:
+    """Repo-Pfad auf dem Worker. `keep_worktree=False`: ohne Rücksicht auf einen vorhandenen Worktree des Tasks."""
     from apps.projects.models_applications import task_application, task_repo
     from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
 
+    binding = None
+    if keep_worktree and worker and getattr(task, "pk", None):
+        binding = TaskWorkerBinding.objects.filter(task_id=task.pk, worker=worker).first()
+        if binding and binding.repo_path:
+            path = _worker_path(binding.repo_path)
+            validate_worker_paths(worker, str(path))
+            return str(path)
     if repo is not None:
         git_url, configured = repo
     elif task is not None:
@@ -110,16 +149,21 @@ def worker_repo_path(worker: Worker | None, task=None, *, project=None, fallback
     if worker is None or (project is None and not git_url and not configured):
         return fallback or configured
     first = Worker.objects.values_list("pk", flat=True).first() == worker.pk
-    if first and project is not None and (task is None or task_application(task) == project.primary_application):
-        configured = project.repo_path.strip() or configured
+    if first and task is not None and project is not None and task_application(task) == project.primary_application:
+        # Es gilt der Pfad der Hauptanwendung. Ein Worktree aus der Zeit mit Vorrang des Projektpfads bleibt in Gebrauch.
+        own = (project.repo_path or "").strip()
+        if keep_worktree and own and own != configured and _works_in(worker, task, own, binding):
+            configured = own
     if first and configured:
         path = _worker_path(configured)
     else:
         if not worker.repo_root.strip():
-            raise WorkerRepoError(f"Für Worker {worker.name} fehlt die Repo-Wurzel.")
+            raise WorkerRepoMissing(_missing_root_message(worker))
         try:
             name = parse_forgejo_repo(git_url)[2]
         except ForgejoSyncError:
+            if not git_url:
+                raise WorkerRepoMissing("Am Projekt fehlt das Git-Repository.") from None
             raise WorkerRepoError("Der Forgejo-Repo-Name ist ungültig oder fehlt.") from None
         path = _worker_path(worker.repo_root.strip()) / name
     validate_worker_paths(worker, str(path))
@@ -137,7 +181,7 @@ def clone_target(worker, project, *, task=None, auto: bool = False):
                 f"Repo {name} fehlt auf Worker {worker.name}. "
                 "Für das automatische Anlegen bitte die Repo-Wurzel in der Worker-Verwaltung eintragen."
             )
-        raise WorkerRepoError(f"Für Worker {worker.name} fehlt die Repo-Wurzel.")
+        raise WorkerRepoMissing(_missing_root_message(worker))
     return worker_repo_path(worker, task, project=project)
 
 
@@ -622,8 +666,18 @@ class WorkerService:
             f"Der Worker {worker.closed_note()}." if self.is_off and worker.state_automatic else SWITCHED_OFF_MESSAGE
         )
         self.operating_state = worker.operating_state if worker is not None else Worker.OperatingState.ACTIVE
+        self._address_error: WorkerAddressNotAllowed | None = None
         if worker is not None:
-            require_allowed_worker_address(worker.address)
+            try:
+                require_allowed_worker_address(worker.address, worker.name)
+            except WorkerAddressNotAllowed as exc:
+                if self.explicit_worker is not None:
+                    raise
+                # Der ungefragt gewählte erste Worker scheitert erst beim Zugriff (base_url, host). Bis dahin
+                # kann ein direkter Aufruf an den nächsten Worker gehen (TW-806).
+                self._address_error = exc
+                self._address, self.port, self.mac, self.broadcast_ip = "", 0, "", ""
+                return
             if worker._state.adding:
                 raise ValidationError("Der Worker muss zuerst gespeichert werden.")
             target = urlsplit(worker.address)
@@ -644,6 +698,8 @@ class WorkerService:
 
     @cached_property
     def host(self) -> str:
+        if self._address_error is not None:
+            raise self._address_error
         if self._address:
             return urlsplit(self._address).hostname or ""
         if not self.cli_enabled:
@@ -657,6 +713,8 @@ class WorkerService:
 
     @cached_property
     def base_url(self) -> str:
+        if self._address_error is not None:
+            raise self._address_error
         if self._address:
             return self._address
         return target_for("worker_host", self.host) if self.host else ""
@@ -665,12 +723,12 @@ class WorkerService:
         if self.worker_id is None:
             token = _legacy_token_for(self.base_url) if self._legacy_config_available and self.base_url else ""
             return _worker_headers(token, extra)
-        require_allowed_worker_address(self.base_url)
+        require_allowed_worker_address(self.base_url, self.worker.name)
         # Adresse und Geheimtext aus derselben Zeile lesen, auch bei langlebigen Clients.
-        worker = Worker.objects.filter(pk=self.worker_id, address=self.base_url).only("token_enc").first()
+        worker = Worker.objects.filter(pk=self.worker_id, address=self.base_url).only("name", "token_enc").first()
         if worker is None:
             raise ValidationError("Die Worker-Konfiguration wurde geändert.")
-        token = worker.get_token()
+        token = worker.read_token()
         if not worker.token_enc and not Worker.objects.filter(pk__lt=worker.pk).exists():
             token = _legacy_token_for(self.base_url)
         return _worker_headers(token, extra)
@@ -876,7 +934,7 @@ class WorkerService:
         if status is None:
             status = self.get_status()
             if not self.is_agent_reachable(status):
-                raise WorkerRepoError("Worker aktuell nicht erreichbar.")
+                raise WorkerRepoError(self.worker.config_problem or "Worker aktuell nicht erreichbar.")
         if error := worker_protocol_error(status):
             raise WorkerRepoError(error)
         validate_worker_paths(self.worker, path, status=status)
@@ -991,7 +1049,7 @@ class WorkerService:
             detail = (
                 CLI_WORKER_DISABLED_MESSAGE
                 if (not self.cli_enabled or not is_cli_worker_enabled())
-                else self.off_message
+                else self.polled_outage()
                 if self.is_off
                 else "Kein Worker-Host konfiguriert (WORKER_HOST)."
             )
@@ -1022,6 +1080,7 @@ class WorkerService:
         if self.always_on:
             timeout = ALWAYS_ON_STATUS_TIMEOUT
 
+        problem = ""
         for _ in range(2):
             # Vor dem Versand gelesen: Ändert sich das Token danach, verfällt diese Antwort, und die nächste zählt.
             token_enc = self._token_version()
@@ -1031,6 +1090,9 @@ class WorkerService:
                 status, data = self._request(requests.get, "/status", headers=headers, timeout=timeout)
             except (requests.RequestException, ValueError):
                 status, data = 0, None
+            except WorkerTokenUnreadable as exc:
+                status, data, problem = 0, None, str(exc)
+                logger.warning("Worker %s nicht abgefragt: Token nicht lesbar.", self.worker_id)
             answered = status == 200 and isinstance(data, dict)
             rejected = answered and self._token_rejected(data, sent_token)
             answered = answered and (rejected or self._is_status(data, sent_token))
@@ -1061,7 +1123,7 @@ class WorkerService:
             return data
 
         host_up = rejected or (self.worker_id is None and self._probe_host_reachable(timeout=min(0.4, timeout)))
-        detail = (
+        detail = problem or (
             TOKEN_REJECTED_MESSAGE
             if rejected
             else "Worker-Host ist im LAN wach, aber der Worker-Agent antwortet am konfigurierten Port nicht."
@@ -1078,8 +1140,8 @@ class WorkerService:
             "always_on": self.always_on,
             "operating_state": self.operating_state,
             "status_detail": detail,
-            "host": self.host,
-            "mac": self.mac,
+            "host": "" if problem else self.host,
+            "mac": "" if problem else self.mac,
             "cpu_temp_c": 0.0,
             "idle_minutes": 0,
             "idle_threshold_minutes": 15,
@@ -1094,7 +1156,9 @@ class WorkerService:
         }
 
     def polled_outage(self) -> str:
-        """Hinweis, falls die Hintergrundabfrage einen dauerhaften Worker nicht erreicht hat, sonst leer."""
+        """Bekannter Ausfall ohne neue Abfrage (Konfiguration, Hintergrundabfrage), sonst leer."""
+        if self.worker is not None and (problem := self.worker.config_problem):
+            return problem
         if self.is_off:
             return self.off_message
         if not self.always_on or self.worker.reachable:
@@ -1111,8 +1175,10 @@ class WorkerService:
         """
         if not self.always_on or self.is_off or not self.cli_enabled or not is_cli_worker_enabled() or not self.base_url:
             return self.get_status(timeout=timeout)
-        require_allowed_worker_address(self.base_url)
-        reachable = self.worker.reachable is True
+        require_allowed_worker_address(self.base_url, self.worker.name)
+        outage = self.polled_outage()
+        problem = self.worker.config_problem
+        reachable = self.worker.reachable is True and not outage
         return {
             "is_awake": reachable,
             "host_reachable": reachable,
@@ -1121,9 +1187,9 @@ class WorkerService:
             "always_on": True,
             "operating_state": self.operating_state,
             "not_checked": self.worker.reachable is None,
-            "status_detail": self.polled_outage() or self.worker.access_refusal or "Worker-Agent aktiv",
-            "host": self.host,
-            "mac": self.mac,
+            "status_detail": outage or self.worker.access_refusal or "Worker-Agent aktiv",
+            "host": "" if problem else self.host,
+            "mac": "" if problem else self.mac,
             "capabilities": list(self.worker.capabilities or []),
         }
 
@@ -1209,6 +1275,12 @@ class WorkerService:
             self._request_start()
             return {"success": False, "is_awake": False, "agent_reachable": False,
                     "message": self.off_message, "status": self.get_status()}
+        if self.worker is not None and (problem := self.worker.config_problem):
+            # Auch wach könnte KIKokon ihn nicht ansprechen.
+            return {"success": False, "is_awake": False, "agent_reachable": False, "message": problem,
+                    "status": {"is_awake": False, "host_reachable": False, "agent_reachable": False,
+                               "always_on": self.always_on, "operating_state": self.operating_state,
+                               "host": "", "mac": "", "status_detail": problem}}
         if self.always_on:
             current = self.get_status()
             reachable = self.is_agent_reachable(current)
@@ -1335,6 +1407,8 @@ class WorkerService:
             }
         if status.get("token_rejected"):
             return self._token_failure(status)
+        if self.worker_id and not self.is_off and (problem := self.worker.config_problem):
+            return {"is_awake": False, "agent_reachable": False, "status": status, "message": problem}
         if self.worker_id and not self.can_wake():
             self._request_start()
             return {"is_awake": False, "agent_reachable": False, "status": status,
@@ -1454,7 +1528,7 @@ class WorkerService:
         context_project = project or getattr(task or thread or ticket, "project", None)
         try:
             direct = claim_direct_run(self, timeout_sec=timeout_sec, cli=cli, task=task, project=context_project)
-        except (WorkerClosed, HttpError) as exc:
+        except (WorkerClosed, WorkerConfigurationError, HttpError) as exc:
             return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
                     "error": str(exc)}
         result: Dict[str, Any] = {}
@@ -1466,7 +1540,7 @@ class WorkerService:
                 options["cwd"] = worker_repo_path(direct.client.worker, task or about_task, project=context_project)
             result = direct.client._run_cli(**options)
             return result
-        except WorkerRepoError as exc:
+        except (WorkerRepoError, WorkerConfigurationError) as exc:
             return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
                     "error": str(exc)}
         finally:
@@ -1756,7 +1830,7 @@ class WorkerService:
                 pass
             return result
         except Exception as exc:
-            if isinstance(exc, WorkerRepoError):
+            if isinstance(exc, (WorkerRepoError, WorkerConfigurationError)):
                 execution_error = str(exc)
             logger.warning("Worker-Ausführung abgebrochen (%s).", type(exc).__name__)
             from .worker_queue import is_storage_error
@@ -1785,6 +1859,8 @@ class WorkerService:
             return {"cli": cli, "models": [], "default": "", "error": "Unbekannte CLI.", "supported": False}
         prefix = f"{self.worker_id}:" if self.worker_id is not None else ""
         key = f"worker_models:{prefix}{self.base_url}:{cli}"
+        if self.worker is not None and (problem := self.worker.config_problem):
+            return {"cli": cli, "models": [], "default": "", "supported": False, "error": problem}
         if not refresh:
             cached = cache.get(key)
             if cached:
@@ -1999,14 +2075,15 @@ class WorkerService:
                         on_progress(view)
                     except Exception:  # Fortschrittsanzeige darf den Lauf nie stören
                         pass
-            except (requests.RequestException, ValueError, DatabaseError, ValidationError, SecretDecryptError) as exc:
-                # Auch ein Fehler auf unserer Seite, etwa der Datenbank, beendet den Job auf dem Worker nicht.
+            except (requests.RequestException, ValueError, DatabaseError, ValidationError) as exc:
+                # Auch ein Fehler auf unserer Seite beendet den Job auf dem Worker nicht: Datenbank, Token, Adressfreigabe.
                 if isinstance(exc, DatabaseError) and not connection.in_atomic_block:
                     connection.close_if_unusable_or_obsolete()
+                problem = str(exc) if isinstance(exc, WorkerConfigurationError) else ""
                 now = time.monotonic()
                 if unreachable_since is None:
                     unreachable_since = now
-                if now - unreachable_since > 30 and not woke and not self.always_on:
+                if now - unreachable_since > 30 and not woke and not self.always_on and not problem:
                     woke = True
                     self._count_event("wake_attempts")
                     try:
@@ -2016,7 +2093,7 @@ class WorkerService:
                 if now - unreachable_since >= JOB_UNREACHABLE_GRACE_SECONDS or now >= deadline:
                     return {
                         "state": "DONE", "outcome": "UNREACHABLE", "success": False, "unconfirmed": True,
-                        "error": "Der Worker war nicht erreichbar. Der Lauf kann dort noch laufen.",
+                        "error": f"{problem or 'Der Worker war nicht erreichbar.'} Der Lauf kann dort noch laufen.",
                     }
             if unreachable_since is None and time.monotonic() > deadline:
                 return {

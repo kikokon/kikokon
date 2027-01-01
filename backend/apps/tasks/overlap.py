@@ -851,11 +851,21 @@ def _call_worker_changes_since(
 ) -> Dict[str, Any]:
     """Fragt die Git-Route ``/repo/changes-since`` des Workers ab (weckt ihn NIE auf)."""
     import requests
+    from apps.ai_assistant.models_workers import WorkerConfigurationError
     from apps.ai_assistant.sandbox_service import worker_for_worktree
     from apps.ai_assistant.worker_service import WorkerRepoError, WorkerService, worker_repo_path
 
     bound = worker_for_worktree(task)
-    worker = WorkerService(bound)
+    try:
+        worker = WorkerService(bound)
+        problem = worker.worker.config_problem if worker.worker and not worker.is_off else ""
+    except WorkerConfigurationError as exc:
+        problem = str(exc)
+    if problem:
+        return {
+            "supported": True, "success": False, "worker_sleeping": False,
+            "message": f"{problem} Vorab-Prüfung übersprungen.",
+        }
     if bound:
         try:
             repo_path = worker_repo_path(bound, task)
@@ -893,7 +903,7 @@ def _call_worker_changes_since(
         return {
             "supported": True,
             "success": False,
-            "message": f"Worker nicht erreichbar ({exc}).",
+            "message": f"Worker nicht erreichbar ({type(exc).__name__}).",
         }
 
 

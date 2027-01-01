@@ -1,4 +1,6 @@
 import uuid
+from pathlib import PurePosixPath
+
 from django.db import models
 from django.db.models import F, Q
 
@@ -346,6 +348,19 @@ def resolve_repo(project=None, application: Application | None = None) -> tuple[
     proj_repo = (getattr(project, "repo_path", "") or "").strip() if project else ""
 
     return (app_git or proj_git, app_repo or proj_repo)
+
+
+def repo_path_hint(project) -> str:
+    """Hinweis, wenn Projekt und Hauptanwendung verschiedene Repo-Pfade nennen."""
+    app = project.primary_application
+    own = (project.repo_path or "").strip()
+    main = (app.repo_path or "").strip() if app else ""
+    if not own or not main or PurePosixPath(own) == PurePosixPath(main):
+        return ""
+    return (
+        f"Der Repo-Pfad des Projekts ({own}) weicht vom Pfad der Hauptanwendung „{app.name}“ ({main}) ab. "
+        "Tasks arbeiten im Pfad der Hauptanwendung. Bitte beide Angaben angleichen."
+    )
 
 
 def is_self_application(project=None, application: Application | None = None) -> bool:

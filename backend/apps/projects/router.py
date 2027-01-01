@@ -25,6 +25,7 @@ from django.db.models import Count, Q
 from django.db.models.deletion import ProtectedError
 from .services_release_deploy import deploy_release, execute_stage_deploy, release_stage_target_block_reason
 from .models import Project, ProjectStage, ProjectThread, ProjectRelease
+from .models_applications import repo_path_hint
 from . import release_artifacts
 from .schemas import (
     ReleaseHistoryArtifactsIn,
@@ -202,6 +203,7 @@ def _serialize_project(p: Project) -> ProjectOut:
         description=p.description,
         git_url=p.git_url,
         repo_path=p.repo_path,
+        repo_path_hint=repo_path_hint(p),
         status=p.status,
         portfolio_prio=p.portfolio_prio,
         allocated_budget_sp=p.allocated_budget_sp,

@@ -207,6 +207,80 @@ class CalculationTests(ScalingTestCase):
         self.assertIn("eingetragen", " ".join(worker_scaling.overview()["warnings"]))
 
 
+class DisturbedTests(ScalingTestCase):
+    """TW-806: Ein Worker mit gesperrter Adresse oder unlesbarem Token hilft der Mindestzahl nicht."""
+
+    def test_healthy_worker_gets_the_minimum_place(self):
+        self.configure()
+        self.assertEqual(self.settle(), {"A": 1, "B": 0})
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B]):
+            self.assertEqual(self.settle(), {"A": 0, "B": 1})
+            self.assertEqual(self.states(), {"A": OFF, "B": ACTIVE})
+            self.configure(low=2, high=2)
+            self.assertEqual(self.settle(), {"A": 1, "B": 1})
+            self.configure()
+            self.assertEqual(self.settle(), {"A": 0, "B": 1})
+        self.assertEqual(self.settle(), {"A": 0, "B": 1})  # Wieder in Ordnung: kein Wechsel ohne Grund.
+
+    def test_all_disturbed_changes_nothing(self):
+        self.configure()
+        self.settle()
+        with override_settings(WORKER_ALLOWED_URLS=[]):
+            self.assertEqual(self.settle(), {"A": 1, "B": 0})
+
+
+class ReplacementOrderTests(ScalingTestCase):
+    """TW-806 und TW-857: Gestörte Worker kommen zuletzt, davor die zuletzt gescheiterten."""
+
+    def setUp(self):
+        super().setUp()
+        self.worker("C", ADDRESS_C)
+        self.configure(high=1)
+        worker_scaling.tick()
+        Worker.objects.update(operating_state=OFF, state_automatic=True, state_changed_at=timezone.now() - STEP)
+
+    def first(self):
+        """Welcher Worker bekommt den einen Platz?"""
+        return [name for name, value in self.values().items() if value]
+
+    def test_disturbed_then_failed_then_healthy(self):
+        self.assertEqual(self.first(), ["A"])
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B, ADDRESS_C]):
+            self.assertEqual(self.first(), ["B"])  # A gestört
+            Worker.objects.filter(name="B").update(reachable=False, token_rejected=True)
+            self.assertEqual(self.first(), ["C"])  # B gescheitert
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B]):
+            self.assertEqual(self.first(), ["B"])  # Gescheitert geht noch vor gestört.
+
+    def test_running_disturbed_worker_yields_to_a_failed_one(self):
+        Worker.objects.filter(name="A").update(operating_state=ACTIVE, state_automatic=False)
+        Worker.objects.filter(name="B").update(reachable=False, token_rejected=True)
+        self.assertEqual(self.first(), ["A"])
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B]):
+            self.assertEqual(self.settle(), {"A": 0, "B": 1, "C": 0})
+
+    def test_requested_workers_follow_the_same_order_within_the_maximum(self):
+        Worker.objects.update(wanted_until=timezone.now() + timedelta(minutes=5))
+        Worker.objects.filter(name="B").update(reachable=False, token_rejected=True)
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B, ADDRESS_C]):
+            self.assertEqual(self.first(), ["C"])
+            self.configure(high=2)
+            self.assertEqual(self.first(), ["B", "C"])
+
+    def test_disturbed_worker_is_named_once_with_its_real_reason(self):
+        Worker.objects.filter(name="A").update(
+            operating_state=ACTIVE, state_automatic=False, always_on=True, reachable=False, token_rejected=True)
+        Worker.objects.exclude(name="A").delete()
+        run = AgentExecutionRun.objects.create(title="T", status="PENDING")
+        WorkerQueueEntry.objects.create(run=run)
+        with override_settings(WORKER_ALLOWED_URLS=[]):
+            warnings = " ".join(worker_scaling.overview()["warnings"])
+        self.assertEqual(warnings.count("WORKER_ALLOWED_URLS"), 1, warnings)
+        self.assertIn("1 wartender Lauf ohne nutzbaren Worker", warnings)
+        for contradiction in ("Token passt nicht", "antwortet nicht"):
+            self.assertNotIn(contradiction, warnings)
+
+
 class UnreachableTests(ScalingTestCase):
     """Ein Worker, der trotz Start nicht antwortet, darf keinen Platz vortäuschen."""
 
@@ -316,6 +390,15 @@ class BlockedPlaceTests(ScalingTestCase):
         self.assertIn("Offene Tasks", self.warnings())
         self.assertIn("Pod und Adresse prüfen", self.warnings())
         self.assertTrue(TaskWorkerBinding.objects.filter(worker=self.a).exists(), "Nichts wird aufgeräumt.")
+
+    def test_disturbed_worker_with_a_task_names_its_configuration(self):
+        self.wait()
+        with override_settings(WORKER_ALLOWED_URLS=[ADDRESS_B]):
+            self.assertEqual(self.settle(), {"A": 1, "B": 0})
+            warnings = self.warnings()
+        self.assertIn("A blockiert den einzigen Platz", warnings)
+        self.assertIn("seine Konfiguration berichtigen", warnings)
+        self.assertNotIn("Pod und Adresse prüfen", warnings)
 
     def test_worker_switched_off_by_hand_with_a_task_is_named(self):
         Worker.objects.filter(pk=self.a.pk).update(operating_state=OFF, state_automatic=False)

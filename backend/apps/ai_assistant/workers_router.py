@@ -19,7 +19,7 @@ from . import worker_access, worker_bindings
 from .models import TaskWorkerBinding, Worker, WorkerQueueEntry
 from .schemas import WorkerOut
 from .worker_queue import WorkerStillInUse, lock_queue, queue_transaction, set_operating_state
-from .models_workers import WorkerRepoSetup
+from .models_workers import WorkerConfigurationError, WorkerRepoSetup
 from .worker_service import WorkerRepoError, WorkerService, _worker_path, clone_target
 
 router = Router()
@@ -49,7 +49,7 @@ def _run_setup(setup_id, started_at):
         try:
             WorkerService(setup.worker).setup_project_repo(setup.project)
             status, message = "DONE", "Repo auf Worker bereit."
-        except WorkerRepoError as exc:
+        except (WorkerRepoError, WorkerConfigurationError) as exc:
             status, message = "FAILED", str(exc)
         except Exception:
             status, message = "FAILED", "Repo konnte auf dem Worker nicht angelegt werden."
@@ -125,6 +125,15 @@ class WorkerSettingsOut(WorkerOut):
     reachable: bool | None
     access_refusal: str = ""
     token_rejected: bool = False
+
+    @staticmethod
+    def resolve_reachable(obj):
+        return obj.answers
+
+    @staticmethod
+    def resolve_token_rejected(obj):
+        return obj.rejects_token
+
     wol_mac: str
     wol_broadcast: str | None
     project_ids: list[UUID]

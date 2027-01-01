@@ -19,6 +19,16 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 ### Security
 
 - TW-875: The development server (`npm run dev`, `start-pc-dev`) now tells the backend who is calling. Before, other devices on the same network counted as local and could create the first admin account without the setup code. The development Compose file listens only on the local machine and no longer ships a fixed `DJANGO_SECRET_KEY`. Its sessions end once with the update. Production setups are not affected.
+- TW-869: Failed logins and wrong setup codes no longer make the server wait. Instead, KIKokon limits attempts across all server
+  processes and answers 429 with the remaining seconds. A browser that has signed in before keeps its own counter, so an attacker cannot
+  lock out its user. Admins change the limits under "Sicherheit und Konten".
+
+### Fixed
+
+- TW-873: The privacy scan now checks file type changes with `--changed`, including symlinks replaced by regular files.
+- TW-872: Codex audits now recognize a final verdict after a separate introduction. Earlier verdicts still invalidate the audit.
+- TW-808: Tasks use the repository path of the main application first again, then the path of the project. If both are set and differ, the project card shows a hint. A task whose worktree still lies in the project's repository stays there until it is cleaned up. A missing path no longer demands a confirmation when merging, and a missing "Repo-Wurzel" on the worker is named in the message.
+- TW-806: If a worker's stored token can no longer be read or its address is not approved, KIKokon names the worker and the remedy instead of answering with a server error. Such a worker counts as not reachable and automatic scaling prefers the others. Other workers keep working, and the worker guide explains how to change a token.
 
 ## [0.2.1] - 2027-01-01
 

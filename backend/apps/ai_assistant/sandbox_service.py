@@ -106,11 +106,46 @@ def ensure_worktree_idle(task) -> None:
         )
 
 
+def _worktree_known(task) -> bool:
+    """Gibt es einen Hinweis darauf, dass für den Task ein Worktree angelegt wurde?"""
+    from .models_workers import TaskWorkerBinding
+    from .worker_bindings import NO, UNKNOWN, unpublished_state
+    from .worker_service import START_TRACKED
+
+    if any(
+        runs.exclude(worktree_path="").exclude(worktree_path=None).exists()
+        for runs in (task.execution_runs, task.automation_runs, task.verify_runs)
+    ):
+        return True
+    rows = TaskWorkerBinding.objects.filter(task=task)
+    binding = rows.first()
+    if not binding or binding.repo_path == "" or unpublished_state(binding) == NO:
+        return False
+    if binding.repo_path is None and binding.source_run_id:
+        run = binding.source_run
+        ctx = run.resume_context
+        # _run_worker_async speichert bei Repo-Zugriff immer repo_path und cwd.
+        if (run and run.worker_id == binding.worker_id and run.task_id == task.pk and ctx.get(START_TRACKED) is True
+                and "post_process" in ctx and ctx.get("worktree_path") == "" and not ctx.get("repo_override")
+                and "repo_path" not in ctx and "cwd" not in ctx):
+            marked = rows.filter(
+                pk=binding.pk, source_run=run, worker_id=run.worker_id, repo_path=None,
+                unpublished=UNKNOWN, checked_at=None, hold_note="",
+            ).update(repo_path="")
+            return not marked
+    return True
+
+
 def check_merge_worktree(task, pr_head: str) -> bool:
     """Prüft den Merge und gibt zurück, ob ein sauberer Worktree vorhanden ist."""
+    from .worker_service import WorkerRepoMissing
+
     ensure_worktree_idle(task)
     try:
         status = TaskWorktreeService().get_worktree_status(task, merge_head=pr_head)
+    except WorkerRepoMissing:
+        # Ohne Repo-Pfad kann kein Worktree entstanden sein. Ist doch einer bekannt, bleibt die Sperre.
+        status = {} if _worktree_known(task) else {"supported": True, "exists": False}
     except (OSError, subprocess.SubprocessError, requests.RequestException, ValueError):
         status = {}
     ensure_worktree_idle(task)
@@ -228,16 +263,23 @@ class TaskWorktreeService:
         if not workers:
             workers = [None]
 
-        candidates = []
+        candidates, disturbed = [], ""
         for worker in workers:
             known = worker is not None and worker.status_checked_at is not None
             if known and not supports_special(worker.capabilities, "preview"):
+                continue
+            if worker is not None and (problem := worker.config_problem):
+                if bound is not None:
+                    raise SpecialWorkerError(problem)
+                disturbed = disturbed or problem
                 continue
             client = WorkerService(worker)
             if not client.base_url:
                 continue
             candidates.append((known, client))
 
+        if not candidates and disturbed:
+            raise SpecialWorkerError(disturbed)
         if not candidates:
             if bound is not None:
                 raise MissingSpecialCapability(f"Worker {bound.name} meldet die Fähigkeit preview nicht.")
@@ -494,6 +536,14 @@ class TaskWorktreeService:
         name = res.stdout.strip()
         return name if res.returncode == 0 and name and name != "HEAD" else "main"
 
+    def _remember_repo(self, task, repo: str) -> None:
+        """Hält an einer bestehenden Bindung fest, in welchem Repo der Worktree liegt. Neue Bindungen kennen es selbst."""
+        from .models_workers import TaskWorkerBinding
+
+        worker = self.worker or worker_for_worktree(task)
+        if worker is not None and getattr(task, "pk", None):
+            TaskWorkerBinding.objects.filter(task_id=task.pk, worker=worker).exclude(repo_path=repo).update(repo_path=repo)
+
     def prepare_worktree(self, task, repo_path_override: Optional[str] = None) -> Dict[str, Any]:
         raw_repo = self._raw_repo_path(task, repo_path_override)
         repo_path = self._resolve_repo_path(task, repo_path_override)
@@ -512,6 +562,8 @@ class TaskWorktreeService:
                     timeout=90,
                 )
                 if remote is not None:
+                    if remote.get("supported") and remote.get("worktree_path"):
+                        self._remember_repo(task, raw_repo)
                     return remote
             return {
                 "supported": False,

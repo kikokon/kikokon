@@ -627,6 +627,8 @@ export interface Project {
   description: string;
   git_url: string;
   repo_path?: string;
+  /** Hinweis, wenn Projekt und Hauptanwendung verschiedene Repo-Pfade nennen; leer = kein Unterschied. */
+  repo_path_hint?: string;
   status: 'IDEA' | 'PLANNING' | 'ACTIVE' | 'OPERATION' | 'ARCHIVED';
   portfolio_prio?: 'LOW' | 'MEDIUM' | 'HIGH' | 'STRATEGIC';
   allocated_budget_sp?: number;
@@ -1455,7 +1457,7 @@ export interface ManagedWorker extends Omit<WorkerSettingsInput, 'token'> {
   position: number;
   token_set: boolean;
   token_set_at: string | null;
-  /** Profil „organisation“: Grund, warum hier kein KI-Lauf startet, sonst leer (TW-820). */
+  /** Grund, warum hier kein KI-Lauf startet (Adresse, Token, Zugangsart), sonst leer (TW-806, TW-820). */
   access_refusal?: string;
   /** Der Worker antwortet, lehnt das gespeicherte Token aber ab (TW-857). */
   token_rejected?: boolean;
@@ -1535,6 +1537,9 @@ export interface SystemSettings {
   ai_cli_idle_exit_seconds?: number;
   /** Abstand der Kontingent-Abfrage von Codex in Minuten, 0 = aus. */
   codex_quota_interval_minutes?: number;
+  login_address_limit?: number;
+  login_pair_limit?: number;
+  login_window_seconds?: number;
   repo_context_max_bytes?: number;
   overlap_check_enabled: boolean;
   overlap_allow_parallel: boolean;

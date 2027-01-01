@@ -1,7 +1,6 @@
 """TW-390: Rolle fest an Token und Sitzung binden."""
 import importlib
 import json
-from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.conf import settings
@@ -19,7 +18,6 @@ USER_PASSWORD = "-".join(("nutzer", "passwort"))
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="")
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class TokenAndSessionRoleBindingTests(TestCase):
     def setUp(self):
         self.factory = RequestFactory()

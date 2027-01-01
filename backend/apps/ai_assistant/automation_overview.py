@@ -345,8 +345,8 @@ def _worker_card(worker, slots):
     if worker.busy_until_next_status:
         occupied = max(occupied, worker.max_parallel)
     return {
-        "name": worker.name, "operating_state": worker.operating_state, "reachable": worker.reachable,
-        "token_rejected": worker.token_rejected,
+        "name": worker.name, "operating_state": worker.operating_state, "reachable": worker.answers,
+        "token_rejected": worker.rejects_token,
         "status_checked_at": worker.status_checked_at,
         "max_parallel": worker.max_parallel, "occupied": occupied,
         "running": [], "waiting": [], "hidden": 0, "events": [], "messages": [],

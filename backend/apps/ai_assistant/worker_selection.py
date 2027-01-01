@@ -27,14 +27,19 @@ class MissingSpecialCapability(SpecialWorkerError):
 class WorkerClosed(ValueError):
     """Alle infrage kommenden Worker werden geleert oder sind absichtlich ausgeschaltet."""
 
-    def __init__(self, workers):
-        super().__init__(closed_message(workers))
+    def __init__(self, workers, problem=""):
+        super().__init__(closed_message(workers, problem))
         self.workers = workers
 
 
-def closed_message(workers):
+def first_config_problem(workers):
+    return next((problem for worker in workers if (problem := worker.config_problem)), "")
+
+
+def closed_message(workers, problem=""):
     names = ", ".join(worker.closed_note() for worker in workers)
-    return f"Kein Worker nimmt neue Läufe an: {names}."
+    message = f"Kein Worker nimmt neue Läufe an: {names}."
+    return f"{message} {problem}" if problem else message
 
 
 def supports_special(capabilities, capability):
@@ -64,6 +69,7 @@ def special_worker(capability, *, bound=None, client=None, wake=True, timeout=1.
             workers = [None]  # Bestehende Konfiguration über WORKER_HOST.
     unconfirmed = False
     unconfirmed_wake = ""
+    disturbed = ""
     closed = []
     # Schlafen und Aktualisieren sind keine neue Arbeit und bleiben beim Leeren erlaubt.
     maintenance = capability in {"sleep", "self_update"}
@@ -78,6 +84,11 @@ def special_worker(capability, *, bound=None, client=None, wake=True, timeout=1.
                 # Kein anderer Worker darf den Stand für diesen bestätigen. Der Auftrag bleibt offen.
                 raise SpecialWorkerError(f"{worker.closed_note()}.", sleeping=True)
             closed.append(worker)
+            continue
+        if worker is not None and (problem := worker.config_problem):
+            if bound is not None or capability == "self_update":
+                raise SpecialWorkerError(problem, sleeping=capability == "self_update")
+            disturbed = disturbed or problem
             continue
         candidate = client or WorkerService(worker)
         if not candidate.base_url:
@@ -128,7 +139,9 @@ def special_worker(capability, *, bound=None, client=None, wake=True, timeout=1.
             from . import worker_scaling
 
             worker_scaling.request(closed)
-        raise SpecialWorkerError(closed_message(closed), sleeping=True)
+        raise SpecialWorkerError(closed_message(closed, disturbed), sleeping=True)
+    if disturbed:
+        raise SpecialWorkerError(disturbed)
     if bound is not None:
         raise MissingSpecialCapability(f"Worker {bound.name} meldet die Fähigkeit {capability} nicht.")
     raise MissingSpecialCapability(f"Kein Worker meldet die Fähigkeit {capability}.")
@@ -194,7 +207,7 @@ def assigned_workers(project_id, workers):
 
 def refusal_for(worker, entry):
     """Prüfläufe rufen kein Modell auf und sind von der Zugangsart unabhängig (TW-820)."""
-    return "" if entry.required_capability == "verify" else worker.access_refusal
+    return worker.config_problem if entry.required_capability == "verify" else worker.access_refusal
 
 
 def accepts_entry(worker, entry):
@@ -212,11 +225,12 @@ def held_reason(entry, workers):
     refused = [worker for worker in matching if refusal_for(worker, entry)]
     if entry.worker_bound and entry.worker_id:
         if refused:
-            return f"Der gebundene Worker {matching[0].name} wartet. {matching[0].access_refusal}"
+            return f"Der gebundene Worker {matching[0].name} wartet. {refusal_for(matching[0], entry)}"
         return f"Der gebundene Worker {matching[0].closed_note()}. Der Lauf wartet, bis er wieder läuft."
     if len(refused) == len(matching):
-        return f"Kein passender Worker: {refused[0].access_refusal}"
-    return closed_message([worker for worker in matching if worker not in refused])
+        return f"Kein passender Worker: {refusal_for(refused[0], entry)}"
+    closed = [worker for worker in matching if worker not in refused]
+    return closed_message(closed, first_config_problem(refused))
 
 
 def compatible_workers(entry, workers):
@@ -230,8 +244,9 @@ def compatible_workers(entry, workers):
                 continue
         elif assigned and worker.pk not in assigned:
             continue
+        # Ein nie geprüfter Worker mit gestörter Konfiguration zählt mit, damit sein Problem als Wartegrund erscheint.
         unknown = (worker.status_checked_at is None and not worker.capabilities
-                   and (worker.reachable is False or entry.worker_bound))
+                   and (worker.reachable is False or entry.worker_bound or worker.config_problem))
         if not unknown and not required.issubset(worker.capabilities):
             continue
         result.append(worker)

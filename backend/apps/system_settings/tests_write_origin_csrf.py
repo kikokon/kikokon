@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 from pathlib import Path
-from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -48,7 +47,6 @@ EXPECTED_MULTIPART_ENDPOINTS = {
     CORS_ALLOWED_ORIGINS=[],
     CSRF_TRUSTED_ORIGINS=[],
 )
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class WriteOriginJsonCsrfTests(TestCase):
     def setUp(self):
         write_protection.complete_initial_setup("admin", ADMIN_PW)

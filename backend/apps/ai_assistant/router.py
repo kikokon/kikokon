@@ -47,7 +47,7 @@ from apps.ai_assistant.followups import (
     parse_followups,
 )
 from apps.ai_assistant.models import PromptLog, AgentExecutionRun, Worker, WorkerQueueEntry
-from apps.ai_assistant.models_workers import WorkerAddressNotAllowed
+from apps.ai_assistant.models_workers import WorkerConfigurationError
 from apps.ai_assistant.schemas import (
     OllamaStatusOut,
     PromptExecuteIn,
@@ -1289,6 +1289,9 @@ def _resume_run_async(run_id) -> None:
                 observation="poll", poll_heartbeat_at=timezone.now(),
             )
             return
+        if data is None and isinstance(exc, WorkerConfigurationError):  # Der Job auf dem Worker läuft weiter.
+            _finish_worker_run(run_id, {"unconfirmed": True, "error": str(exc)}, {})
+            return
         _fail_run(run_id, cli_val, exc)
     finally:
         worker_queue.finish(run_id)
@@ -1516,19 +1519,17 @@ def _header_status(worker: WorkerService) -> dict:
 def get_worker_status(request, worker_id: int | None = None):
     """Prüft den Wach-/Schlafstatus (ACPI S3), Temperatur und CLI-Login des Workers."""
     from apps.system_settings.models import SystemSettings
-    from config.profiles import organisation_hint
 
     worker = get_object_or_404(Worker, pk=worker_id) if worker_id is not None else None
     try:
         return _header_status(WorkerService(worker))
-    except ValidationError:
+    except ValidationError as exc:
         return {
             "is_awake": False, "agent_reachable": False, "host_reachable": False,
             "host": "", "mac": "", "disconnected": SystemSettings.worker_is_disconnected(),
             "always_on": bool(getattr(worker or Worker.objects.first(), "always_on", False)),
             "operating_state": getattr(worker or Worker.objects.first(), "operating_state", "ACTIVE"),
-            "status_detail": "Worker nicht erreichbar. Die Worker-Adresse ist nicht freigegeben."
-            + organisation_hint("WORKER_ALLOWED_URLS"),
+            "status_detail": "Worker nicht erreichbar. " + " ".join(exc.messages),
         }
 
 
@@ -1556,7 +1557,10 @@ def get_worker_models(request, cli: str, refresh: bool = False, worker_id: int |
             worker = worker_queue.worker_for_new_run()
         except worker_selection.WorkerClosed:
             pass  # Ein geleerter Worker nennt seine Modelle weiter, ein ausgeschalteter den Grund.
-    return WorkerService(worker).list_models(cli, refresh=refresh)
+    try:
+        return WorkerService(worker).list_models(cli, refresh=refresh)
+    except WorkerConfigurationError as exc:
+        return {"cli": cli, "models": [], "default": "", "supported": False, "error": str(exc)}
 
 
 PROFILE_TEST_PROMPT = "Antworte nur mit dem Wort ok."
@@ -1961,8 +1965,8 @@ def get_task_worktree_status(request, task_id: UUID):
     task = get_object_or_404(Task.objects.select_related("project"), id=task_id)
     try:
         outage = WorkerService(worker_for_worktree(task)).polled_outage()
-    except WorkerAddressNotAllowed:
-        outage = ""  # Ohne Freigabe fragt auch der Worktree-Dienst nicht an und meldet das selbst.
+    except WorkerConfigurationError as exc:
+        outage = str(exc)
     if outage:
         return {"supported": False, "exists": False, "message": outage}
     return TaskWorktreeService().get_worktree_status(task)
@@ -3303,7 +3307,10 @@ def cancel_run(run: AgentExecutionRun, actor: str, *, orphaned: bool = False):
         return {"cancelled": False, "state": "ALREADY_FINISHED", "message": msg, "run": run}
 
     if run.worker_job_id:
-        worker_res = WorkerService(run.worker).cancel_job(run.worker_job_id)
+        try:
+            worker_res = WorkerService(run.worker).cancel_job(run.worker_job_id)
+        except WorkerConfigurationError as exc:
+            worker_res = {"outcome": "UNREACHABLE", "error": str(exc)}
         outcome = worker_res.get("outcome")
         if outcome == "NOT_FOUND":
             logging.getLogger("kikokon.api").info(

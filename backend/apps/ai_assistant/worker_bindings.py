@@ -26,7 +26,7 @@ from .models import AgentExecutionRun, RetiredWorktree, TaskWorkerBinding, Worke
 from .models_preview import PreviewSlot, PreviewWorker
 from .models_workers import WorkerDirectRun
 from .sandbox_service import WORKTREE_DIRS, TaskWorktreeService, worker_for_worktree
-from .worker_service import WorkerRepoError, is_cli_worker_enabled
+from .worker_service import WorkerRepoError, WorkerRepoMissing, is_cli_worker_enabled, worker_repo_path
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,16 @@ def unpublished_state(binding, *, validity=None) -> str:
     if binding.checked_at is None or binding.checked_at <= timezone.now() - (validity or _validity()):
         return UNKNOWN
     return binding.unpublished
+
+
+def repo_for(worker, task, **options) -> str | None:
+    """Repo für die Bindung: leer ohne eingerichteten Pfad, None bei einem ungültigen."""
+    try:
+        return worker_repo_path(worker, task, **options)
+    except WorkerRepoMissing:
+        return ""
+    except WorkerRepoError:
+        return None
 
 
 # --- Schreibzugriffe und Läufe -------------------------------------------------------------------
@@ -221,6 +231,12 @@ def _settle(claim, state, *, confirmed=False, reachable=True, note="", wrote=Fal
         fields["hold_note"] = note[:300]
     elif trusted:
         fields["hold_note"] = ""
+        # Der Worktree ist weg, der nächste entsteht im eingestellten Repo.
+        fields["repo_path"] = ""
+        if not _has_open_runs(binding.task_id):
+            AgentExecutionRun.objects.filter(
+                task_id=binding.task_id, worker=claim.worker, worktree_path__isnull=False,
+            ).exclude(worktree_path="").update(worktree_path=None)
     if state == GONE:
         state = NO if trusted else UNKNOWN
     if not reachable:
@@ -271,7 +287,9 @@ def _targets(service, task, worker):
     ).exclude(worktree_path="").order_by().values_list("worktree_path", flat=True).distinct()
     targets = {_recorded_target(path, slugs) for path in recorded}
     # Ohne Repo-Angaben am Projekt konnte dort nie ein Worktree entstehen.
-    if any(task_repo(task)):
+    if any(task_repo(task)) or TaskWorkerBinding.objects.filter(
+        task=task, worker=worker, repo_path__isnull=False,
+    ).exclude(repo_path="").exists():
         try:
             repo = service._raw_repo_path(task)
         except WorkerRepoError:
@@ -379,6 +397,28 @@ def _check(claim) -> bool:
     return reachable
 
 
+def _recorded_runs(task, service) -> list:
+    """Läufe, die auf genau den Worktree verweisen, den `service` verwirft."""
+    runs = AgentExecutionRun.objects.filter(task_id=task.pk, worktree_path__isnull=False).exclude(worktree_path="")
+    if not runs.exists():
+        return []
+    try:
+        target = Target(service._raw_repo_path(task), service._task_slug(task))
+    except WorkerRepoError:
+        return []
+    slugs = _slugs(service, task)
+    rows = runs.filter(Q(worker=service._worker_client(task).worker) | Q(worker__isnull=True))
+    return [pk for pk, path in rows.values_list("pk", "worktree_path") if _recorded_target(path, slugs) == target]
+
+
+@worker_queue.queue_transaction
+def _forget_worktree(task_id, run_ids) -> None:
+    """Nach dem Verwerfen ohne Bindung. Mit neuer Bindung oder offenem Lauf kann wieder ein Worktree entstehen."""
+    worker_queue.lock_queue()
+    if not TaskWorkerBinding.objects.filter(task_id=task_id).exists() and not _has_open_runs(task_id):
+        AgentExecutionRun.objects.filter(pk__in=run_ids).update(worktree_path=None)
+
+
 def clean_up(task, service, *, explicit=False, **options) -> dict:
     """Verwirft den Worktree über `service` und löst danach die Bindung, falls der Worker das bestätigt.
 
@@ -389,7 +429,11 @@ def clean_up(task, service, *, explicit=False, **options) -> dict:
     claim = _claim(binding_id) if binding_id else None
     if claim is None:
         # Ohne Bindung, während eines Laufs oder während eines anderen Aufräumens bleibt es beim bisherigen Weg.
-        return service.discard_worktree(task, **options)
+        recorded = [] if binding_id else _recorded_runs(task, service)
+        result = service.discard_worktree(task, **options)
+        if recorded and isinstance(result, dict) and result.get("success") is True:
+            _forget_worktree(task.pk, recorded)
+        return result
     try:
         service.cleaning = True
         result = service.discard_worktree(task, **options)

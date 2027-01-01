@@ -113,7 +113,9 @@ def bind_task(task, worker, *, run=None):
 
     lock_queue()
     _, created = TaskWorkerBinding.objects.get_or_create(
-        task=task, defaults={"worker": worker, "source_run": run},
+        task=task, defaults={
+            "worker": worker, "source_run": run, "repo_path": lambda: worker_bindings.repo_for(worker, task),
+        },
     )
     if not created:
         worker_bindings.invalidate(task.pk)
@@ -318,7 +320,7 @@ def _direct_target(workers, client, *, cli, task, project, ai=False):
 
     def usable(worker):
         # Nur KI-Aufrufe (mit `cli` oder `ai`) hängen an der Zugangsart (TW-820).
-        return not ((cli or ai) and worker.access_refusal)
+        return not (worker.access_refusal if cli or ai else worker.config_problem)
 
     open_for_run = current.accepts_run(bound=bound)
     if open_for_run and (usable(current) or client.explicit_worker is not None):
@@ -337,7 +339,7 @@ def _direct_target(workers, client, *, cli, task, project, ai=False):
         refused = [worker for worker in allowed if worker.accepts_run() and not usable(worker)]
         if not closed and refused:
             return refused[0]
-        raise worker_selection.WorkerClosed(closed or [current])
+        raise worker_selection.WorkerClosed(closed or [current], worker_selection.first_config_problem(refused))
     # sorted ist stabil: Unter gleich erreichbaren Workern gilt die eingestellte Reihenfolge.
     return sorted(accepting, key=lambda worker: worker.reachable is False)[0]
 
@@ -411,12 +413,15 @@ def worker_for_new_run(project=None, *, start=False, ai=False):
     """Ersatz für den ersten Worker, falls er nichts Neues annimmt. None lässt die bisherige Wahl bestehen.
 
     `start`: Der Aufrufer will jetzt arbeiten, nicht nur anzeigen. Ein automatisch ausgeschalteter Worker startet dafür.
+    Ein Worker mit gesperrter Adresse oder unlesbarem Token zählt immer wie ein geschlossener (TW-806).
     `ai`: Es folgt ein KI-Lauf. Ein abgelehnter Worker zählt dann wie ein geschlossener (TW-820).
     """
     from . import worker_scaling
 
     workers = list(Worker.objects.prefetch_related("projects"))
-    if not workers or (workers[0].accepts_run() and not (ai and workers[0].access_refusal)):
+    if not workers or (workers[0].accepts_run() and not (
+        workers[0].access_refusal if ai else workers[0].config_problem
+    )):
         return None
     try:
         return _direct_target(workers, WorkerService(), cli="", task=None, project=project, ai=ai)

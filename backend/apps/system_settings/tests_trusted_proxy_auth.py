@@ -2,7 +2,6 @@
 import json
 import re
 from pathlib import Path
-from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -57,7 +56,6 @@ class TrustedProxyAuthTests(TestCase):
         self.assertEqual(res.status_code, 401)
 
     @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=[])
-    @patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
     def test_without_trusted_proxies_forwarded_headers_cannot_bypass_write_protection(self):
         res = self._post(self.client, "/api/v1/auth/setup", {"username": "admin", "password": PASSWORD})
         self.assertEqual(res.status_code, 200)
@@ -240,7 +238,6 @@ class TrustedProxyAuthTests(TestCase):
     # -- 4. Bestehende Browser-Anmeldung und API-Token bleiben unverändert --------------------
 
     @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=["127.0.0.1"])
-    @patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
     def test_browser_session_and_generated_api_token_work_unchanged(self):
         self.assertEqual(
             self._post(self.client, "/api/v1/auth/setup", {"username": "admin", "password": PASSWORD}).status_code,

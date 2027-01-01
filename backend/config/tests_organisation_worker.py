@@ -299,18 +299,12 @@ class OrganisationWorkerRuntimeTests(TestCase):
     def test_address_no_longer_allowed_is_named_and_health_stays_200(self):
         with override_settings(WORKER_ALLOWED_URLS=["https://other.example.org"]):
             for method, path, status in (
-                ("GET", "/ai/worker/models?cli=claude", 503),
-                ("POST", "/ai/worker/profiles/worker-claude/test", 503),
+                ("GET", "/ai/worker/models?cli=claude", 200),
+                ("POST", "/ai/worker/profiles/worker-claude/test", 200),
                 ("GET", "/ai/worker/status", 200),
             ):
                 with self.subTest(path=path):
-                    if status == 200:
-                        self._assert_named(self.call(method, path), status, "WORKER_ALLOWED_URLS")
-                        continue
-                    with self.assertLogs("kikokon.config", "WARNING") as logs:
-                        self._assert_named(self.call(method, path), status, "WORKER_ALLOWED_URLS")
-                    self.assertIn("WorkerAddressNotAllowed", logs.output[0])
-                    self.assertNotIn(ADDRESS, logs.output[0])
+                    self._assert_named(self.call(method, path), status, "WORKER_ALLOWED_URLS")
             created = self.call("POST", "/workers", {"name": "X", "address": "https://third.example.org"})
             self._assert_named(created, 422, "WORKER_ALLOWED_URLS")
             self.assertEqual(self.call("GET", "/health", auth=False).status_code, 200)
@@ -326,10 +320,10 @@ class OrganisationWorkerRuntimeTests(TestCase):
             for content in ("b" * 40, None):  # falscher Schlüssel, danach fehlende Datei
                 key_file.unlink() if content is None else key_file.write_text(content, encoding="utf-8")
                 with self.subTest(content=content):
-                    with self.assertLogs("kikokon.config", "WARNING") as logs:
+                    with self.assertLogs("apps.ai_assistant.worker_service", "WARNING") as logs:
                         self._assert_named(
-                            self.call("GET", "/ai/worker/status"), 503, "KIKOKON_SECRETS_KEY_FILE", str(directory), OWN_TOKEN)
-                    self.assertIn("SecretsKeyMissing" if content is None else "SecretDecryptError", logs.output[0])
+                            self.call("GET", "/ai/worker/status"), 200, "KIKOKON_SECRETS_KEY_FILE", str(directory), OWN_TOKEN)
+                    self.assertIn("Token nicht lesbar", logs.output[0])
                     self.assertNotIn(str(directory), logs.output[0])
                     self.assertNotIn(OWN_TOKEN, logs.output[0])
                     self.assertEqual(self.call("GET", "/health", auth=False).status_code, 200)
@@ -337,13 +331,12 @@ class OrganisationWorkerRuntimeTests(TestCase):
             replaced = self.call("PUT", f"/workers/{self.worker.pk}/token", {"token": OWN_TOKEN})
             self._assert_named(replaced, 503, "KIKOKON_SECRETS_KEY_FILE", str(directory), OWN_TOKEN)
 
-    def test_other_profiles_keep_their_messages(self):
+    def test_other_profiles_name_the_address_without_server_error(self):
         with override_settings(KIKOKON_PROFILE="heimserver", WORKER_ALLOWED_URLS=["https://other.example.org"]):
             status = self.call("GET", "/ai/worker/status").json()
-            self.assertEqual(
-                status["status_detail"], "Worker nicht erreichbar. Die Worker-Adresse ist nicht freigegeben.")
-            self.client.raise_request_exception = False
-            self.assertEqual(self.call("GET", "/ai/worker/models?cli=claude").status_code, 500)
+            self.assertTrue(status["status_detail"].startswith(
+                "Worker nicht erreichbar. Die Worker-Adresse ist nicht freigegeben."))
+            self._assert_named(self.call("GET", "/ai/worker/models?cli=claude"), 200, "WORKER_ALLOWED_URLS")
 
 
 class OrganisationWorkerExampleTests(TestCase):

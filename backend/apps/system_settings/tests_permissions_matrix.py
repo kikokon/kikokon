@@ -22,7 +22,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
-from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.test import Client, RequestFactory, TestCase, override_settings
@@ -377,7 +376,6 @@ def _silence_expected_auth_warnings():
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=[])
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class ApiPermissionsMatrixTests(TestCase):
     """Automatische Rechte-Matrix über alle registrierten Endpunkte aus `config.api`."""
 

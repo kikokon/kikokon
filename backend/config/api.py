@@ -7,7 +7,7 @@ from config.auth import KIKokonAuth, ProxyAccessDenied, enforce_operation_roles,
 from config.profiles import active_profile, organisation_hint
 from config.write_security import CsrfFailed, enforce_write_security, get_operation_multipart_policy
 from apps.tasks.release_gate import ReleaseRequiredError
-from apps.ai_assistant.models_workers import WorkerAddressNotAllowed
+from apps.ai_assistant.models_workers import WorkerConfigurationError
 from apps.ai_assistant.parallel_runs import ParallelAutomationRunError
 from apps.projects import secret_box
 from apps.tasks.router import router as tasks_router
@@ -127,7 +127,13 @@ def handle_parallel_automation_run(request, exc: ParallelAutomationRunError):
     )
 
 
-@api.exception_handler(WorkerAddressNotAllowed)
+@api.exception_handler(WorkerConfigurationError)
+def handle_worker_configuration(request, exc):
+    """Der Text nennt Worker und Abhilfe, nie Adresse, Token oder Schlüssel (TW-806)."""
+    logger.warning("Konfiguration unvollständig: %s", type(exc).__name__)
+    return api.create_response(request, {"detail": str(exc)}, status=503)
+
+
 @api.exception_handler(secret_box.SecretsKeyMissing)
 @api.exception_handler(secret_box.SecretDecryptError)
 def handle_incomplete_configuration(request, exc):
@@ -136,9 +142,7 @@ def handle_incomplete_configuration(request, exc):
         raise exc
     # Nur der Typ: Der Text der Ausnahme kann Pfade enthalten.
     logger.warning("Konfiguration unvollständig: %s", type(exc).__name__)
-    if isinstance(exc, WorkerAddressNotAllowed):
-        detail = " ".join(exc.messages)
-    elif isinstance(exc, secret_box.SecretsKeyEnvForbidden):
+    if isinstance(exc, secret_box.SecretsKeyEnvForbidden):
         detail = secret_box.ENV_KEY_FORBIDDEN_MESSAGE
     else:
         detail = "Gespeicherte Zugangsdaten sind nicht lesbar." + organisation_hint(secret_box.KEY_FILE_ENV)

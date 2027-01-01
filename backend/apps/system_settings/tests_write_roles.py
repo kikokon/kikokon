@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import uuid
 from typing import Dict, Iterable, List, Mapping, Optional
-from unittest.mock import patch
 
 from django.test import Client, RequestFactory, TestCase, override_settings
 from ninja import Router
@@ -185,7 +184,6 @@ class WriteRoleDefaultDenyAndAuditTests(TestCase):
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=[])
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class S3SensitiveEndpointRoleEnforcementTests(TestCase):
     """End-to-End HTTP-Tests für alle in Befund S3 genannten kritischen Endpunkte."""
 

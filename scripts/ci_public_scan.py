@@ -71,7 +71,7 @@ def changed_files(root: Path, base_ref: str) -> list[str]:
         raise ValueError
     base_sha = merge_base.stdout.strip()
     diff = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "--diff-filter=ACMR", "-z", base_sha],
+        ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "--diff-filter=ACMRT", "-z", base_sha],
         capture_output=True,
         text=True,
         encoding="utf-8",

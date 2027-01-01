@@ -10,6 +10,15 @@ const unauthorized = () => new Response(JSON.stringify({ detail: 'Unauthorized' 
 const ok = (data: unknown) => new Response(JSON.stringify(data), { status: 200 });
 
 describe('Schreibschutz im API-Client (7.1)', () => {
+  it('meldet bei Anmeldung und Einrichtung die Wartezeit aus Retry-After', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ detail: 'Zu viele Versuche.' }), {
+      status: 429, headers: { 'Retry-After': '12' },
+    })));
+    const data = { username: 'po-test', password: 'po-test' };
+    await expect(api.login(data)).rejects.toThrow(/12 Sekunden/);
+    await expect(api.completeInitialSetup(data)).rejects.toThrow(/12 Sekunden/);
+  });
+
   it('fragt bei einem abgelehnten schreibenden Aufruf nach der Anmeldung und wiederholt ihn genau einmal', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(ok({ id: 'task-1', title: 'Neu' }));
     vi.stubGlobal('fetch', fetchMock);

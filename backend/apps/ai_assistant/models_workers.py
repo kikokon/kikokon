@@ -15,8 +15,19 @@ from config.profiles import organisation_hint
 from . import worker_access
 
 
-class WorkerAddressNotAllowed(ValidationError):
+class WorkerConfigurationError(ValidationError):
+    """Der Worker ist falsch konfiguriert. Der Text nennt Worker und Abhilfe, nie Adresse, Token oder Schlüssel."""
+
+    def __str__(self):
+        return " ".join(self.messages)
+
+
+class WorkerAddressNotAllowed(WorkerConfigurationError):
     """Die Betriebskonfiguration gibt die Worker-Adresse nicht (mehr) frei."""
+
+
+class WorkerTokenUnreadable(WorkerConfigurationError):
+    """Das gespeicherte Token lässt sich mit dem aktuellen Schlüssel nicht lesen."""
 
 
 def validate_worker_address(value):
@@ -24,11 +35,14 @@ def validate_worker_address(value):
         raise ValidationError("Bitte eine gültige HTTP- oder HTTPS-Adresse eingeben.")
 
 
-def require_allowed_worker_address(value):
+def require_allowed_worker_address(value, name=""):
+    """`name`: Der Worker ist schon eingetragen. Die Meldung nennt dann ihn und die Abhilfe."""
     if not isinstance(value, str) or not allowed_target("worker_host", value):
-        raise WorkerAddressNotAllowed({
-            "address": "Die Worker-Adresse ist nicht freigegeben." + organisation_hint("WORKER_ALLOWED_URLS"),
-        })
+        hint = (
+            f" Betroffen ist der Worker „{name}“. Bitte seine Adresse in WORKER_ALLOWED_URLS der Betriebskonfiguration "
+            "eintragen und KIKokon neu starten oder die Adresse in der Worker-Verwaltung ändern."
+        ) if name else organisation_hint("WORKER_ALLOWED_URLS")
+        raise WorkerAddressNotAllowed({"address": "Die Worker-Adresse ist nicht freigegeben." + hint})
 
 
 class WorkerQuerySet(models.QuerySet):
@@ -109,8 +123,29 @@ class Worker(models.Model):
         return self.operating_state != self.OperatingState.ACTIVE and not self.state_automatic
 
     @property
+    def config_problem(self) -> str:
+        """Warum KIKokon diesen Worker nicht ansprechen kann (TW-806), sonst leer. Fragt ihn nicht ab."""
+        try:
+            require_allowed_worker_address(self.address, self.name)
+            self.read_token()
+        except WorkerConfigurationError as exc:
+            return str(exc)
+        return ""
+
+    @property
+    def answers(self) -> bool | None:
+        """`reachable` für Anzeigen. Bei gestörter Konfiguration ist die gespeicherte Antwort überholt."""
+        return False if self.config_problem else self.reachable
+
+    @property
+    def rejects_token(self) -> bool:
+        """`token_rejected` für Anzeigen. Eine gestörte Konfiguration geht vor, damit nur ein Grund erscheint."""
+        return self.token_rejected and not self.config_problem
+
+    @property
     def access_refusal(self) -> str:
-        return worker_access.refusal(self.access_state)
+        """Grund, warum hier kein KI-Lauf startet."""
+        return self.config_problem or worker_access.refusal(self.access_state)
 
     def accepts_run(self, *, bound: bool = False) -> bool:
         """`bound`: Die Arbeit gehört schon zu diesem Worker und wird beim Leeren noch zu Ende geführt."""
@@ -178,6 +213,22 @@ class Worker(models.Model):
 
     def get_token(self) -> str:
         return secret_box.decrypt_text(self.token_enc) if self.token_enc else ""
+
+    def read_token(self) -> str:
+        """Wie get_token(), nennt bei einem Fehler aber Worker und Abhilfe."""
+        organisation = organisation_hint(secret_box.KEY_FILE_ENV)
+        variables = secret_box.KEY_FILE_ENV if organisation else f"{secret_box.KEY_ENV} oder {secret_box.KEY_FILE_ENV}"
+        try:
+            return self.get_token()
+        except secret_box.SecretDecryptError:
+            detail = (
+                f"Der Schlüssel ({variables}) wurde vermutlich geändert. Bitte den bisherigen Schlüssel wieder eintragen "
+                "oder das Token in der Worker-Verwaltung ersetzen."
+            )
+        except (secret_box.SecretsKeyMissing, ValueError):
+            detail = f"Es fehlt ein gültiger Schlüssel ({variables}). Bitte den bisherigen Schlüssel wieder eintragen."
+        # Außerhalb des except-Blocks: Die ursprüngliche Ausnahme kann Pfade enthalten und soll in keinem Log stehen.
+        raise WorkerTokenUnreadable(f"Das Token des Workers „{self.name}“ ist nicht lesbar. {detail}")
 
 
 class WorkerRepoSetup(models.Model):
@@ -248,6 +299,8 @@ class TaskWorkerBinding(models.Model):
     cleanup_until = models.DateTimeField(null=True, blank=True)
     # Grund, warum ein fehlender Worktree allein nicht als aufgeräumt gilt.
     hold_note = models.CharField(max_length=300, blank=True, default="", db_default="")
+    # Repo, in dem der Worktree liegt. Leer: ohne Repo gearbeitet. None: unbekannt, Bindung aus einer älteren Version.
+    repo_path = models.CharField(max_length=500, null=True, blank=True)
 
 
 class RetiredWorktree(models.Model):

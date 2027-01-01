@@ -111,11 +111,15 @@ def mark_pr_merged(
         try:
             from apps.ai_assistant.models_preview import PreviewWorker
             from apps.ai_assistant.sandbox_service import TaskWorktreeService, worker_for_worktree
+            from apps.ai_assistant.worker_service import WorkerRepoMissing
 
             svc = TaskWorktreeService(auto_wake=False, worker=worker_for_worktree(task))
             slug = svc._task_slug(task)
             target = PreviewWorker.objects.select_related("worker").filter(pk=slug).first()
-            raw_repo = target.repo_path if target else svc._raw_repo_path(task)
+            try:
+                raw_repo = target.repo_path if target else svc._raw_repo_path(task)
+            except WorkerRepoMissing:
+                raw_repo = ""  # Ohne Repo-Pfad gibt es keine Vorschau
             stop_worker = target.worker if target else svc.worker
             if raw_repo:
                 transaction.on_commit(

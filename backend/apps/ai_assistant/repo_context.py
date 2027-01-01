@@ -290,6 +290,7 @@ def build_concept_repo_context(thread: Any, query: str, focus: str = "") -> str:
         return ""
 
     try:
+        from apps.ai_assistant.models_workers import WorkerConfigurationError
         from apps.ai_assistant.worker_queue import worker_for_new_run
         from apps.ai_assistant.worker_selection import WorkerClosed
         from apps.ai_assistant.worker_service import (
@@ -309,6 +310,9 @@ def build_concept_repo_context(thread: Any, query: str, focus: str = "") -> str:
                 worker = WorkerService(worker_for_new_run(ai=True))
             except WorkerClosed:
                 pass
+        if worker.worker and not worker.is_off and (problem := worker.worker.config_problem):
+            thread.repo_unavailable = problem
+            return f"=== REPO-KONTEXT ===\n{problem}"
         if worker.worker:
             repo_path = worker_repo_path(worker.worker, project=project)
             # Nur dann ist die Runde an diesen Worker gebunden. Sonst wartet sie auf einen aufnahmebereiten.
@@ -423,7 +427,7 @@ def build_concept_repo_context(thread: Any, query: str, focus: str = "") -> str:
         else:
             block += "\nQuelltext konnte nicht geladen werden; Aussagen zur Umsetzung als ungeprüft kennzeichnen."
         return block
-    except WorkerRepoError as exc:
+    except (WorkerRepoError, WorkerConfigurationError) as exc:
         thread.repo_unavailable = str(exc)
         return f"=== REPO-KONTEXT ===\n{thread.repo_unavailable}"
     except Exception as exc:

@@ -31,7 +31,6 @@ ALT_PW = _pw("alt", "pass", "2026!")
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=[])
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class AccountAuthAndFailClosedTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(title="Bestehende Aufgabe")

@@ -438,6 +438,25 @@ startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Conta
 3. **Optionaler Worker** für KI-Läufe: [KI-Worker anbinden](installation/worker.md).
 4. **Sicherung**: siehe Abschnitt 3.7.
 
+#### Fehlversuche bei der lokalen Anmeldung
+
+Unter **Einstellungen → Anwendung → Sicherheit und Konten** ändern Admins die Grenzen.
+Pro festem Zeitfenster von 15 Sekunden sind 30 Fehlversuche je Adresse und davon höchstens
+5 je Konto und Adresse möglich. Für den Einrichtungscode gelten eigene Zähler, unabhängig
+vom gewählten Kontonamen. HTTP 429 nennt die verbleibende Zeit in Sekunden (`Retry-After`).
+Abgewiesene Versuche verlängern das Fenster nicht.
+
+In der Standardinstallation zählt KIKokon alle Aufrufer unter der Adresse des mitgelieferten
+nginx. Bei IPv6 zählt jeweils das /64-Netz. Nach erfolgreicher Anmeldung oder Ersteinrichtung
+erkennt KIKokon den Browser für dieses Konto ein Jahr lang an einem signierten Cookie.
+Für ihn gilt nur ein eigener Zähler mit derselben Grenze wie für Konto und Adresse.
+Ein neuer Browser muss bei einem laufenden Angriff warten, bis wieder Versuche frei sind.
+
+Nur bei einem bereits vertrauenswürdigen Proxy aus
+`KIKOKON_TRUSTED_PROXIES` zählt die letzte Adresse in `X-Forwarded-For`. Der Proxy muss
+die tatsächliche Gegenstelle dort selbst eintragen. Keine zusätzlichen Proxys allein
+für die Begrenzung als Anmelde-Proxy freigeben.
+
 ### 3.7 Datenbank sichern
 
 **Am einfachsten mit `kikokon doctor`** ([Einrichtung](../deploy/waechter/README.md#auf-dem-docker-rechner),

@@ -486,7 +486,7 @@ def verify_setup_code(code: str) -> bool:
     return hmac.compare_digest(stored_hash, _digest(cleaned))
 
 
-def complete_initial_setup(username: str, password: str) -> Dict[str, str]:
+def complete_initial_setup(username: str, password: str) -> Dict[str, Any]:
     """Legt das erste Admin-Konto mit eigenem Passwort an, aktiviert den Schreibschutz (Standard ein) und entwertet den Einrichtungscode."""
     clean_username = (username or "").strip()
     if not USERNAME_RE.match(clean_username):
@@ -552,7 +552,7 @@ def complete_initial_setup(username: str, password: str) -> Dict[str, str]:
                 "updated_at",
             ]
         )
-    return {"username": user.username, "role": "ADMIN"}
+    return {"id": user.id, "username": user.username, "role": "ADMIN"}
 
 
 def _digest(token: str) -> str:

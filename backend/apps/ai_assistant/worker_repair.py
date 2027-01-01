@@ -20,7 +20,7 @@ from apps.tasks.models import Task
 from . import worker_bindings, worker_queue, worker_selection
 from .check_tasks import is_check_task
 from .models import AgentExecutionRun, RetiredWorktree, TaskWorkerBinding, Worker, WorkerQueueEntry
-from .models_workers import WorkerCounters
+from .models_workers import WorkerConfigurationError, WorkerCounters
 from .sandbox_service import TaskWorktreeService, worker_for_worktree
 from .worker_service import (
     JOB_START_GRACE_SECONDS, START_OPEN_SINCE, WorkerRepoError, WorkerService, is_cli_worker_enabled,
@@ -208,7 +208,9 @@ def probe_job(run, *, resume=False):
     except requests.RequestException:
         offline = True
         detail = "Worker nicht erreichbar. Der Platz bleibt belegt."
-    except (ValueError, ValidationError, secret_box.SecretDecryptError):
+    except WorkerConfigurationError as exc:
+        detail = f"{exc} Der Platz bleibt belegt."
+    except (ValueError, ValidationError):
         detail = "Jobstatus nicht abrufbar. Der Platz bleibt belegt."
     else:
         if status == 404 and open_since and timezone.now() < open_since + timedelta(seconds=JOB_START_GRACE_SECONDS):
@@ -394,7 +396,9 @@ def _rebind(original, branch, head, actor):
     cleanup = RetiredWorktree.objects.create(
         task=task, worker=old, address=old.address, repo_path=repo, branch=branch,
     )
-    TaskWorkerBinding.objects.update_or_create(task=task, defaults={"worker": target, "source_run": None})
+    TaskWorkerBinding.objects.update_or_create(task=task, defaults={
+        "worker": target, "source_run": None, "repo_path": worker_bindings.repo_for(target, task),
+    })
     entry.worker = target
     entry.restart_head = head
     entry.save(update_fields=["worker", "restart_head"])
@@ -463,12 +467,9 @@ def cleanup(cleanup_id, actor, confirmation):
     if message := worker_bindings.claim_order(old.pk):
         return {"success": True, "message": message}
     service.cleaning = True
-    if old.task:
-        result = service.discard_worktree(old.task, repo_path_override=old.repo_path)
-    else:
-        result = service._call_remote_worktree("discard", {
-            "repo_path": old.repo_path, "branch": old.branch, "slug": old.branch.removeprefix("ai/"),
-        })
+    result = service._call_remote_worktree("discard", {
+        "repo_path": old.repo_path, "branch": old.branch, "slug": old.branch.removeprefix("ai/"),
+    })
     worker_bindings.finish_order(old.pk, result)
     # Ein Task, der inzwischen dieselbe Nummer bekommen hat, wartet auf das Ende.
     worker_queue.dispatch()

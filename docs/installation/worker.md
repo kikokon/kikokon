@@ -148,12 +148,33 @@ zusätzlich unter *Worker hinzufügen* ein: Adresse `http://kikokon-worker:8099`
 4. Unter den Profilen je Einsatzzweck das neue Profil wählen
 5. *Änderungen speichern*, danach *Profil testen*. Der Lauf erscheint im *KI-Studio* und antwortet mit „ok“
 
+## Token wechseln
+
+Wo das Token liegt, entscheidet, wo du es wechselst:
+
+- **In der Datenbank:** Hat der Worker in der Worker-Verwaltung (*Einstellungen → Worker und Vorschauen*) ein eigenes
+  Token, wirkt ein neues `WORKER_TOKEN` im Stack nicht mehr. Trage das neue Token im Container als `KIKOKON_WORKER_TOKEN`
+  ein und starte ihn neu. Öffne danach den Worker in der Worker-Verwaltung, ersetze das Token und speichere.
+- **Im Stack:** `WORKER_TOKEN` gilt nur für den zuerst angelegten Worker, solange er in der Worker-Verwaltung kein eigenes
+  Token hat und seine Adresse mit dem `WORKER_HOST` des Stacks übereinstimmt. Ändere es im Stack und im Container auf
+  denselben Wert und starte beide neu.
+
+Jeder weitere Worker braucht ein eigenes Token in der Worker-Verwaltung. Ohne eigenes Token lehnt er mit HTTP 401 ab.
+
+Warte vorher, bis kein Lauf mehr auf dem Worker arbeitet. Bis beide Seiten dasselbe Token haben, lehnt er alle Aufträge ab.
+
+KIKokon verschlüsselt gespeicherte Tokens mit `KIKOKON_SECRETS_KEY` oder der Datei aus `KIKOKON_SECRETS_KEY_FILE`. Ändert sich
+dieser Schlüssel oder fehlt er, sind sie nicht mehr lesbar. Trage dann den bisherigen Schlüssel wieder ein. Ist er verloren,
+hinterlege einen neuen und ersetze danach das Token jedes Workers in der Worker-Verwaltung. Andere Worker arbeiten so lange weiter.
+
 ## Wenn etwas nicht geht
 
 | Anzeige | Ursache und Abhilfe |
 | :--- | :--- |
 | Worker nicht erreichbar | Bei Compose URL, Port, Freigabe und Bindung prüfen. Im gemeinsamen Docker-Netz `WORKER_HOST` prüfen |
-| Worker lehnt ab (401) | `WORKER_TOKEN` und `KIKOKON_WORKER_TOKEN` sind verschieden |
+| Worker lehnt ab (401) | `WORKER_TOKEN` und `KIKOKON_WORKER_TOKEN` sind verschieden. Hat der Worker ein eigenes Token in der Worker-Verwaltung, gilt dieses. Weitere Worker brauchen immer ein eigenes ([Token wechseln](#token-wechseln)) |
+| „Das Token des Workers … ist nicht lesbar“ | `KIKOKON_SECRETS_KEY` wurde geändert oder fehlt ([Token wechseln](#token-wechseln)) |
+| „Die Worker-Adresse ist nicht freigegeben“ | Die Adresse in `WORKER_ALLOWED_URLS` eintragen und KIKokon neu starten |
 | „Dieser Worker führt diesen Agenten nicht aus“ | Ein aktives Profil nutzt einen Agenten, den der Container nicht hat (Schritt 6.3) |
 | Der Lauf hängt oder endet mit einem Anbieterfehler | Das Containerprotokoll nennt den Anbieter und den Fehler |
 | Der Container endet mit „ist nicht beschreibbar“ | Der Datenträger unter `/work` gehört einem anderen Benutzer. Die Meldung nennt Ordner, Benutzer-ID und Gruppe ([Benutzer und Datenträger](../../worker/README.md#benutzer-und-datenträger)) |

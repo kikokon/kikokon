@@ -105,6 +105,9 @@ class SystemSettings(models.Model):
     ai_cli_idle_exit_seconds = models.PositiveIntegerField(default=90)
     # Abstand, in dem ein Worker das Kontingent von Codex im Hintergrund abfragt, dazu nach jedem Codex-Lauf (0 = aus)
     codex_quota_interval_minutes = models.PositiveIntegerField(default=10, db_default=10)
+    login_address_limit = models.PositiveIntegerField(default=30, db_default=30)
+    login_pair_limit = models.PositiveIntegerField(default=5, db_default=5)
+    login_window_seconds = models.PositiveIntegerField(default=15, db_default=15)
     # So viele Byte genannter Dateien gibt der Worker einem lesenden Lauf im Repo höchstens mit (TW-828)
     repo_context_max_bytes = models.PositiveIntegerField(default=60_000, db_default=60_000)
     # Überschneidungsprüfung: vor „In Arbeit“ prüfen, ob andere laufende Tasks denselben Code ändern
@@ -304,6 +307,9 @@ class SystemSettings(models.Model):
             'forgejo_mergeable_wait_seconds': 20,
             'ai_cli_idle_exit_seconds': 90,
             'codex_quota_interval_minutes': 10,
+            'login_address_limit': 30,
+            'login_pair_limit': 5,
+            'login_window_seconds': 15,
             'repo_context_max_bytes': 60_000,
             'overlap_check_enabled': True,
             'overlap_allow_parallel': True,
@@ -400,6 +406,12 @@ class SystemSettings(models.Model):
     def codex_quota_interval(cls) -> int:
         minutes = cls.objects.filter(pk=1).values_list("codex_quota_interval_minutes", flat=True).first()
         return 10 if minutes is None else minutes
+
+
+class LoginAttempt(models.Model):
+    key = models.CharField(max_length=64, primary_key=True)
+    expires = models.BigIntegerField(db_index=True)
+    count = models.PositiveIntegerField(default=0)
 
 
 class RoleProfile(models.Model):

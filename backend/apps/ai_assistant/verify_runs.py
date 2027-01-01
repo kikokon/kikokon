@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from apps.ai_assistant import worker_queue
 from apps.ai_assistant.models import AgentExecutionRun, VerifyRun, Worker
+from apps.ai_assistant.models_workers import WorkerConfigurationError
 from apps.ai_assistant.sandbox_service import worker_for_worktree
 
 logger = logging.getLogger(__name__)
@@ -444,7 +445,9 @@ def _execute(run_id) -> None:
                 else worker.get_status(timeout=1.5)
             )
         if not is_agent_reachable(status):
-            _fail(run, "Der Worker ist nicht erreichbar.")
+            used = bound_worker or Worker.objects.first()
+            problem = used.config_problem if used else ""
+            _fail(run, problem or "Der Worker ist nicht erreichbar.")
             return
         from .worker_service import worker_protocol_error
 
@@ -537,7 +540,8 @@ def _execute(run_id) -> None:
             logger.warning("Prüflauf %s nicht gespeichert (%s). Er bleibt offen.", run_id, type(exc).__name__)
             return
         logger.exception("Prüflauf %s fehlgeschlagen", run_id)
-        _fail(run, f"Der Prüflauf ist abgebrochen: {exc.__class__.__name__}")
+        reason = str(exc) if isinstance(exc, WorkerConfigurationError) else type(exc).__name__
+        _fail(run, f"Der Prüflauf ist abgebrochen: {reason}")
 
 
 def _overdue(run: VerifyRun, now) -> bool:

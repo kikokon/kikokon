@@ -259,6 +259,24 @@ describe('ProjectsPage Anwendungs-Verknüpfung (TW-84)', () => {
     expect(apiMock.getPipelineStatus).toHaveBeenCalledWith({ applicationId: undefined, projectId: 'proj-linked' });
   });
 
+  it('zeigt abweichende Repo-Pfade nur am betroffenen Projekt (TW-808)', async () => {
+    const hint = 'Der Repo-Pfad des Projekts (/srv/repos/a) weicht vom Pfad der Hauptanwendung ab.';
+    apiMock.getProjectsPaged.mockResolvedValue({
+      total: 2, limit: 24, offset: 0,
+      items: [SAMPLE_PROJECTS[0], { ...SAMPLE_PROJECTS[1], repo_path_hint: hint }],
+    });
+    render(
+      <PrimeReactProvider>
+        <MemoryRouter initialEntries={['/projects']}>
+          <ProjectsPage />
+        </MemoryRouter>
+      </PrimeReactProvider>
+    );
+
+    expect((await screen.findByTestId('repo-path-hint-proj-linked')).textContent).toContain(hint);
+    expect(screen.queryByTestId('repo-path-hint-proj-plain')).toBeNull();
+  });
+
   it('öffnet per Klick auf „n Komponenten“ die SBOM-Liste; ohne Liste bleibt es bei den Kennzahlen (TW-470)', async () => {
     apiMock.getProjectsPaged.mockResolvedValue({
       total: 2,

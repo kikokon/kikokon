@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Button } from 'primereact/button';
 import { Card } from 'primereact/card';
+import { InputNumber } from 'primereact/inputnumber';
 import { Tag } from 'primereact/tag';
 import { api } from '../../api/client';
 import { useActiveProject } from '../../context/ProjectContext';
@@ -8,7 +9,7 @@ import { WriteProtectionSettings } from '../WriteProtectionSettings';
 import { SavesDirectly, useSettingsForm } from './settingsForm';
 
 export function SecuritySettings() {
-  const { lockReason, setFeedback } = useSettingsForm();
+  const { form, setForm, lockReason, setFeedback } = useSettingsForm();
   const { projects, refreshProjects } = useActiveProject();
   const [togglingSelfPause, setTogglingSelfPause] = useState(false);
 
@@ -41,6 +42,24 @@ export function SecuritySettings() {
 
   return (
     <>
+      <Card title="Lokale Anmeldung und Einrichtungscode">
+        <p>Nach zu vielen Fehlversuchen ist die nächste Prüfung erst im nächsten Zeitfenster möglich.</p>
+        <div className="flex flex-wrap gap-3">
+          {([
+            ['login_address_limit', 'Versuche je Adresse', 1, 300],
+            ['login_pair_limit', 'Versuche je Konto und Adresse', 1, 50],
+            ['login_window_seconds', 'Zeitfenster (Sekunden)', 5, 60],
+          ] as const).map(([name, label, min, max]) => (
+            <div key={name} className="flex flex-column gap-1">
+              <label htmlFor={name}>{label}</label>
+              <InputNumber
+                inputId={name} value={form[name]} min={min} max={max} allowEmpty={false}
+                onValueChange={(e) => setForm((prev) => ({ ...prev, [name]: e.value ?? prev[name] }))}
+              />
+            </div>
+          ))}
+        </div>
+      </Card>
       <SavesDirectly />
       {selfProject && (
         <Card

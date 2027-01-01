@@ -16,7 +16,6 @@ USER_PASSWORD = "-".join(("sicheres", "nutzer", "passwort"))
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="")
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class WriteProtectionTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(title="Bestehend")

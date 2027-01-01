@@ -36,7 +36,6 @@ TOKEN_ROLE_LIST = ("ADMIN", "ARCHITECT", "DEVELOPER")
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="", KIKOKON_TRUSTED_PROXIES=[])
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class InitialAdminSetupTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(title="Vorhandene Aufgabe")
@@ -178,6 +177,7 @@ class InitialAdminSetupTests(TestCase):
             REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(res.status_code, 200, res.content)
+        self.assertIn("kikokon_device", res.cookies)
         data = res.json()
         self.assertFalse(data["setup_required"])
         self.assertTrue(data["write_protection"])

@@ -191,7 +191,6 @@ class HeaderGuardTests(SimpleTestCase):
 
 
 @override_settings(INSTANCE_MODE="raspberry-pi", KIKOKON_API_TOKEN="")
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class ActorEndpointTests(TestCase):
     def setUp(self):
         user = User.objects.create_user("anna", password=PASSWORD)

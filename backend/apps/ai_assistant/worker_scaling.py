@@ -101,7 +101,11 @@ def _has_wake_path(worker) -> bool:
 
 def _unresponsive(worker, now) -> bool:
     """Eingeschaltet, hatte Zeit zum Starten und antwortet nicht. Ein schlafender Worker, den KIKokon wecken kann, zählt nicht."""
-    if worker.is_off or worker.reachable is not False:
+    if worker.is_off:
+        return False
+    if worker.config_problem:  # KIKokon kann ihn nicht ansprechen, egal was er zuletzt gemeldet hat (TW-806).
+        return True
+    if worker.reachable is not False:
         return False
     if worker.token_rejected:  # Er läuft schon, Warten hilft nicht.
         return True
@@ -200,6 +204,8 @@ def _blocked_places(plan, held, unresponsive, asleep, silent, highest) -> dict[i
             state, action = "antwortet aber nicht (schläft oder ausgefallen)", "Gerät prüfen, die Arbeit abschließen"
         elif worker not in unresponsive:
             continue
+        elif worker.config_problem:
+            state, action = "KIKokon kann ihn aber nicht ansprechen", "seine Konfiguration berichtigen"
         elif worker.token_rejected:
             state, action = "sein Token passt aber nicht", "das Token abgleichen"
         else:
@@ -235,9 +241,12 @@ def _plan(config) -> Plan:
     plan.holding = {pk for pk, reasons in held_by.items() if reasons}
     by_hand = [worker for worker in workers if worker.closed_by_hand]
     # Laufende Worker zuerst, damit keiner ohne Grund wechselt. Sonst gilt die eingestellte Reihenfolge.
+    # Einen gestörten Worker kann KIKokon nicht ansprechen: Er steht hinten und nimmt keinem gesunden den Platz.
     automatic = sorted(
         (worker for worker in workers if not worker.closed_by_hand),
-        key=lambda worker: ((ACTIVE, DRAINING, OFF).index(worker.operating_state), worker.pk in failed),
+        key=lambda worker: (
+            bool(worker.config_problem), (ACTIVE, DRAINING, OFF).index(worker.operating_state), worker.pk in failed,
+        ),
     )
     plan.on = plan.holding | {worker.pk for worker in by_hand if not worker.is_off}
     # Halten geht vor Höchstzahl. Die überzähligen nehmen aber nichts Neues mehr an, damit sie leer werden.
@@ -265,7 +274,8 @@ def _plan(config) -> Plan:
     for worker in unresponsive:
         slots[worker.pk] = 0
         plan.warnings.append(
-            f"{worker.name}: {TOKEN_REJECTED_MESSAGE} Seine Plätze zählen nicht." if worker.token_rejected
+            f"{worker.name}: {problem} Seine Plätze zählen nicht."
+            if (problem := worker.config_problem or (TOKEN_REJECTED_MESSAGE if worker.token_rejected else ""))
             else f"{worker.name} antwortet nicht. Seine Plätze zählen nicht. Bitte Pod und Adresse prüfen."
         )
     unusable, blocked = Counter(), 0
@@ -274,7 +284,7 @@ def _plan(config) -> Plan:
         refused = [worker for worker in suitable if worker_selection.refusal_for(worker, entry)]
         usable = {worker.pk for worker in suitable if not worker.closed_by_hand and worker not in refused}
         if not usable:
-            unusable[refused[0].access_refusal if refused
+            unusable[worker_selection.refusal_for(refused[0], entry) if refused
                      else worker_selection.closed_message(suitable) if suitable
                      else "Kein Worker hat die nötige Fähigkeit."] += 1
             continue
@@ -329,7 +339,11 @@ def _plan(config) -> Plan:
         plan.warnings.append(f"Die Höchstzahl {highest} ist erreicht. Belegt von: {others}")
     if not plan.accepting:
         plan.warnings.append("Kein Worker nimmt neue Läufe an. Bitte mindestens einen auf „Normalbetrieb“ stellen.")
-    plan.warnings += [f"{_runs(count)} ohne nutzbaren Worker: {reason}" for reason, count in unusable.items()]
+    named = " ".join(plan.warnings)
+    plan.warnings += [
+        f"{_runs(count)} ohne nutzbaren Worker" + (". Der Grund steht oben." if reason in named else f": {reason}")
+        for reason, count in unusable.items()
+    ]
     if blocked:
         plan.warnings.append(f"{_runs(blocked)} über der Höchstzahl {highest}: Kein weiterer Worker darf starten.")
     _wait_for_place(plan, now, highest)

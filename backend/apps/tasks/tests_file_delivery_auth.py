@@ -3,7 +3,6 @@ import json
 import struct
 import zlib
 from pathlib import Path
-from unittest.mock import patch
 
 from django.conf import settings as django_settings
 from django.contrib.auth.models import User
@@ -38,7 +37,6 @@ def _make_png(width: int = 2, height: int = 2) -> bytes:
 PNG_BYTES = _make_png()
 
 
-@patch("apps.system_settings.auth_router.FAILED_LOGIN_DELAY_SECONDS", 0)
 class FileDeliveryAuthAndSvgHardeningTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(title="Dateischutz-Test")

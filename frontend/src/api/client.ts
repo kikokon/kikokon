@@ -144,6 +144,12 @@ async function request<T>(endpoint: string, options: RequestInit = {}, retried =
         // keep raw text
       }
     }
+    if (response.status === 429 && (endpoint === '/auth/login' || endpoint === '/auth/setup')) {
+      const seconds = Number(response.headers.get('Retry-After'));
+      if (Number.isInteger(seconds) && seconds > 0) {
+        cleanMsg = `Zu viele Versuche. Bitte in ${seconds} ${seconds === 1 ? 'Sekunde' : 'Sekunden'} erneut versuchen.`;
+      }
+    }
     if (!write && response.status === 403 && code === 'proxy_access_denied') onExpired?.(cleanMsg);
     if (write && response.status === 403 && code === 'csrf_failed' && !csrfRetried) {
       await request('/auth/status');

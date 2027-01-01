@@ -67,6 +67,7 @@ Was übrig bleibt, fehlt: `workers_configured - workers_reachable - workers_slee
 
 - dauerhaft laufende Worker, die nicht antworten, auch während sie geleert werden,
 - Worker, die antworten, das Token von KIKokon aber ablehnen, auch ohne Arbeit,
+- Worker, die KIKokon nicht ansprechen kann, weil ihre Adresse nicht freigegeben oder ihr gespeichertes Token nicht lesbar ist,
 - Worker ohne Antwort, denen Arbeit zugeteilt oder fest zugeordnet ist, und
 - alle passenden Worker ohne Antwort, wenn ein Lauf ohne Zuordnung wartet und kein passender Worker erreichbar ist. Ob ein
   Worker passt, entscheiden wie bei der Zuteilung Projektzuordnung, Fähigkeiten und Betriebszustand.

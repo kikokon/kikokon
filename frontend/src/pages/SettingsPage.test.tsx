@@ -185,6 +185,21 @@ const workers = ['A', 'B'].map((name, index) => ({
   capabilities: index === 0 ? ['jobs'] : [], cached_models: { cli: [{ id: 'test', label: `Modell ${name}` }] },
 }));
 
+it('speichert die Grenzen für Anmeldeversuche (TW-869)', async () => {
+  renderArea('anwendung/sicherheit');
+  for (const [label, value] of [
+    ['Versuche je Adresse', '20'], ['Versuche je Konto und Adresse', '4'], ['Zeitfenster (Sekunden)', '10'],
+  ]) {
+    const input = await screen.findByLabelText(label);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  }
+  fireEvent.click(screen.getByRole('button', { name: /Änderungen speichern/ }));
+  await waitFor(() => expect(MOCK_SETTINGS_VALUE.saveSettings).toHaveBeenCalledWith({
+    login_address_limit: 20, login_pair_limit: 4, login_window_seconds: 10,
+  }));
+});
+
 describe('Worker-Verwaltung (TW-628)', () => {
   it('speichert den Schalter je Worker', async () => {
     apiMock.saveWorker.mockResolvedValueOnce({ ...workers[0], auto_ensure_repo: true });

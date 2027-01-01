@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand
 from django.db import Error, connection
 from django.db.migrations.exceptions import InconsistentMigrationHistory, NodeNotFoundError
@@ -59,7 +60,10 @@ def worker_status():
     client = WorkerService()
     if client.is_off is True:
         return point("worker", "Worker absichtlich ausgeschaltet")
-    status = client.get_status()
+    try:
+        status = client.get_status()
+    except ValidationError:  # Adresse nicht (mehr) freigegeben
+        status = {}
     if is_agent_reachable(status):
         return point("worker", "Worker-Agent erreichbar")
     if status.get("token_rejected"):

@@ -10,6 +10,7 @@ import { Tag } from 'primereact/tag';
 import { Dialog } from 'primereact/dialog';
 import { InputText } from 'primereact/inputtext';
 import { Checkbox } from 'primereact/checkbox';
+import { Message } from 'primereact/message';
 import { IconField } from 'primereact/iconfield';
 import { InputIcon } from 'primereact/inputicon';
 import { InputTextarea } from 'primereact/inputtextarea';
@@ -578,7 +579,8 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
                 onChange={(e) => setForm({ ...form, repo_path: e.target.value })}
               />
               <small className="text-500 block mt-1">
-                Pfad am Worker für KI-Code-Kontext &amp; Vier-Augen-Audit.
+                Pfad am Worker für KI-Code-Kontext &amp; Vier-Augen-Audit. Hat die Hauptanwendung einen eigenen Pfad,
+                gilt für Tasks dieser.
               </small>
             </div>
 
@@ -1338,6 +1340,11 @@ export const ProjectsPage: React.FC = () => {
                       <i className="pi pi-github mr-1 flex-shrink-0" />
                       <span className="truncate">{project.git_url}</span>
                     </a>
+                  )}
+                  {project.repo_path_hint && (
+                    <div className="mt-2" data-testid={`repo-path-hint-${project.id}`}>
+                      <Message severity="warn" text={project.repo_path_hint} className="w-full justify-content-start text-xs" />
+                    </div>
                   )}
                   {project.applications && project.applications.length > 0 && (
                     <div

@@ -64,6 +64,9 @@ class SystemSettingsOut(Schema):
     forgejo_mergeable_wait_seconds: int = 20
     ai_cli_idle_exit_seconds: int = 90
     codex_quota_interval_minutes: int = 10
+    login_address_limit: int = 30
+    login_pair_limit: int = 5
+    login_window_seconds: int = 15
     repo_context_max_bytes: int = 60_000
     overlap_check_enabled: bool = True
     overlap_allow_parallel: bool = True
@@ -201,6 +204,9 @@ class SystemSettingsIn(Schema):
     forgejo_mergeable_wait_seconds: Optional[int] = Field(None, ge=0, le=60)
     ai_cli_idle_exit_seconds: Optional[int] = Field(None, ge=0, le=3600)
     codex_quota_interval_minutes: Optional[int] = Field(None, ge=0, le=1440)
+    login_address_limit: Optional[int] = Field(None, ge=1, le=300)
+    login_pair_limit: Optional[int] = Field(None, ge=1, le=50)
+    login_window_seconds: Optional[int] = Field(None, ge=5, le=60)
     repo_context_max_bytes: Optional[int] = Field(None, ge=6_000, le=100_000)
     overlap_check_enabled: Optional[bool] = None
     overlap_allow_parallel: Optional[bool] = None

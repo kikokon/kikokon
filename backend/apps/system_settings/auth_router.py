@@ -1,12 +1,12 @@
 """Anmeldung, Ersteinrichtung, Benutzerkonten und Schreibschutz der API (Phase 7.1 / TW-565 / TW-566)."""
 import logging
 import sys
-import time
 from typing import List, Optional
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db import transaction
+from django.db import DatabaseError, transaction
+from django.http import HttpResponse, JsonResponse
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 
@@ -14,12 +14,11 @@ from config import proxy_accounts, write_protection
 from config.actor import actor_identity, actor_name
 from config.auth import KIKokonAuth, PROXY_CHECK_FAILED, ProxyAccessDenied, ROLE_ADMIN, allow_roles, require_roles, role_exempt
 from django.middleware.csrf import get_token
-from . import installations
+from . import installations, login_limit
 from .models import SystemSettings
 
 logger = logging.getLogger("kikokon.api")
 router = Router(tags=["Anmeldung & Schreibschutz"])
-FAILED_LOGIN_DELAY_SECONDS = 1.0
 ALLOWED_AUTH_MANAGEMENT_ROLES = ROLE_ADMIN
 ADMIN_ONLY_ROLES = ROLE_ADMIN
 
@@ -234,7 +233,7 @@ def auth_status(request):
 
 @router.post("/setup", auth=None, response=AuthStatusOut, exclude_none=True)
 @role_exempt("Einmalige Ersteinrichtung des Admin-Kontos (Loopback oder Einmal-Code aus Container-Log).")
-def initial_setup(request, payload: SetupIn):
+def initial_setup(request, payload: SetupIn, response: HttpResponse):
     """Ersteinrichtung (TW-565): Admin-Konto mit Passwort anlegen und Schreibschutz aktivieren.
 
     Lokal (127.0.0.1/::1 ohne fremden Proxy) direkt nutzbar; über Proxy/Netz nur mit dem einmaligen
@@ -254,30 +253,34 @@ def initial_setup(request, payload: SetupIn):
         (payload.setup_code or "").strip()
         or request.headers.get("X-KIKokon-Setup-Code", "").strip()
     )
-    if provided_code:
-        if not write_protection.verify_setup_code(provided_code):
-            time.sleep(FAILED_LOGIN_DELAY_SECONDS)
-            logger.warning("Fehlgeschlagene Ersteinrichtung: ungültiger Einrichtungscode.")
-            raise HttpError(
-                403,
-                "Einrichtungscode ungültig. Den einmaligen Code aus dem Backend-Container-Log verwenden.",
-            )
-    elif not write_protection.is_loopback_request(request):
-        time.sleep(FAILED_LOGIN_DELAY_SECONDS)
-        logger.warning("Fehlgeschlagene Ersteinrichtung von nicht-lokaler Adresse ohne Einrichtungscode.")
-        raise HttpError(
-            403,
-            "Einrichtungscode fehlt. Den einmaligen Code aus dem Backend-Container-Log (docker logs kikokon-backend) angeben.",
-        )
-
     try:
+        if provided_code or not write_protection.is_loopback_request(request):
+            reservation = login_limit.reserve(request)
+            if isinstance(reservation, JsonResponse):
+                return reservation
+            if not provided_code:
+                logger.warning("Fehlgeschlagene Ersteinrichtung von nicht-lokaler Adresse ohne Einrichtungscode.")
+                raise HttpError(
+                    403,
+                    "Einrichtungscode fehlt. Den einmaligen Code aus dem Backend-Container-Log (docker logs kikokon-backend) angeben.",
+                )
+            if not write_protection.verify_setup_code(provided_code):
+                logger.warning("Fehlgeschlagene Ersteinrichtung: ungültiger Einrichtungscode.")
+                raise HttpError(
+                    403,
+                    "Einrichtungscode ungültig. Den einmaligen Code aus dem Backend-Container-Log verwenden.",
+                )
+            login_limit.release(reservation)
         created = write_protection.complete_initial_setup(payload.username, payload.password)
+        write_protection.start_session(request, created["username"], created["role"])
+    except DatabaseError:
+        raise HttpError(503, "Ersteinrichtung derzeit nicht möglich. Bitte später erneut versuchen.")
     except write_protection.SetupAlreadyCompletedError as exc:
         raise HttpError(409, str(exc))
     except ValueError as exc:
         raise HttpError(400, str(exc))
 
-    write_protection.start_session(request, created["username"], created["role"])
+    login_limit.remember_device(response, created["id"])
     logger.warning(
         "Ersteinrichtung abgeschlossen: Admin-Konto %s angelegt, Schreibschutz aktiviert.",
         created["username"],
@@ -287,22 +290,27 @@ def initial_setup(request, payload: SetupIn):
 
 @router.post("/login", auth=None, response=AuthStatusOut, exclude_none=True)
 @role_exempt("Anmeldung mit eigenem Benutzerkonto und Passwort ohne vorherige Sitzung.")
-def login(request, payload: LoginIn):
+def login(request, payload: LoginIn, response: HttpResponse):
     """Meldet ein aktives Benutzerkonto mit eigenem Passwort an. Die Rolle kommt fest aus dem Konto."""
     from config.profiles import has_capability
 
     if has_capability("strict_auth"):  # Die Sitzung zählte ohnehin nicht. So lassen sich hier auch keine Passwörter durchprobieren.
         raise HttpError(403, "Hier gilt nur die Anmeldung über den Anmeldedienst deiner Organisation.")
     try:
+        reservation = login_limit.reserve(request, payload.username)
+        if isinstance(reservation, JsonResponse):
+            return reservation
         account = write_protection.authenticate_account(payload.username, payload.password)
+        if account is not None:
+            login_limit.release(reservation)
+            write_protection.start_session(request, account["username"], account["role"])
     except Exception:
         logger.error("Anmeldung fehlgeschlagen (Datenbank nicht lesbar – fail closed).", exc_info=True)
         raise HttpError(503, "Anmeldung derzeit nicht möglich (Datenbank nicht lesbar).")
     if account is None:
-        time.sleep(FAILED_LOGIN_DELAY_SECONDS)  # bremst das Durchprobieren
         logger.warning("Fehlgeschlagene Anmeldung für %s", (payload.username or "?")[:60])
         raise HttpError(401, "Benutzername oder Passwort stimmt nicht, oder das Konto ist gesperrt.")
-    write_protection.start_session(request, account["username"], account["role"])
+    login_limit.remember_device(response, account["id"])
     return _status(request)
 
 

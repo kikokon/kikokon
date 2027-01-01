@@ -134,7 +134,7 @@ def _worker_states() -> tuple:
     """
     workers = list(
         Worker.objects.only("always_on", "operating_state", "reachable", "capabilities", "status_checked_at",
-                            "access_state", "token_rejected")
+                            "access_state", "token_rejected", "name", "address", "token_enc")
         .prefetch_related(Prefetch("projects", Project.objects.only("pk")))
     )
     if not workers:
@@ -150,15 +150,17 @@ def _worker_counts(states, online) -> dict[str, int | None]:
     reachable = {worker.pk: worker.reachable for worker in workers if not worker.is_off}
     if isinstance(online, bool) and workers and not workers[0].is_off:
         reachable[workers[0].pk] = online  # eben gemessen, neuer als der gespeicherte Stand
-    up = {pk for pk, state in reachable.items() if state}
+    # KIKokon kann sie nicht ansprechen, egal was sie zuletzt gemeldet haben (TW-806).
+    disturbed = {worker.pk for worker in workers if not worker.is_off and worker.config_problem}
+    up = {pk for pk, state in reachable.items() if state} - disturbed
     # Ein wartender Lauf ohne Zuordnung braucht nur einen passenden Worker. Antwortet keiner, fehlen alle passenden.
     needed = needed.union(*(suitable for suitable in choices if not suitable & up))
     missing = sum(
-        not reachable[worker.pk] and (worker.pk in needed or worker.token_rejected
-                                      or (worker.always_on and reachable[worker.pk] is False))
+        worker.pk in disturbed or not reachable[worker.pk] and (
+            worker.pk in needed or worker.token_rejected or (worker.always_on and reachable[worker.pk] is False))
         for worker in workers if not worker.is_off
     )
-    rejected = sum(worker.token_rejected for worker in workers if not worker.is_off)
+    rejected = sum(worker.rejects_token for worker in workers if not worker.is_off)
     return dict(zip(WORKER_COUNTS, (len(workers), len(up), len(workers) - len(up) - missing, rejected)))
 
 
@@ -169,7 +171,7 @@ def _probe_worker_online(states=None) -> bool | str | None:
             return "disabled"  # absichtlich ausgeschaltet, kein Ausfall
         if client.always_on is True:
             # Der Hintergrundtakt fragt ihn jede Minute ab. Hier reicht die Zeit für seine längere Grenze nicht.
-            return client.worker.reachable
+            return client.worker.answers
         status = client.get_status(timeout=0.25)
         first = states[0][0] if states and states[0] else None
         if first and first.pk == client.worker_id:
