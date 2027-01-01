@@ -1,0 +1,5 @@
+embed-server --server-config=standalone.xml
+/subsystem=undertow/server=default-server/host=default-host/location=\/:remove
+# Die Beispielanwendung benötigt weder DB noch Anmeldung. Hier die anwendungsspezifische
+# Datasource und Elytron-Konfiguration vor stop-embedded-server einfügen.
+stop-embedded-server

@@ -1,0 +1,233 @@
+# Testaufbau für die Anmeldung mit echtem Keycloak (TW-798). Keine Vorlage für eine Installation: nur Wegwerfwerte, keine Ports.
+# Start, Prüfung und Aufräumen übernimmt allein tests/login/pruefen.py. Ohne dessen Werte bricht Compose hier ab.
+# oauth2-proxy, Backend und Frontend erben ihre Einstellungen aus docker/, damit genau die ausgelieferten Vorlagen geprüft werden.
+# Bind-Mounts gibt es keine: In der CI läuft Docker außerhalb des Job-Containers und sähe dessen Dateien nicht.
+name: ${KIKOKON_LOGIN_TEST_PROJECT:?Dieser Testaufbau startet nur über tests/login/pruefen.py}
+
+services:
+  # Füllt einmal die Volumes: Dateien kommen als tar über die Standardeingabe, Zertifikate entstehen hier.
+  dateien:
+    image: ${KIKOKON_LOGIN_TEST_BACKEND_IMAGE:?}
+    profiles: ["einrichten"]
+    user: "0"
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        tar -x -C /ziel
+        cd /ziel/werkzeug
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test-ca -keyout ca.key -out ca.crt 2>/dev/null
+        for name in bruecke portal.example.org fremd.example.org; do
+          openssl req -newkey rsa:2048 -nodes -subj "/O=Beispiel/CN=$$name" -keyout "$$name.key" -out "$$name.csr" 2>/dev/null
+          openssl x509 -req -in "$$name.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -out "$$name.crt" 2>/dev/null
+        done
+        rm -f ca.key ./*.csr
+        chmod -R a+rX /ziel
+    volumes:
+      - geheim:/ziel/geheim
+      - realm:/ziel/realm
+      - werkzeug:/ziel/werkzeug
+    networks: [netz]
+    mem_limit: 256m
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HTTP_PORT: "80"
+      KC_BOOTSTRAP_ADMIN_USERNAME: test-verwaltung
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KIKOKON_LOGIN_TEST_ADMIN_PASSWORD:?}
+    volumes:
+      - realm:/opt/keycloak/data/import:ro
+    networks:
+      netz:
+        aliases: [login.example.org]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/80 && printf 'GET /realms/kikokon HTTP/1.0\\r\\nHost: login.example.org\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    mem_limit: 1g
+
+  # Führt die Prüffälle aus (tests/login/faelle.py) und steht als portal.example.org vor Keycloak, ohne Adresse für Userinfo.
+  pruefer:
+    image: ${KIKOKON_LOGIN_TEST_BACKEND_IMAGE:?}
+    entrypoint: ["python", "-u", "/werkzeug/faelle.py", "--portal"]
+    command: []
+    volumes:
+      - werkzeug:/werkzeug:ro
+    networks:
+      netz:
+        aliases: [portal.example.org]
+      fremd: {}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 80), 2)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    mem_limit: 256m
+
+  # Übliche Gruppen, wie in docs/installation/organisation.md, Abschnitt 10
+  backend-standard:
+    extends:
+      file: ../../docker/docker-compose.login-proxy.yml
+      service: backend
+    image: ${KIKOKON_LOGIN_TEST_BACKEND_IMAGE:?}
+    secrets: !reset []
+    environment:
+      KIKOKON_PROFILE: organisation
+      DJANGO_SECRET_KEY: ${KIKOKON_LOGIN_TEST_DJANGO_KEY:?}
+      DJANGO_ALLOWED_HOSTS: kikokon.example.org,eins.example.org,zwei.example.org,localhost
+      CSRF_TRUSTED_ORIGINS: https://kikokon.example.org,https://eins.example.org,https://zwei.example.org
+      KIKOKON_SECRETS_KEY_FILE: /run/secrets/kikokon_secrets_key
+      KIKOKON_API_TOKEN: ${KIKOKON_LOGIN_TEST_API_TOKEN:?}
+      KIKOKON_SCALING_TOKEN: ${KIKOKON_LOGIN_TEST_SCALING_TOKEN:?}
+      WEBHOOK_SECRET: ${KIKOKON_LOGIN_TEST_WEBHOOK_SECRET:?}
+      KIKOKON_PROXY_GROUP_ROLES: kk-admins=ADMIN,kk-po=PRODUCT_OWNER,kk-dev=DEVELOPER
+      KIKOKON_PROXY_IDENTITY_HEADERS: "true"
+      KIKOKON_PROXY_CREATE_ACCOUNTS: "true"
+      SECURE_HSTS_SECONDS: "3600"
+      KIKOKON_PROXY_LOGOUT_URL: /oauth2/sign_out?rd=http%3A%2F%2Flogin.example.org%2Frealms%2Fkikokon%2Fprotocol%2Fopenid-connect%2Flogout%3Fclient_id%3Dkikokon
+    volumes:
+      - geheim:/run/secrets:ro
+      - daten-standard:/app/data
+    # Der Dienstname gilt in beiden Netzen. Die Prüfung braucht die Adresse in einem bestimmten.
+    networks:
+      netz:
+        aliases: [backend-innen]
+      fremd:
+        aliases: [backend-fremd]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/api/v1/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    mem_limit: 640m
+
+  frontend-standard:
+    extends:
+      file: ../../docker/docker-compose.login-proxy.yml
+      service: frontend
+    image: ${KIKOKON_LOGIN_TEST_FRONTEND_IMAGE:?}
+    environment:
+      BACKEND_UPSTREAM: http://backend-standard:8000
+    networks: [netz]
+    depends_on:
+      backend-standard: {condition: service_healthy, restart: true}
+    mem_limit: 128m
+
+  proxy-standard:
+    extends:
+      file: ../../docker/docker-compose.oauth2-proxy.yml
+      service: login-proxy
+    container_name: !reset null
+    restart: "no"
+    command: ["--alpha-config=/run/secrets/oauth2-proxy.yaml"]
+    environment:
+      KIKOKON_LOGIN_UPSTREAM: http://frontend-standard:80
+      OAUTH2_PROXY_COOKIE_REFRESH: ${KIKOKON_LOGIN_TEST_REFRESH:?}
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+    networks: [netz]
+    depends_on: !override
+      keycloak: {condition: service_healthy}
+      pruefer: {condition: service_healthy}
+      frontend-standard: {condition: service_started}
+    mem_limit: 64m
+
+  # Zwei Installationen für zwei Organisationen, beide am selben Portal mit Rollen wie APP_LESEN(OKZ=TEST-01)
+  backend-eins:
+    extends: {service: backend-standard}
+    secrets: !reset []
+    environment: &portal-rollen
+      KIKOKON_PROXY_ORGANISATIONS: OKZ=TEST-01,OKZ=TEST-01-*  # auch alle Abteilungen (TW-849)
+      KIKOKON_PROXY_GROUP_FORMAT: parameters
+      KIKOKON_PROXY_GROUP_ROLES: APP_ADMIN=ADMIN,APP_LESEN=DEVELOPER,APP_OFFEN()=OPERATOR
+      KIKOKON_PROXY_LOGOUT_URL: /oauth2/sign_out
+    volumes:
+      - daten-eins:/app/data
+    networks: !override [netz]
+
+  frontend-eins:
+    extends: {service: frontend-standard}
+    environment:
+      BACKEND_UPSTREAM: http://backend-eins:8000
+    depends_on: !override
+      backend-eins: {condition: service_healthy, restart: true}
+
+  proxy-eins:
+    extends: {service: proxy-standard}
+    # Wiederholt, weil Compose 2.40.3 die Marken nicht vererbt
+    container_name: !reset null
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+    environment: &portal-angaben
+      KIKOKON_LOGIN_UPSTREAM: http://frontend-eins:80
+      KIKOKON_LOGIN_ISSUER: http://portal.example.org/realms/kikokon
+      KIKOKON_LOGIN_CLIENT_ID: portal-text
+      OAUTH2_PROXY_REDIRECT_URL: https://eins.example.org/oauth2/callback
+      KIKOKON_LOGIN_SCOPE: openid
+      KIKOKON_LOGIN_CLAIM_USER: urn:example:oidc.userid
+      KIKOKON_LOGIN_CLAIM_SUBJECT: urn:example:oidc.gid
+      KIKOKON_LOGIN_CLAIM_GROUPS: urn:example:oidc.roles
+      # Immer vorhanden und keine E-Mail-Adresse. Mit der GID bräche schon oauth2-proxy ab, wenn sie fehlt, und das Backend bliebe ungeprüft.
+      KIKOKON_LOGIN_CLAIM_EMAIL: participant_id
+      KIKOKON_LOGIN_CLAIM_NAME: given_name
+      KIKOKON_LOGIN_CLAIM_LAST_NAME: family_name
+      KIKOKON_LOGIN_CLAIM_PARTICIPANT: participant_id
+    depends_on: !override
+      keycloak: {condition: service_healthy}
+      pruefer: {condition: service_healthy}
+      frontend-eins: {condition: service_started}
+
+  backend-zwei:
+    extends: {service: backend-standard}
+    secrets: !reset []
+    environment:
+      <<: *portal-rollen
+      KIKOKON_PROXY_ORGANISATIONS: OKZ=TEST-02
+      SECURE_HSTS_SECONDS: ""  # die Vorgabe: aus
+    volumes:
+      - daten-zwei:/app/data
+    networks: !override [netz]
+
+  frontend-zwei:
+    extends: {service: frontend-standard}
+    environment:
+      BACKEND_UPSTREAM: http://backend-zwei:8000
+    depends_on: !override
+      backend-zwei: {condition: service_healthy, restart: true}
+
+  proxy-zwei:
+    extends: {service: proxy-standard}
+    # Wiederholt, weil Compose 2.40.3 die Marken nicht vererbt
+    container_name: !reset null
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+    environment:
+      <<: *portal-angaben
+      KIKOKON_LOGIN_UPSTREAM: http://frontend-zwei:80
+      KIKOKON_LOGIN_CLIENT_ID: portal-liste
+      OAUTH2_PROXY_REDIRECT_URL: https://zwei.example.org/oauth2/callback
+    depends_on: !override
+      keycloak: {condition: service_healthy}
+      pruefer: {condition: service_healthy}
+      frontend-zwei: {condition: service_started}
+
+networks:
+  # Nur dieses Netz steht in KIKOKON_TRUSTED_PROXIES
+  netz: {}
+  fremd: {}
+
+volumes:
+  geheim: {}
+  realm: {}
+  werkzeug: {}
+  daten-standard: {}
+  daten-eins: {}
+  daten-zwei: {}

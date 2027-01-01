@@ -1,0 +1,4 @@
+# Forgejo setzt die FROM-Zeile mit dem geprüften Digest vor diese Anweisungen.
+COPY ROOT.war $CATALINA_HOME/webapps/ROOT.war
+EXPOSE 8080
+CMD ["catalina.sh", "run"]

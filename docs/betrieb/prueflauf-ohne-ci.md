@@ -38,5 +38,5 @@ Projekts im Worktree des Tasks aus. Ohne grünen Prüflauf hält der Merge an.
 ## Besser: eine CI im Repo
 
 Der Prüflauf ist die Rückfallebene. Eine CI prüft jeden Push, auch den von Hand.
-Vorlage für einen Minimal-Workflow: `docs/vorlagen/forgejo-minimal-ci.yml`.
+Vorlage für einen Minimal-Workflow: [`docs/vorlagen/forgejo-minimal-ci.yml`](../vorlagen/forgejo-minimal-ci.yml).
 Sobald das Repo einen CI-Status meldet, entfällt der Prüflauf von selbst.

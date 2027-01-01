@@ -1,0 +1,22 @@
+# Ergänzung für das Betriebsprofil „organisation“ (TW-847), zusammen mit docker-compose.login-proxy.yml:
+#   docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-compose.organisation.yml \
+#     -f docker/docker-compose.login-proxy.yml up -d
+# Das Profil nimmt den Schlüssel für gespeicherte Zugangsdaten nur aus einer Datei an und startet sonst nicht.
+# Schritte: docs/installation/organisation.md, Abschnitt 2.
+services:
+  backend:
+    environment:
+      - KIKOKON_PROFILE=organisation
+      # Als Umgebungsvariable verboten, deshalb hier geleert
+      - KIKOKON_SECRETS_KEY=
+      - KIKOKON_SECRETS_KEY_FILE=/run/secrets/kikokon_secrets_key
+      # Fester API-Token für den Notfall (Abschnitt 5). Leer: kein Token
+      - KIKOKON_API_TOKEN=${KIKOKON_API_TOKEN:-}
+      - KIKOKON_API_TOKEN_ROLE=${KIKOKON_API_TOKEN_ROLE:-}
+    secrets:
+      - kikokon_secrets_key
+
+secrets:
+  kikokon_secrets_key:
+    # Pfad der Schlüsseldatei auf dem Docker-Host, außerhalb des Repositories
+    file: ${KIKOKON_SECRETS_KEY_SOURCE:?Bitte KIKOKON_SECRETS_KEY_SOURCE setzen}

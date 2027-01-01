@@ -1,0 +1,2225 @@
+{
+  "uid": "kikokon-ki-laeufe",
+  "title": "KIKokon: KI-Läufe",
+  "tags": [
+    "kikokon"
+  ],
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "editable": true,
+  "templating": {
+    "list": [
+      {
+        "name": "quelle",
+        "label": "Datenquelle",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "hide": 0
+      },
+      {
+        "name": "worker",
+        "label": "Worker",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${quelle}"
+        },
+        "query": "label_values(kikokon_worker_jobs_max, worker)",
+        "refresh": 1,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Rückfragen offen",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_questions_open",
+          "legendFormat": "offen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Älteste Rückfrage wartet",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3600
+              },
+              {
+                "color": "red",
+                "value": 86400
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_question_oldest_open_age_seconds",
+          "legendFormat": "Alter",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Offene Zwischenfälle",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_incidents_unacknowledged",
+          "legendFormat": "offen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Angehaltene Läufe",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_automation_runs{state=\"halted\"}",
+          "legendFormat": "halten",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Je Task gezählt. Darunter steht, warum sie halten."
+    },
+    {
+      "id": 5,
+      "title": "Aktive Läufe",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_automation_runs{state=\"active\"}",
+          "legendFormat": "laufen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Folgetasks offen",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_followup_tasks_open",
+          "legendFormat": "offen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Von der KI bei einer Umsetzung angelegt und noch nicht erledigt."
+    },
+    {
+      "id": 7,
+      "title": "Rückfragen der KI",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_questions_asked{window=\"24h\"}",
+          "legendFormat": "24 Stunden",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_questions_asked{window=\"7d\"}",
+          "legendFormat": "7 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_questions_asked{window=\"30d\"}",
+          "legendFormat": "30 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Gestellte Rückfragen im Zeitraum, auch beantwortete."
+    },
+    {
+      "id": 8,
+      "title": "Zwischenfälle",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_incidents{window=\"24h\"}",
+          "legendFormat": "24 Stunden",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_incidents{window=\"7d\"}",
+          "legendFormat": "7 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_incidents{window=\"30d\"}",
+          "legendFormat": "30 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Befehle, die ungewollt gewirkt haben oder gesperrt wurden."
+    },
+    {
+      "id": 9,
+      "title": "Von der KI angelegte Tasks",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "text": {
+          "valueSize": 32,
+          "titleSize": 14
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_followup_tasks_created{window=\"24h\"}",
+          "legendFormat": "24 Stunden",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_followup_tasks_created{window=\"7d\"}",
+          "legendFormat": "7 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_followup_tasks_created{window=\"30d\"}",
+          "legendFormat": "30 Tage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Warum Automatikläufe gerade halten",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "Kein Lauf hält",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QUESTION"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rückfrage der KI"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QUOTA"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kontingentpause"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CI_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CI_TIMEOUT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI dauert zu lange"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "MERGE_READY"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Wartet auf Merge"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APPROVAL_STALE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Freigabe veraltet"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "MERGE_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Merge gesperrt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "INCIDENT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Zwischenfall"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CONFLICT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Konflikt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PAUSED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Not-Aus"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_WARNING"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf mit Warnung"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_CANCELLED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf abgebrochen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_ACTIVE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Anderer KI-Lauf aktiv"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_CHANGES"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Keine Änderungen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "TESTS_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tests fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VERIFY_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfung fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SECRET_FOUND"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Geheimnis gefunden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SECRET_HISTORY"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Geheimnis im Verlauf"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "OVERLAP_DECISION"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Überschneidung entscheiden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RELEASE_REQUIRED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Release fehlt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_TEST_EVIDENCE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kein Testergebnis gemeldet"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "BRANCH_DIVERGED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Zweig auseinandergelaufen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PRIVATE_REF_FOUND"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Private Bezüge gefunden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RESERVED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Für Entwickler reserviert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "STATUS"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Status passt nicht"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "STATUS_CHANGED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Status geändert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_REPO"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Repo-Pfad fehlt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ANALYSIS_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Überschneidungsprüfung fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "START_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Start gesperrt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "REWORK_UNCLEAR"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Nachbesserung nicht eindeutig"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_MISSING"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf nicht mehr vorhanden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SQUASH_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Zusammenfassen der Commits fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VERIFY_PROFILE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfprofil unklar"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task blockiert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CHECK_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfaufgabe nicht erfüllt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PUBLISH_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Freigabe fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PR_CLOSED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PR geschlossen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "FORGEJO"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Forgejo-Fehler"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "WORKER"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Worker nicht bereit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PROFILE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Worker-Profil prüfen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ERROR"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Fehler"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "showUnfilled": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sort_desc(kikokon_automation_halted)",
+          "legendFormat": "{{reason}}",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Haltegründe im Verlauf",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 70,
+            "lineWidth": 0,
+            "stacking": {
+              "mode": "normal"
+            },
+            "barAlignment": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QUESTION"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Rückfrage der KI"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QUOTA"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kontingentpause"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CI_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CI_TIMEOUT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "CI dauert zu lange"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "MERGE_READY"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Wartet auf Merge"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "APPROVAL_STALE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Freigabe veraltet"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "MERGE_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Merge gesperrt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "INCIDENT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Zwischenfall"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CONFLICT"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Konflikt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PAUSED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Not-Aus"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_WARNING"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf mit Warnung"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_CANCELLED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf abgebrochen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_ACTIVE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Anderer KI-Lauf aktiv"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_CHANGES"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Keine Änderungen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "TESTS_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tests fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VERIFY_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfung fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SECRET_FOUND"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Geheimnis gefunden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SECRET_HISTORY"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Geheimnis im Verlauf"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "OVERLAP_DECISION"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Überschneidung entscheiden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RELEASE_REQUIRED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Release fehlt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_TEST_EVIDENCE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Kein Testergebnis gemeldet"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "BRANCH_DIVERGED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Zweig auseinandergelaufen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PRIVATE_REF_FOUND"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Private Bezüge gefunden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RESERVED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Für Entwickler reserviert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "STATUS"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Status passt nicht"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "STATUS_CHANGED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task-Status geändert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "NO_REPO"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Repo-Pfad fehlt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ANALYSIS_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Überschneidungsprüfung fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "START_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Start gesperrt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "REWORK_UNCLEAR"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Nachbesserung nicht eindeutig"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RUN_MISSING"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "KI-Lauf nicht mehr vorhanden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SQUASH_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Zusammenfassen der Commits fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VERIFY_PROFILE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfprofil unklar"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Task blockiert"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CHECK_BLOCKED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Prüfaufgabe nicht erfüllt"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PUBLISH_FAILED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Freigabe fehlgeschlagen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PR_CLOSED"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "PR geschlossen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "FORGEJO"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Forgejo-Fehler"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "WORKER"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Worker nicht bereit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PROFILE"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Worker-Profil prüfen"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ERROR"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Fehler"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_automation_halted",
+          "legendFormat": "{{reason}}",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Gibt es erst ab dem Einbau der Messwerte."
+    },
+    {
+      "id": 12,
+      "title": "KI-Läufe der letzten 7 Tage",
+      "type": "bargauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Erfolgreich"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mit Warnung"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fehlgeschlagen"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Abgebrochen"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "showUnfilled": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_agent_runs{window=\"7d\",status=\"success\"}",
+          "legendFormat": "Erfolgreich",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_agent_runs{window=\"7d\",status=\"warning\"}",
+          "legendFormat": "Mit Warnung",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_agent_runs{window=\"7d\",status=\"failed\"}",
+          "legendFormat": "Fehlgeschlagen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "kikokon_agent_runs{window=\"7d\",status=\"cancelled\"}",
+          "legendFormat": "Abgebrochen",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Gezählt nach dem Zeitpunkt der Anlage."
+    },
+    {
+      "id": 13,
+      "title": "Letzte 24 Stunden, gleitend",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rückfragen"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Angelegte Tasks"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Zwischenfälle"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_questions_asked{window=\"24h\"}",
+          "legendFormat": "Rückfragen",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_followup_tasks_created{window=\"24h\"}",
+          "legendFormat": "Angelegte Tasks",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_incidents{window=\"24h\"}",
+          "legendFormat": "Zwischenfälle",
+          "instant": false,
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ],
+      "description": "Jeder Punkt zählt die 24 Stunden davor."
+    },
+    {
+      "id": 14,
+      "title": "Worker $worker",
+      "type": "stat",
+      "repeat": "worker",
+      "repeatDirection": "h",
+      "maxPerRow": 2,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "Unbekannt"
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byFrameRefID", "options": "A" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": { "text": "Nein" },
+                      "1": { "text": "Ja" }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "I" },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": { "text": "Nein" },
+                      "1": { "text": "Ja" }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byFrameRefID", "options": "E" },
+            "properties": [
+              { "id": "unit", "value": "s" }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": { "calcs": ["lastNotNull"] },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_worker_up{worker=\"$worker\"}",
+          "legendFormat": "Erreichbar",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_worker_jobs_running{worker=\"$worker\"}",
+          "legendFormat": "Offene Jobs",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "expr": "kikokon_worker_jobs_max{worker=\"$worker\"}",
+          "legendFormat": "Max. parallel",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "expr": "kikokon_worker_queue_length{worker=\"$worker\"}",
+          "legendFormat": "Wartend",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "expr": "kikokon_worker_queue_oldest_age_seconds{worker=\"$worker\"}",
+          "legendFormat": "Ältester Job",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "F",
+          "expr": "kikokon_worker_wake_attempts_total{worker=\"$worker\"}",
+          "legendFormat": "Weckversuche",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "G",
+          "expr": "kikokon_worker_http_409_total{worker=\"$worker\"}",
+          "legendFormat": "HTTP 409",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "H",
+          "expr": "kikokon_worker_repairs_total{worker=\"$worker\"}",
+          "legendFormat": "Reparaturen",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "I",
+          "expr": "kikokon_worker_always_on{worker=\"$worker\"}",
+          "legendFormat": "Läuft dauerhaft",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "Wartende Jobs mit Zuordnung zu diesem Worker. Weckversuche, HTTP 409 und Reparaturen sind fortlaufende Zähler."
+    }
+  ]
+}

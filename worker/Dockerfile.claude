@@ -1,0 +1,20 @@
+# Kern-Worker mit Claude Code für das eigene Abo. Es gibt dafür kein fertiges Image: Beim Bau wird das unveränderte
+# Programm von Anthropic geladen, es gelten deren Bedingungen. Grundlage ist eines der beiden anderen Images. Bau aus diesem Ordner:
+#   docker build -t kikokon-worker:claude --build-context kern=docker-image://kikokon-worker:werkzeuge -f Dockerfile.claude .
+# Nach jeder neuen Version müssen die Diebstahl-Proben laufen, siehe README.md.
+
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS claude
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) arch=x64; sum=8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa ;; \
+        arm64) arch=arm64; sum=c8cb45c2b0d99c8ff8c8d5c82bee3164a367da500de74635afb656278edf8588 ;; \
+        *) echo "Nicht unterstützt: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /claude "https://downloads.claude.ai/claude-code-releases/2.1.352/linux-$arch/claude"; \
+    echo "$sum  /claude" | sha256sum -c -
+
+FROM kern
+# Nur ausführbar, nicht lesbar: So kommt kein Befehl des Modells an die Anmeldung im laufenden Programm.
+COPY --from=claude --chown=root:root --chmod=0111 /claude /usr/local/bin/claude

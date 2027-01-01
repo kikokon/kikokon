@@ -1,0 +1,4 @@
+{
+  "$comment": "Bekannte, bewertete Sicherheitsausnahmen fuer pip-audit und npm audit (TW-397). Jeder Eintrag benoetigt: id (z. B. GHSA-..., CVE-..., PYSEC-..., NPM-...), ecosystem ('pip' oder 'npm') und reason (fachliche Risikobewertung). Optional: package (Paketname), expires (YYYY-MM-DD), reviewed_by, ticket. Abgelaufene oder unbegruendete Eintraege werden nicht akzeptiert.",
+  "exceptions": []
+}

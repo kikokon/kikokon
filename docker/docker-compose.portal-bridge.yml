@@ -1,0 +1,40 @@
+# Ergänzung für ein Portal im PVP-R-Profil (TW-830), immer zusammen mit docker-compose.login-proxy.yml:
+#   docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-compose.login-proxy.yml \
+#     -f docker/docker-compose.portal-bridge.yml up -d
+# Im Profil organisation zusätzlich -f docker/docker-compose.organisation.yml, sonst startet das Backend nicht.
+# Die Brücke prüft das Portal und gibt dessen Kopfzeilen an KIKokon weiter. Fehlt eine Prüfung, startet sie nicht.
+# Schritte: docs/installation/organisation.md, Abschnitt 8.
+services:
+  backend:
+    environment:
+      - KIKOKON_PROXY_INPUT=pvp
+
+  portal-bridge:
+    image: ${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/kikokon-frontend:${KIKOKON_IMAGE_TAG:-latest}
+    container_name: kikokon-portal-bridge
+    restart: unless-stopped
+    entrypoint: ["/portal-bridge.sh"]
+    command: []
+    environment:
+      - KIKOKON_PORTAL_UPSTREAM=http://frontend:80
+      - KIKOKON_PORTAL_SECRET_FILE=/run/secrets/kikokon_proxy_secret
+      # Prüfung mit Client-Zertifikat: Pfade im Container unter /portal, Namen durch Semikolon getrennt
+      - KIKOKON_PORTAL_TLS_CERT_FILE=${KIKOKON_PORTAL_TLS_CERT_FILE:-}
+      - KIKOKON_PORTAL_TLS_KEY_FILE=${KIKOKON_PORTAL_TLS_KEY_FILE:-}
+      - KIKOKON_PORTAL_CLIENT_CA_FILE=${KIKOKON_PORTAL_CLIENT_CA_FILE:-}
+      - KIKOKON_PORTAL_CLIENT_NAMES=${KIKOKON_PORTAL_CLIENT_NAMES:-}
+      # Prüfung mit festen Adressen des Portals, allein oder zusätzlich
+      - KIKOKON_PORTAL_ADDRESSES=${KIKOKON_PORTAL_ADDRESSES:-}
+      - KIKOKON_PORTAL_ROUTER_ADDRESSES=${KIKOKON_PORTAL_ROUTER_ADDRESSES:-}
+      - KIKOKON_PORTAL_LOGOUT_PATH=${KIKOKON_PORTAL_LOGOUT_PATH:-}
+      # Derselbe Unterpfad wie im Frontend (Abschnitt 11)
+      - KIKOKON_BASE_PATH=${KIKOKON_BASE_PATH:-}
+    volumes:
+      # Ordner auf dem Docker-Host mit Zertifikaten und Schlüssel, außerhalb des Repositories
+      - ${KIKOKON_PORTAL_FILES:?Bitte KIKOKON_PORTAL_FILES setzen}:/portal:ro
+    secrets:
+      - kikokon_proxy_secret
+    ports:
+      - "${KIKOKON_PORTAL_BIND_HOST:-127.0.0.1}:8443:8443"
+    depends_on:
+      - frontend

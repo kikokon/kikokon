@@ -145,5 +145,5 @@ filebeat.inputs:
 
 Konfiguriere den Ausgang des Sammlers für das zentrale Log-System. Prüfe nach
 einem Aufruf die Felder `doctor.ts`, `doctor.command`, `doctor.result` und
-`doctor.message`. Das Protokollformat
+`doctor.message`. Das [Protokollformat](../../contracts/doctor/README.md)
 beschreibt die weiteren Felder. [Filebeat filestream](https://www.elastic.co/docs/reference/beats/filebeat/filebeat-input-filestream)

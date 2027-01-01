@@ -1,0 +1,58 @@
+# Wächter: misst KIKokon von außen und liefert die Werte unter /metrics. Eigener Stack neben KIKokon.
+# Einstellungen: waechter.env.example, Beschreibung: README.md
+
+name: kikokon-waechter
+
+services:
+  waechter:
+    image: ${KIKOKON_WAECHTER_IMAGE:-kikokon-waechter}
+    container_name: kikokon-waechter
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    environment:
+      - KIKOKON_HEALTH_URL=${KIKOKON_HEALTH_URL:-}
+      - KIKOKON_UI_URL=${KIKOKON_UI_URL:-}
+      - KIKOKON_CONTAINER_PREFIX=${KIKOKON_CONTAINER_PREFIX:-}
+      - KIKOKON_CONTAINERS=${KIKOKON_CONTAINERS:-}
+      - KIKOKON_DOCKER_URL=tcp://docker-proxy:2375
+      - KIKOKON_DOCTOR_LOG=/protokoll/doctor.jsonl
+    volumes:
+      # Ordner mit dem Protokoll von kikokon doctor, nur um Platz und Größe zu messen
+      - ${KIKOKON_DOCTOR_LOG_DIR:?Bitte KIKOKON_DOCTOR_LOG_DIR setzen (vorhandener Ordner)}:/protokoll:ro
+    extra_hosts:
+      # Backend und Oberfläche über die veröffentlichten Ports des Docker-Rechners
+      - "host.docker.internal:host-gateway"
+    networks: [intern, metriken]
+    depends_on: [docker-proxy]
+
+  # Einziger Container mit Zugriff auf Docker. Kein veröffentlichter Port, erreichbar nur für den Wächter.
+  docker-proxy:
+    image: docker.io/wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    container_name: kikokon-docker-proxy
+    restart: unless-stopped
+    # Gruppe des Docker-Sockets auf dem Docker-Rechner: stat -c %g /var/run/docker.sock
+    user: "65534:${DOCKER_GID:?Bitte DOCKER_GID setzen (stat -c %g /var/run/docker.sock)}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=waechter
+      # Nur die Liste mit Name und Zustand. /containers/NAME/json enthielte auch die Umgebung samt Zugangsdaten.
+      - -allowGET=/containers/json
+    volumes:
+      # Podman: KIKOKON_DOCKER_SOCKET=/run/podman/podman.sock
+      - ${KIKOKON_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    networks: [intern]
+
+networks:
+  intern:
+    internal: true
+  metriken:
+    # Gemeinsam mit docker-compose.monitoring.example.yml
+    name: kikokon-metriken

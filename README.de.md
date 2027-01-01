@@ -9,8 +9,6 @@
 
 <p align="center"><a href="README.md">English</a> · <b>Deutsch</b></p>
 
-> **Hinweis:** Die Dokumentation beschreibt die kommende Version 0.2.1. Code und Images folgen in Kürze.
-
 KIKokon ist eine selbst gehostete Plattform für den gesamten Software-Lebenszyklus, von der ersten Idee bis zum Release.
 KI-Agenten setzen Tasks in einer abgeschotteten Sandbox um und öffnen Pull-Requests; Menschen behalten die Hoheit
 und entscheiden über Code-Review, CI und Release-Freigabe, was tatsächlich ausgeliefert wird.
@@ -20,8 +18,6 @@ und entscheiden über Code-Review, CI und Release-Freigabe, was tatsächlich aus
 </p>
 
 ## Schnellstart
-
-> Die folgenden Schritte funktionieren, sobald Code und Images hier verfügbar sind.
 
 Voraussetzungen: ein 64-Bit-Linux- oder macOS-Rechner (unter Windows: WSL 2) mit Docker Engine und Compose-Plugin
 (`docker compose version` v2.20 oder neuer), freier Port `80` (standardmäßig nur an `127.0.0.1` gebunden; das Backend
@@ -37,13 +33,18 @@ cat > ../kikokon.env <<EOF
 WATCHTOWER_API_TOKEN=$(openssl rand -hex 32)
 WEBHOOK_SECRET=$(openssl rand -hex 32)
 DJANGO_SECRET_KEY=$(openssl rand -hex 50)
+KIKOKON_IMAGE_REGISTRY=local/kikokon
 EOF
 
-docker compose --env-file ../kikokon.env -f docker/docker-compose.yml up -d
+docker compose --env-file ../kikokon.env -f docker/docker-compose.yml up -d --build
 ```
 
-Damit werden die Multi-Arch-Images (`linux/amd64`, `linux/arm64`) von `ghcr.io/kikokon` geladen. Wer die Images
-stattdessen aus dem Quellcode bauen will, hängt an den letzten Befehl `--build` an (auf einem Raspberry Pi 10–20 Minuten).
+Damit werden die Images aus dem Quellcode gebaut (auf einem Raspberry Pi 10–20 Minuten). `local/kikokon` ist nur ein Name
+dafür. Er verhindert, dass Watchtower sie durch Images aus dem Internet ersetzt.
+
+Planung, Board und Releases funktionieren für sich allein. Für Pull-Requests, Merges und KI-Läufe brauchst du einen eigenen
+[Forgejo](https://forgejo.org/)-Server. Ein mitgeliefertes Forgejo, ein Installationsskript und eine Anbindung an GitHub sind
+geplant, gehören aber noch nicht zu dieser Version.
 
 Prüfen, einmaligen Einrichtungscode aus dem Backend-Log ablesen, optional das neutrale Beispielprojekt anlegen
 und [http://localhost/](http://localhost/) öffnen:
@@ -65,6 +66,8 @@ Standardmäßig bindet das Frontend nur auf `127.0.0.1:80`. Sobald das Admin-Kon
 `KIKOKON_BIND_HOST=0.0.0.0` (oder eine konkrete LAN-Adresse) in `../kikokon.env` mit erneutem `up -d` die
 Oberfläche bewusst für andere Geräte im Netz.
 
+**Podman statt Docker:** [KIKokon mit Podman installieren](docs/installation/podman.md), ohne Root-Rechte und ohne Compose.
+
 **Weiter:** Was du als Nächstes tun kannst, zeigen die [ersten Schritte](docs/einstieg/erste-schritte.md). Raspberry Pi,
 Portainer, PostgreSQL, Updates und Sicherung beschreibt [docs/installation.md](docs/installation.md).
 
@@ -83,7 +86,7 @@ Portainer, PostgreSQL, Updates und Sicherung beschreibt [docs/installation.md](d
 - **Qualität und Compliance:** Komponenten und Schwachstellen, Verarbeitungsverzeichnis und ein Service Desk, an den sich
   [Ticketsysteme per Webhook](docs/bedienung/ticketsysteme.md) anbinden lassen.
 - **Betrieb:** `kikokon doctor` prüft die Installation von außen, sichert die Datenbank und spielt sie zurück. Als Wächter
-  liefert es Messwerte und Alarme.
+  liefert es [Messwerte und Alarme](deploy/waechter/README.md).
 - **Selbst gehostet und offen:** Django und React, SQLite oder PostgreSQL, auf einem Raspberry Pi ebenso wie auf einem
   Server, angebunden an Forgejo und Forgejo Actions.
 
@@ -96,17 +99,17 @@ Alles Weitere findest du auf der [Startseite der Dokumentation](docs/README.md):
 | Du willst … | Hier geht es los |
 | :--- | :--- |
 | KIKokon kennenlernen | [Erste Schritte](docs/einstieg/erste-schritte.md), [Von der Idee zum Release](docs/einstieg/ablauf.md) |
-| es einrichten | [Installation](docs/installation.md), [KI-Worker](docs/installation/worker.md), OpenShift |
+| es einrichten | [Installation](docs/installation.md), [KI-Worker](docs/installation/worker.md), [OpenShift](openshift/README.md) |
 | damit arbeiten | [Rollen und Rechte](docs/bedienung/rollen.md), [Suche](docs/bedienung/suche.md), [Benachrichtigungen](docs/bedienung/benachrichtigungen.md) |
-| es betreiben | [KIKokon reagiert nicht](docs/betrieb/runbook-kikokon-reagiert-nicht.md), Diagnose und Überwachung |
+| es betreiben | [KIKokon reagiert nicht](docs/betrieb/runbook-kikokon-reagiert-nicht.md), [Diagnose und Überwachung](deploy/waechter/README.md) |
 | es weiterentwickeln | [Architektur](docs/mitentwickeln/architektur.md), [Entwicklung und Pflege](docs/mitentwickeln/entwicklung.md) |
 
 ## Mitwirken
 
 Beiträge sind willkommen: Fehlermeldungen, Doku-Verbesserungen und Pull-Requests. Ablauf, Code-Stil, Tests und
 DCO-Sign-off stehen in [CONTRIBUTING.md](CONTRIBUTING.md) (English/Deutsch), die Arbeit von Hand in der IDE in
-[docs/mitentwickeln/tasks-von-hand.md](docs/mitentwickeln/tasks-von-hand.md). Vorlagen für Issues und
-Pull-Requests sowie die Pflicht-Reviewer in CODEOWNERS
+[docs/mitentwickeln/tasks-von-hand.md](docs/mitentwickeln/tasks-von-hand.md). Vorlagen für [Issues](.github/ISSUE_TEMPLATE/) und
+[Pull-Requests](.github/pull_request_template.md) sowie die Pflicht-Reviewer in [CODEOWNERS](.github/CODEOWNERS)
 liegen unter `.github/`. Wie Fremd-PRs geprüft und übernommen werden, beschreibt
 [docs/mitentwickeln/beitraege-uebernehmen.md](docs/mitentwickeln/beitraege-uebernehmen.md).
 Für alle Beteiligten gilt der [Verhaltenskodex](CODE_OF_CONDUCT.md). Fragen und Ideen sind in den
@@ -123,7 +126,7 @@ enthalten nur Platzhalter.
 
 Der Quellcode steht unter der [EUPL 1.2](LICENSE). Name, Logo und Markenassets sind gemäß [NOTICE](NOTICE) und der
 [Markenrichtlinie](TRADEMARKS.md) von der EUPL ausgenommen. Das freigegebene [Brandkit](docs/brand/README.md) enthält
-die Markenassets und Schriftlizenz. Die Lizenzen der Drittanbieter stehen in THIRD_PARTY_LICENSES.md.
+die Markenassets und Schriftlizenz. Die Lizenzen der Drittanbieter stehen in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## KIKokon unterstützen
 

@@ -1,0 +1,112 @@
+#cloud-config
+# TW-211: OCI-Teststage – Oracle Linux 9 auf Ampere A1 (VM.Standard.A1.Flex, Always Free)
+#
+# Vorlage, KEINE echten Schlüssel oder Zugangsdaten. Vor dem Einfügen in der OCI-Konsole
+# (Compute → Instanz erstellen → Erweiterte Optionen → Cloud-Init-Skript) ersetzen:
+#   TW_DEPLOY_PUBKEY_PLATZHALTER   öffentlicher Schlüssel des KIKokon-Deploy-Zugangs (ssh-ed25519 …)
+#   TW_APP_HOST_PLATZHALTER        DNS-Name der Teststage (A-Record auf die öffentliche IP)
+#
+# Ergebnis:
+#   * Deploy-Benutzer "twdeploy" (nur SSH-Schlüssel, kein Passwort, kein sudo)
+#   * Rootless Podman für twdeploy (subuid/subgid, linger); kein TCP-Podman-Socket, root-Socket aus
+#   * firewalld: nur ssh (22) und https (443)
+#   * Caddy als rootless Podman-Container (Quadlet) auf 443 → WildFly auf 127.0.0.1:8080
+#   * WildFly-Management (9990) wird nie veröffentlicht; KIKokon published nur host_port:container_port
+#
+# Die App-Container startet KIKokon (Container-Stage, Laufzeit "podman") per SSH als twdeploy.
+
+users:
+  - default            # "opc" für die Ersteinrichtung; nach Abnahme in sshd AllowUsers entfernen
+  - name: twdeploy
+    gecos: KIKokon Deploy
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - "TW_DEPLOY_PUBKEY_PLATZHALTER"
+
+package_update: true
+packages:
+  - podman
+  - passt
+  - slirp4netns
+  - fuse-overlayfs
+  - python3            # KIKokon prüft Health und entpackt das Wallet mit python3
+  - firewalld
+
+write_files:
+  # SSH: nur Schlüssel, kein root, nur vorgesehene Benutzer
+  - path: /etc/ssh/sshd_config.d/90-kikokon.conf
+    permissions: "0600"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      AllowTcpForwarding no
+      X11Forwarding no
+      AllowUsers twdeploy opc
+
+  # Rootless Caddy darf 443 binden (Ports darunter bleiben privilegiert, 80 bleibt zu)
+  - path: /etc/sysctl.d/90-kikokon-https.conf
+    content: |
+      net.ipv4.ip_unprivileged_port_start = 443
+
+  - path: /home/twdeploy/.config/caddy/Caddyfile
+    owner: twdeploy:twdeploy
+    permissions: "0644"
+    defer: true
+    content: |
+      {
+        admin off
+        auto_https disable_redirects
+      }
+      # Zertifikat per ACME (TLS-ALPN-01 über 443). Ohne DNS-Namen: Block auf "https://<öffentliche IP>"
+      # mit "tls internal" umstellen – der Smoke-Test vom Worker akzeptiert dieses Zertifikat dann nicht.
+      TW_APP_HOST_PLATZHALTER {
+        reverse_proxy 127.0.0.1:8080
+        # WildFly-Management und Konsole nie durchreichen
+        @mgmt path /management* /console*
+        respond @mgmt 404
+      }
+
+  - path: /home/twdeploy/.config/containers/systemd/caddy.container
+    owner: twdeploy:twdeploy
+    permissions: "0644"
+    defer: true
+    content: |
+      [Unit]
+      Description=Caddy HTTPS-Reverse-Proxy vor der Teststage (TW-211)
+
+      [Container]
+      # Multi-Arch-Image (arm64); vor Produktivnahme per Digest festlegen
+      Image=docker.io/library/caddy:2
+      ContainerName=tw-caddy
+      Network=host
+      Volume=%h/.config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      Volume=tw-caddy-data:/data:Z
+      Volume=tw-caddy-config:/config:Z
+
+      [Service]
+      Restart=always
+
+      [Install]
+      WantedBy=default.target
+
+runcmd:
+  - sysctl --system
+  # Subuids/Subgids nur ergänzen, falls useradd sie nicht schon angelegt hat
+  - grep -q '^twdeploy:' /etc/subuid || usermod --add-subuids 200000-265535 twdeploy
+  - grep -q '^twdeploy:' /etc/subgid || usermod --add-subgids 200000-265535 twdeploy
+  - chown -R twdeploy:twdeploy /home/twdeploy/.config
+  - loginctl enable-linger twdeploy
+  # Kein root-Podman-Socket, kein TCP-Dienst; KIKokon nutzt nur die Podman-CLI über SSH
+  - systemctl disable --now podman.socket || true
+  - systemctl enable --now firewalld
+  - firewall-cmd --permanent --zone=public --remove-service=cockpit || true
+  - firewall-cmd --permanent --zone=public --remove-service=dhcpv6-client || true
+  - firewall-cmd --permanent --zone=public --add-service=ssh
+  - firewall-cmd --permanent --zone=public --add-service=https
+  - firewall-cmd --reload
+  - systemctl restart sshd
+  - sleep 5
+  - systemctl --user -M twdeploy@ daemon-reload
+  - systemctl --user -M twdeploy@ start caddy.service

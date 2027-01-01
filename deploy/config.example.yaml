@@ -1,0 +1,105 @@
+# KIKokon – Vorlage für die private Betriebs-Konfiguration (TW-422)
+#
+# Verwendung:
+#   1. Diese Datei außerhalb des Git-Repositories kopieren (z. B. /app/data/config.yaml
+#      oder /etc/kikokon/config.yaml auf dem Zielsystem).
+#   2. Alle Platzhalter (example.org, MAC-Adresse, Namespace) durch eigene Werte ersetzen.
+#   3. Im Deployment die Umgebungsvariable KIKOKON_CONFIG_FILE auf diese Datei setzen.
+#
+# Vorrangregel (höchste zuerst):
+#   Umgebungsvariablen > diese YAML-Datei > Betriebsprofil > neutraler Standard
+#
+# Sicherheitshinweis:
+#   Zugangsdaten und Geheimnisse (DJANGO_SECRET_KEY, FORGEJO_API_TOKEN, WEBHOOK_SECRET,
+#   WATCHTOWER_API_TOKEN, WORKER_TOKEN, PI_DIAGNOSE_TOKEN, RELEASE_DEPLOY_TOKEN,
+#   REGISTRY_TOKEN, LITELLM_API_KEY, KIKOKON_SECRETS_KEY) gehören NICHT ins Git-Repository, sondern
+#   in geschützte Umgebungsvariablen bzw. Portainer-/OpenShift-Secrets.
+#   Im Profil "organisation" wird der Schlüssel für gespeicherte Zugangsdaten ausschließlich
+#   über eine eingebundene Datei (KIKOKON_SECRETS_KEY_FILE) gelesen; die Umgebungsvariable
+#   KIKOKON_SECRETS_KEY wird dort abgelehnt (siehe docs/installation/organisation.md).
+
+# Betriebsprofil: entwicklung | heimserver | organisation
+KIKOKON_PROFILE: heimserver
+
+# Betriebsstufe: test | staging | produktion
+KIKOKON_STAGE: produktion
+# Optionaler Link in den Einstellungen
+# KIKOKON_RUNBOOK_URL: https://example.org/betrieb/runbook
+
+# Erlaubte HTTP-Hosts für Django (Heimserver-Hostname / lokale IP ergänzen)
+DJANGO_ALLOWED_HOSTS:
+  - localhost
+  - 127.0.0.1
+  - kikokon.example.org
+
+# Erlaubte Browser-Origins (CORS) für Frontend, Preview und Staging
+CORS_ALLOWED_ORIGINS:
+  - http://localhost:3000
+  - http://localhost:5173
+  - http://127.0.0.1:3000
+  - https://kikokon.example.org
+  - https://staging.example.org
+
+# Optional: Anmeldung über einen vorgeschalteten Proxy (docs/installation/organisation.md, Abschnitt 5)
+# KIKOKON_TRUSTED_PROXIES: ["192.0.2.10"]
+# Datei mit dem gemeinsamen Geheimnis, mit dem sich der Proxy zusätzlich ausweist (Abschnitt 6). Pflicht im Profil organisation
+# KIKOKON_PROXY_SECRET_FILE: /run/secrets/kikokon_proxy_secret
+# KIKOKON_PROXY_GROUP_ROLES: {tw-admins: ADMIN, tw-dev: DEVELOPER}
+# Vorrang der Rolle: group oder profile (Standard: group im Profil organisation, sonst profile)
+# KIKOKON_PROXY_ROLE_SOURCE: profile
+# Rollen mit Zusatz in Klammern: parameters statt plain, dazu die Organisationen dieser Installation (Abschnitt 5)
+# KIKOKON_PROXY_GROUP_FORMAT: parameters
+# KIKOKON_PROXY_ORGANISATIONS: OKZ=TEST-01
+# Kennung, Name und E-Mail vom Proxy, Konto beim ersten Besuch und Abmeldeadresse (Abschnitt 7)
+# KIKOKON_PROXY_IDENTITY_HEADERS: true
+# KIKOKON_PROXY_CREATE_ACCOUNTS: true
+# KIKOKON_PROXY_LOGOUT_URL: https://kikokon.example.org/oauth2/sign_out
+# Portal im PVP-R-Profil: Benutzer aus den X-PVP-Kopfzeilen lesen, die Brücke davor ist Pflicht (Abschnitt 8)
+# KIKOKON_PROXY_INPUT: pvp
+
+# Forgejo-Instanz & Container-Registry (SSRF-Schutz über FORGEJO_BASE_URL)
+FORGEJO_BASE_URL: https://git.example.org
+REGISTRY_BASE_URL: https://registry.example.org
+REGISTRY_NAMESPACE: example-org
+REGISTRY_USERNAME: example-org
+# Zusätzliche Registry-Origins für externe Container-Stages (optional):
+# Host ohne Schema = HTTPS, abweichende Ports und HTTP explizit angeben.
+# Beispiel: https://mirror.example.org:8443
+# DB-Prüf- und Migrationsimages müssen aus einer hier oder in REGISTRY_BASE_URL
+# freigegebenen Registry stammen (exakter Host[:Port]) und per SHA-256-Digest referenziert werden.
+REGISTRY_ALLOWED_HOSTS: []
+
+# Lokale KI (Ollama) und optionales LiteLLM-Gateway
+OLLAMA_BASE_URL: http://ollama.example.org:11434
+OLLAMA_DEFAULT_MODEL: llama3:latest
+LITELLM_BASE_URL: https://litellm.example.org/v1
+# Zusätzliche exakte Adressen: Freigabe hier und Bestätigung in den Admin-Einstellungen.
+LITELLM_ALLOWED_URLS: []
+# Weitere Worker mit Schema und Port, z. B. http://worker-1.example.org:8100. Der Worker aus WORKER_HOST gilt immer als freigegeben.
+# Die Umgebungsvariable WORKER_ALLOWED_URLS (durch Kommas getrennt) ersetzt diese Liste, wenn sie nicht leer ist.
+WORKER_ALLOWED_URLS: []
+# Nur Profil "organisation": Worker bewusst einschalten. Verlangt WORKER_ALLOWED_URLS und die Umgebungsvariable WORKER_TOKEN.
+# WORKER_TOKEN geht nur an http://WORKER_HOST:WORKER_PORT, in den Einstellungen eingetragene Worker brauchen je ein eigenes Token.
+# ORGANISATION_WORKER_ENABLED: true
+
+# Erlaubte Hosts für Deploy-Trigger und Worker-Aufrufe (SSRF-Schutz)
+DEPLOY_ALLOWED_HOSTS:
+  - worker.example.org
+  - watchtower
+
+# Watchtower HTTP-API (Token nur über Umgebungsvariable WATCHTOWER_API_TOKEN setzen)
+WATCHTOWER_API_URL: http://127.0.0.1:8085
+WATCHTOWER_IMAGES: []
+
+# Optionaler entfernter Build-/CLI-Worker mit Wake-on-LAN
+# (MAC-Adresse hier ist eine RFC-7042-Dokumentationsadresse – durch echte MAC ersetzen)
+WORKER_HOST: worker.example.org
+WORKER_PORT: 8099
+WORKER_MAC: "00:00:5e:00:53:01"
+WORKER_BROADCAST: "255.255.255.255"
+
+# Optionale Inventar-Repo-URL auf der eigenen Forgejo-Instanz
+CONCEPT_INVENTORY_GIT_URL: ""
+
+# Optionale lesende Host-Diagnose (Token nur über Umgebungsvariable PI_DIAGNOSE_TOKEN)
+PI_DIAGNOSE_URL: ""

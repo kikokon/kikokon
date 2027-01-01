@@ -1,0 +1,427 @@
+# promtool test rules kikokon.rules.test.yml (Aufruf im Container: README.md)
+
+rule_files:
+  - rules/kikokon.rules.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: Datenbankausfall bei laufendem Backend
+    interval: 30s
+    input_series:
+      - {series: kikokon_health_up, values: "1x8"}
+      - {series: kikokon_database_up, values: "1 0x4 1x2"}
+    alert_rule_test:
+      - {alertname: KIKokonDatenbankAntwortetNicht, eval_time: 2m, exp_alerts: []}
+      - alertname: KIKokonDatenbankAntwortetNicht
+        eval_time: 2m30s
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Die Datenbank von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#datenbank
+      - {alertname: KIKokonBackendAntwortetNicht, eval_time: 2m30s, exp_alerts: []}
+      - {alertname: KIKokonDatenbankAntwortetNicht, eval_time: 3m, exp_alerts: []}
+
+  - name: Ausfall löst nach 2 Minuten aus, nicht früher
+    interval: 30s
+    input_series:
+      - {series: kikokon_health_up, values: "1 1 0x20"}
+      - {series: kikokon_ui_up, values: "1 1 0x20"}
+      - {series: 'kikokon_container_running{container="kikokon-backend",expected="true"}', values: "1 1 0x20"}
+      - {series: 'kikokon_container_running{container="kikokon-postgres",expected="false"}', values: "0x22"}
+    alert_rule_test:
+      - {alertname: KIKokonBackendAntwortetNicht, eval_time: 2m30s, exp_alerts: []}
+      - alertname: KIKokonBackendAntwortetNicht
+        eval_time: 3m30s
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Das Backend von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#backend
+      - alertname: KIKokonOberflaecheAntwortetNicht
+        eval_time: 3m30s
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Die Oberfläche von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#oberflaeche
+      # Der nicht erwartete Container (postgres) meldet sich nicht.
+      - alertname: KIKokonContainerLaeuftNicht
+        eval_time: 3m30s
+        exp_alerts:
+          - exp_labels: {severity: critical, container: kikokon-backend, expected: "true"}
+            exp_annotations:
+              summary: Der Container kikokon-backend läuft seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#container
+
+  - name: Ein Neustart bei einem Update löst nichts aus
+    interval: 30s
+    input_series:
+      - {series: kikokon_health_up, values: "1x5 0 0 0 1x20"}
+      - {series: 'kikokon_container_running{container="kikokon-backend",expected="true"}', values: "1x5 0 1x22"}
+    alert_rule_test:
+      - {alertname: KIKokonBackendAntwortetNicht, eval_time: 4m, exp_alerts: []}
+      - {alertname: KIKokonContainerLaeuftNicht, eval_time: 4m, exp_alerts: []}
+      - {alertname: KIKokonContainerInstabil, eval_time: 10m, exp_alerts: []}
+
+  - name: Neustartschleife
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_container_running{container="kikokon-backend",expected="true"}', values: "1 0 1 0 1 0 1"}
+    alert_rule_test:
+      - {alertname: KIKokonContainerLaeuftNicht, eval_time: 3m, exp_alerts: []}
+      - alertname: KIKokonContainerInstabil
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: {severity: warning, container: kikokon-backend, expected: "true"}
+            exp_annotations:
+              summary: Der Container kikokon-backend startet immer wieder neu.
+              runbook: runbook-kikokon-reagiert-nicht.md#container
+
+  - name: Nicht eingerichtete Quellen lösen nie aus, ausgefallene schon
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_source_configured{source="docker"}', values: "0x60"}
+      - {series: 'kikokon_source_available{source="docker"}', values: "0x60"}
+      - {series: 'kikokon_source_configured{source="volume"}', values: "1x60"}
+      - {series: 'kikokon_source_available{source="volume"}', values: "0x60"}
+    alert_rule_test:
+      - {alertname: KIKokonBackendAntwortetNicht, eval_time: 20m, exp_alerts: []}
+      - {alertname: KIKokonContainerLaeuftNicht, eval_time: 20m, exp_alerts: []}
+      - {alertname: KIKokonProtokollVolumeVoll, eval_time: 20m, exp_alerts: []}
+      - alertname: KIKokonQuelleFehlt
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels: {severity: warning, source: volume}
+            exp_annotations:
+              summary: Der Wächter bekommt seit 10 Minuten keine Werte von der Quelle volume.
+              runbook: runbook-kikokon-reagiert-nicht.md#alarm-bleibt-aus
+
+  - name: Volles Protokoll-Volume und fehlender Wächter
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_log_volume_size_bytes{volume="voll"}', values: "100x60"}
+      - {series: 'kikokon_log_volume_free_bytes{volume="voll"}', values: "14x60"}
+      - {series: 'kikokon_log_volume_size_bytes{volume="genug"}', values: "100x60"}
+      - {series: 'kikokon_log_volume_free_bytes{volume="genug"}', values: "16x60"}
+      - {series: 'up{job="kikokon-waechter"}', values: "0x60"}
+    alert_rule_test:
+      - {alertname: KIKokonProtokollVolumeVoll, eval_time: 9m, exp_alerts: []}
+      - alertname: KIKokonProtokollVolumeVoll
+        eval_time: 11m
+        exp_alerts:
+          - exp_labels: {severity: warning, volume: voll}
+            exp_annotations:
+              summary: Das Dateisystem mit dem Protokoll von kikokon doctor ist zu mehr als 85 % belegt.
+              runbook: runbook-kikokon-reagiert-nicht.md#speicherplatz
+      - alertname: KIKokonWaechterFehlt
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: kikokon-waechter}
+            exp_annotations:
+              summary: Der Wächter antwortet seit 5 Minuten nicht, KIKokon wird nicht überwacht.
+              runbook: runbook-kikokon-reagiert-nicht.md#alarm-bleibt-aus
+
+  - name: Worker offline und ältester KI-Lauf an der Zeitgrenze
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_source_available{source="health",instance="a"}', values: "1x31"}
+      - {series: 'kikokon_worker_online{instance="a"}', values: "0x30 1"}
+      - {series: 'kikokon_oldest_run_age_seconds{instance="a"}', values: "6300+30x31"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerOffline, eval_time: 14m30s, exp_alerts: []}
+      - alertname: KIKokonWorkerOffline
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: Der Worker ist seit 15 Minuten offline.
+              runbook: runbook-kikokon-reagiert-nicht.md#backend
+      - {alertname: KIKokonWorkerOffline, eval_time: 15m30s, exp_alerts: []}
+      - {alertname: KIKokonKILaufZuLang, eval_time: 15m, exp_alerts: []}
+      - alertname: KIKokonKILaufZuLang
+        eval_time: 15m30s
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: Ein KI-Lauf dauert länger als 2 Stunden.
+              runbook: runbook-kikokon-reagiert-nicht.md#runs
+
+  - name: Fehlende oder ausgefallene Health-Quelle unterdrückt beide Alarme je Instanz
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_source_available{source="health",instance="a"}', values: "0x40"}
+      - {series: 'kikokon_source_available{source="docker",instance="a"}', values: "1x40"}
+      - {series: 'kikokon_source_available{source="health",instance="b"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="a"}', values: "0x40"}
+      - {series: 'kikokon_oldest_run_age_seconds{instance="a"}', values: "9000+30x40"}
+      - {series: 'kikokon_worker_online{instance="c"}', values: "0x40"}
+      - {series: 'kikokon_oldest_run_age_seconds{instance="c"}', values: "9000+30x40"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerOffline, eval_time: 20m, exp_alerts: []}
+      - {alertname: KIKokonKILaufZuLang, eval_time: 20m, exp_alerts: []}
+
+  - name: Deaktivierter Worker und fehlende Betriebswerte bei erreichbarem Backend
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_source_available{source="health"}', values: "1x40"}
+      - {series: kikokon_worker_disabled, values: "1x40"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerOffline, eval_time: 20m, exp_alerts: []}
+      - {alertname: KIKokonKILaufZuLang, eval_time: 20m, exp_alerts: []}
+
+  - name: Eingefrorene Datenbank meldet Datenbankalarm statt falschem Worker-Alarm
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_health_up{instance="a"}', values: "1x45"}
+      - {series: 'kikokon_source_available{source="health",instance="a"}', values: "1x45"}
+      - {series: 'kikokon_database_up{instance="a"}', values: "1 0x44"}
+      - {series: 'kikokon_worker_online{instance="a"}', values: "1 _x44"}
+      - {series: 'kikokon_worker_disabled{instance="a"}', values: "0 _x44"}
+    alert_rule_test:
+      - alertname: KIKokonDatenbankAntwortetNicht
+        eval_time: 2m30s
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: a}
+            exp_annotations:
+              summary: Die Datenbank von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#datenbank
+      - alertname: KIKokonDatenbankAntwortetNicht
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: a}
+            exp_annotations:
+              summary: Die Datenbank von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#datenbank
+      - {alertname: KIKokonWorkerOffline, eval_time: 20m, exp_alerts: []}
+      - {alertname: KIKokonBackendAntwortetNicht, eval_time: 20m, exp_alerts: []}
+
+  - name: Echter Worker-Ausfall bei gesunder Datenbank meldet weiterhin
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_health_up{instance="a"}', values: "1x40"}
+      - {series: 'kikokon_source_available{source="health",instance="a"}', values: "1x40"}
+      - {series: 'kikokon_database_up{instance="a"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="a"}', values: "0x40"}
+      - {series: 'kikokon_worker_disabled{instance="a"}', values: "0x40"}
+    alert_rule_test:
+      - {alertname: KIKokonDatenbankAntwortetNicht, eval_time: 15m, exp_alerts: []}
+      - alertname: KIKokonWorkerOffline
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: Der Worker ist seit 15 Minuten offline.
+              runbook: runbook-kikokon-reagiert-nicht.md#backend
+
+  - name: Ab zwei Workern zählen nur fehlende, schlafende und ausgeschaltete nicht
+    interval: 30s
+    input_series:
+      # a: zweiter Worker ausgefallen
+      - {series: 'kikokon_source_available{source="health",instance="a"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="a"}', values: "1x40"}
+      - {series: 'kikokon_workers_configured{instance="a"}', values: "2x40"}
+      - {series: 'kikokon_workers_reachable{instance="a"}', values: "1x40"}
+      - {series: 'kikokon_workers_sleeping{instance="a"}', values: "0x40"}
+      # b: erster Worker schläft
+      - {series: 'kikokon_source_available{source="health",instance="b"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="b"}', values: "0x40"}
+      - {series: 'kikokon_workers_configured{instance="b"}', values: "2x40"}
+      - {series: 'kikokon_workers_reachable{instance="b"}', values: "1x40"}
+      - {series: 'kikokon_workers_sleeping{instance="b"}', values: "1x40"}
+      # c: ein einziger Worker, Verhalten wie bisher
+      - {series: 'kikokon_source_available{source="health",instance="c"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="c"}', values: "0x40"}
+      - {series: 'kikokon_workers_configured{instance="c"}', values: "1x40"}
+      - {series: 'kikokon_workers_reachable{instance="c"}', values: "0x40"}
+      - {series: 'kikokon_workers_sleeping{instance="c"}', values: "0x40"}
+      # d: Worker kommt nach 10 Minuten zurück
+      - {series: 'kikokon_source_available{source="health",instance="d"}', values: "1x40"}
+      - {series: 'kikokon_workers_configured{instance="d"}', values: "2x40"}
+      - {series: 'kikokon_workers_reachable{instance="d"}', values: "1x19 2x20"}
+      - {series: 'kikokon_workers_sleeping{instance="d"}', values: "0x40"}
+      # e: Ein Lauf wartet, kein passender Worker antwortet. Während eines Weckversuchs zählt nur der geweckte.
+      - {series: 'kikokon_source_available{source="health",instance="e"}', values: "1x40"}
+      - {series: 'kikokon_worker_online{instance="e"}', values: "0x40"}
+      - {series: 'kikokon_workers_configured{instance="e"}', values: "2x40"}
+      - {series: 'kikokon_workers_reachable{instance="e"}', values: "0x40"}
+      - {series: 'kikokon_workers_sleeping{instance="e"}', values: "0x4 1 0x4 1 0x30"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerFehlen, eval_time: 14m30s, exp_alerts: []}
+      - alertname: KIKokonWorkerFehlen
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: "Nicht erreichbare Worker seit 15 Minuten: 1."
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+          - exp_labels: {severity: warning, instance: e}
+            exp_annotations:
+              summary: "Nicht erreichbare Worker seit 15 Minuten: 2."
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - alertname: KIKokonWorkerOffline
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: c}
+            exp_annotations:
+              summary: Der Worker ist seit 15 Minuten offline.
+              runbook: runbook-kikokon-reagiert-nicht.md#backend
+
+  - name: Worker wacht nach zwei Minuten mit offenem Job auf
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_worker_up{worker="aufwachend"}', values: "0x3 1x16"}
+      - {series: 'kikokon_worker_jobs_running{worker="aufwachend"}', values: "1x20"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 30s, exp_alerts: []}
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 1m30s, exp_alerts: []}
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 2m, exp_alerts: []}
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 10m, exp_alerts: []}
+
+  - name: Nur unerreichbare Worker mit eigener Arbeit melden
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_worker_up{worker="schlafend"}', values: "0x21"}
+      - {series: 'kikokon_worker_queue_length{worker="schlafend"}', values: "0x21"}
+      - {series: 'kikokon_worker_jobs_running{worker="schlafend"}', values: "0x21"}
+      - {series: 'kikokon_worker_up{worker="wartend"}', values: "0x21"}
+      - {series: 'kikokon_worker_queue_length{worker="wartend"}', values: "1x20 0"}
+      - {series: 'kikokon_worker_up{worker="belegt"}', values: "0x21"}
+      - {series: 'kikokon_worker_jobs_running{worker="belegt"}', values: "1x20 0"}
+      - {series: 'kikokon_worker_up{worker="online"}', values: "1x21"}
+      - {series: 'kikokon_worker_jobs_running{worker="online"}', values: "1x21"}
+      - {series: 'kikokon_worker_queue_length{worker="unbekannt"}', values: "1x21"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 9m30s, exp_alerts: []}
+      - alertname: KIKokonWorkerNichtErreichbar
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: wartend}
+            exp_annotations:
+              summary: Worker wartend ist trotz offener Arbeit nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+          - exp_labels: {severity: warning, worker: belegt}
+            exp_annotations:
+              summary: Worker belegt ist trotz offener Arbeit nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 10m30s, exp_alerts: []}
+
+  - name: Dauerhaft laufende Worker melden jeden Ausfall einzeln, schlafende nie
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_worker_up{worker="cluster-a"}', values: "0x40"}
+      - {series: 'kikokon_worker_always_on{worker="cluster-a"}', values: "1x40"}
+      - {series: 'kikokon_worker_queue_length{worker="cluster-a"}', values: "0x40"}
+      - {series: 'kikokon_worker_up{worker="cluster-b"}', values: "1x9 0x20 1x9"}
+      - {series: 'kikokon_worker_always_on{worker="cluster-b"}', values: "1x40"}
+      - {series: 'kikokon_worker_queue_length{worker="cluster-b"}', values: "0x40"}
+      - {series: 'kikokon_worker_up{worker="cluster-c"}', values: "1x40"}
+      - {series: 'kikokon_worker_always_on{worker="cluster-c"}', values: "1x40"}
+      - {series: 'kikokon_worker_queue_length{worker="cluster-c"}', values: "0x40"}
+      - {series: 'kikokon_worker_up{worker="schlafend"}', values: "0x40"}
+      - {series: 'kikokon_worker_always_on{worker="schlafend"}', values: "0x40"}
+      - {series: 'kikokon_worker_queue_length{worker="schlafend"}', values: "0x40"}
+      - {series: 'kikokon_worker_always_on{worker="unbekannt"}', values: "1x40"}
+      - {series: 'kikokon_worker_queue_length{worker="unbekannt"}', values: "0x40"}
+      # Älteres Backend ohne den neuen Messwert
+      - {series: 'kikokon_worker_up{worker="alt"}', values: "0x40"}
+    alert_rule_test:
+      - {alertname: KIKokonDauerhafterWorkerAusgefallen, eval_time: 4m30s, exp_alerts: []}
+      - alertname: KIKokonDauerhafterWorkerAusgefallen
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: cluster-a}
+            exp_annotations:
+              summary: Der dauerhaft laufende Worker cluster-a ist seit 5 Minuten nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - alertname: KIKokonDauerhafterWorkerAusgefallen
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: cluster-a}
+            exp_annotations:
+              summary: Der dauerhaft laufende Worker cluster-a ist seit 5 Minuten nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+          - exp_labels: {severity: warning, worker: cluster-b}
+            exp_annotations:
+              summary: Der dauerhaft laufende Worker cluster-b ist seit 5 Minuten nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - alertname: KIKokonDauerhafterWorkerAusgefallen
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: cluster-a}
+            exp_annotations:
+              summary: Der dauerhaft laufende Worker cluster-a ist seit 5 Minuten nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 20m, exp_alerts: []}
+
+  - name: Neustart eines dauerhaft laufenden Workers und abgeschalteter Schalter
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_worker_up{worker="neustart"}', values: "1 0x7 1x12"}
+      - {series: 'kikokon_worker_always_on{worker="neustart"}', values: "1x20"}
+      - {series: 'kikokon_worker_up{worker="umgestellt"}', values: "0x20"}
+      - {series: 'kikokon_worker_always_on{worker="umgestellt"}', values: "1x12 0x7"}
+    alert_rule_test:
+      - {alertname: KIKokonDauerhafterWorkerAusgefallen, eval_time: 4m30s, exp_alerts: []}
+      - alertname: KIKokonDauerhafterWorkerAusgefallen
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, worker: umgestellt}
+            exp_annotations:
+              summary: Der dauerhaft laufende Worker umgestellt ist seit 5 Minuten nicht erreichbar.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - {alertname: KIKokonDauerhafterWorkerAusgefallen, eval_time: 7m, exp_alerts: []}
+
+  - name: Auch noch nicht zugeteilte Jobs zählen erst oberhalb der jeweiligen Grenze
+    interval: 30s
+    input_series:
+      - {series: 'kikokon_queue_length{instance="a"}', values: "2 3 2"}
+      - {series: 'kikokon_queue_oldest_age_seconds{instance="a"}', values: "60 60 61"}
+      - {series: kikokon_queue_length_limit, values: "2x2"}
+      - {series: kikokon_queue_oldest_age_limit_seconds, values: "60x2"}
+    alert_rule_test:
+      - {alertname: KIKokonWarteschlangeZuLang, eval_time: 0s, exp_alerts: []}
+      - {alertname: KIKokonWarteschlangeZuAlt, eval_time: 30s, exp_alerts: []}
+      - alertname: KIKokonWarteschlangeZuLang
+        eval_time: 30s
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: In der Warteschlange warten 3 Jobs.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+      - {alertname: KIKokonWarteschlangeZuLang, eval_time: 1m, exp_alerts: []}
+      - alertname: KIKokonWarteschlangeZuAlt
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a}
+            exp_annotations:
+              summary: Der älteste Job wartet seit 61 Sekunden.
+              runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+  - name: Ohne Grenzwerte bleiben die Warteschlangenalarme aus
+    interval: 30s
+    input_series:
+      - {series: kikokon_queue_length, values: "100x2"}
+      - {series: kikokon_queue_oldest_age_seconds, values: "86400x2"}
+    alert_rule_test:
+      - {alertname: KIKokonWarteschlangeZuLang, eval_time: 1m, exp_alerts: []}
+      - {alertname: KIKokonWarteschlangeZuAlt, eval_time: 1m, exp_alerts: []}
+
+  - name: Ohne KI-Messwerte bleibt die bestehende Überwachung aktiv
+    interval: 30s
+    input_series:
+      - {series: kikokon_health_up, values: "0x4"}
+      - {series: kikokon_queue_length_limit, values: "2x4"}
+      - {series: kikokon_queue_oldest_age_limit_seconds, values: "60x4"}
+    alert_rule_test:
+      - {alertname: KIKokonWorkerNichtErreichbar, eval_time: 2m, exp_alerts: []}
+      - {alertname: KIKokonWarteschlangeZuLang, eval_time: 2m, exp_alerts: []}
+      - {alertname: KIKokonWarteschlangeZuAlt, eval_time: 2m, exp_alerts: []}
+      - alertname: KIKokonBackendAntwortetNicht
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: Das Backend von KIKokon antwortet seit 2 Minuten nicht.
+              runbook: runbook-kikokon-reagiert-nicht.md#backend

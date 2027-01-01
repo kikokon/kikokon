@@ -1,0 +1,14 @@
+# Ergänzung für den dritten Teil von tests/login/pruefen.py (TW-848): oauth2-proxy unter einem Unterpfad.
+# Der Proxy bekommt KIKOKON_BASE_PATH wie in der Vorlage aus der Umgebung von Compose, pruefen.py setzt ihn nur für diesen Teil.
+services:
+  frontend-standard:
+    environment:
+      KIKOKON_BASE_PATH: ${KIKOKON_BASE_PATH:?}
+
+  # Bleibt an der Wurzel, mit den Werten der Vorlage für einen leeren Pfad. Sein Cookie-Geheimnis ist dasselbe.
+  proxy-eins:
+    environment:
+      OAUTH2_PROXY_PROXY_PREFIX: /oauth2
+      OAUTH2_PROXY_COOKIE_PATH: /
+      OAUTH2_PROXY_COOKIE_NAME: _oauth2_proxy
+      OAUTH2_PROXY_API_ROUTES: "^/api/"

@@ -1,0 +1,55 @@
+# Prometheus und Alertmanager für den Wächter. Zuerst den Wächter starten, er legt das Netz kikokon-metriken an.
+# Beide Oberflächen haben keine Anmeldung und sind deshalb nur auf dem Docker-Rechner selbst erreichbar.
+
+name: kikokon-monitoring
+
+services:
+  prometheus:
+    image: docker.io/prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+    container_name: kikokon-prometheus
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Kurz halten: Die Werte dienen der Störungssuche, nicht der Langzeitauswertung.
+      - --storage.tsdb.retention.time=${KIKOKON_PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ${KIKOKON_WAECHTER_DIR:-.}/prometheus/scrape.example.yml:/etc/prometheus/prometheus.yml:ro
+      - ${KIKOKON_WAECHTER_DIR:-.}/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${KIKOKON_PROMETHEUS_PORT:-9090}:9090"
+    networks: [metriken]
+
+  alertmanager:
+    image: docker.io/prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    container_name: kikokon-alertmanager
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      # Einzelbetrieb: kein Port für einen Verbund
+      - --cluster.listen-address=
+    volumes:
+      # Eigene Kopie von alertmanager.example.yml und die Dateien mit Zugangsdaten, beides außerhalb des Repos
+      - ${KIKOKON_ALERTMANAGER_DIR:?Bitte KIKOKON_ALERTMANAGER_DIR setzen (Ordner mit alertmanager.yml)}:/etc/alertmanager:ro
+      - alertmanager:/alertmanager
+    ports:
+      - "127.0.0.1:${KIKOKON_ALERTMANAGER_PORT:-9093}:9093"
+    networks: [metriken]
+
+volumes:
+  prometheus:
+  alertmanager:
+
+networks:
+  metriken:
+    name: kikokon-metriken
+    external: true

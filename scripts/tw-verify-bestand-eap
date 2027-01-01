@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Commitgebundener Prüfauftrag und isolierter Container-Kontext für Bestand EAP."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+
+def require(condition, message):
+    if not condition:
+        sys.exit("Bestand EAP: " + message)
+
+
+def regular(path):
+    require(path.is_file() and not path.is_symlink(), f"{path} fehlt oder ist ein Symlink.")
+    return path
+
+
+def profile(expected):
+    require(regular(Path(".kikokon/build-profile")).read_text().strip() == "bestand-eap", "Profil fehlt.")
+    config = json.loads(regular(Path(".kikokon/eap.json")).read_text())
+    keys = ("tool", "java", "server", "version")
+    require(isinstance(config, dict) and set(config) == set(keys), "Ungültige eap.json.")
+    args = [str(config[key]) for key in keys]
+    require(re.fullmatch(r"(gradle|maven) (8|11|17|21) (eap|tomcat|wildfly) [0-9]+\.[0-9]+(\.[0-9]+)?",
+                         " ".join(args)), "Ungültige Build-Parameter.")
+    require(not expected or expected == args, "eap.json abweichend von der Anwendung.")
+    _, java, server, version = args
+    require(server != "eap" or version.startswith(("8.", "7.4.")) or version == "7.4", "EAP 7.4 oder 8.x wählen.")
+    require(server != "tomcat" or version.startswith("9."), "Tomcat 9 wählen.")
+    require(not (server == "eap" and version.startswith("8.") and java == "8"), "EAP 8 benötigt Java 11 oder höher.")
+    return args
+
+
+def build(tool, java, server, version):
+    tools = Path(os.getenv("TW_TOOLS_DIR", "/home/runner/opt"))
+    jdk = tools / f"jdk-{java}"
+    javac = jdk / "bin/javac"
+    require(os.access(javac, os.X_OK), f"JDK {java} fehlt.")
+    actual = subprocess.check_output([javac, "-version"], stderr=subprocess.STDOUT, text=True)
+    require(re.match(rf"javac (?:1\.)?{java}(\.|\s)", actual), "JDK-Version stimmt nicht.")
+    env = dict(os.environ, JAVA_HOME=str(jdk), PATH=f"{jdk}/bin:{os.environ['PATH']}",
+               TW_JAVA_VERSION=java, TW_SERVER=server, TW_SERVER_VERSION=version)
+    if tool == "gradle":
+        props = regular(Path("gradle/wrapper/gradle-wrapper.properties")).read_text()
+        regular(Path("gradle/wrapper/gradle-wrapper.jar"))
+        regular(Path("gradlew"))
+        require(re.search(r"^distributionUrl=https\\?://services\.gradle\.org/distributions/gradle-\d+\.\d+(?:\.\d+)?-(?:bin|all)\.zip$",
+                          props, re.M) and re.search(r"^distributionSha256Sum=[a-fA-F0-9]{64}$", props, re.M),
+                "Gradle-Wrapper mit fester Version und SHA-256 erforderlich.")
+        script = Path("build.gradle") if Path("build.gradle").is_file() else Path("build.gradle.kts")
+        kind = "ear" if re.search(r"\bid\s*\(?\s*['\"]ear['\"]", regular(script).read_text()) else "war"
+        command = ["./gradlew", "--no-daemon", f"-PtwJava={java}", f"-PtwServer={server}",
+                   f"-PtwServerVersion={version}", f"-Porg.gradle.java.installations.paths={jdk}",
+                   "-Porg.gradle.java.installations.auto-download=false", "check", kind]
+        if int(java) < 17 and re.search(r"gradle-[9]\.", props):
+            # Gradle 9 benötigt einen neueren Launcher. Die Toolchain kompiliert mit dem Ziel-JDK.
+            env["JAVA_HOME"] = str(tools / "jdk-21")
+        directory = Path("build/libs")
+    else:
+        regular(Path("pom.xml"))
+        executable = str(regular(Path("mvnw")).resolve()) if Path("mvnw").exists() else "mvn"
+        command = [executable, "--batch-mode", f"-Dmaven.compiler.release={java}",
+                   f"-Dtw.server={server}", f"-Dtw.server.version={version}", "verify"]
+        directory = Path("target")
+    subprocess.run(command, env=env, check=True)
+    archives = [*directory.glob("*.war"), *directory.glob("*.ear")]
+    require(len(archives) == 1, "Genau ein WAR oder EAR erforderlich.")
+    archive = regular(archives[0])
+    require(server != "tomcat" or archive.suffix == ".war", "Tomcat benötigt ein WAR.")
+    with zipfile.ZipFile(archive) as package:
+        for name in package.namelist():
+            if name.endswith(".class") and not name.startswith("META-INF/versions/"):
+                with package.open(name) as stream:
+                    header = stream.read(8)
+                require(header.startswith(b"\xca\xfe\xba\xbe") and len(header) == 8
+                        and int.from_bytes(header[6:], "big") <= int(java) + 44,
+                        "Bytecode passt nicht zur gewählten Java-Version.")
+            if server != "tomcat":
+                require(not re.search(
+                    r"(?:^|/)(?:jakarta\.faces|javax\.faces|jsf-impl|myfaces-impl|weld-|hibernate-core|"
+                    r"jakarta\.jakartaee-api|javaee-api)[^/]*\.jar$", name, re.I),
+                    "Serverbibliothek im Deployment enthalten.")
+    return archive
+
+
+def main():
+    args = sys.argv[1:]
+    ci = args == ["--ci"]
+    sha = args.pop() if len(args) == 5 else ""
+    require(ci or len(args) == 4, "Aufruf mit Werkzeug, Java, Server, Version und optionalem Commit.")
+    with tempfile.TemporaryDirectory() as tmp:
+        if sha:
+            require(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", sha), "Ungültiger Commit.")
+            subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", ".", tmp], check=True)
+            os.chdir(tmp)
+            subprocess.run(["git", "checkout", "--quiet", "--detach", sha], check=True)
+        tool, java, server, version = profile([] if ci else args)
+        archive = build(tool, java, server, version)
+        if ci:
+            context = Path("build/eap-container")
+            context.mkdir(parents=True, exist_ok=False)
+            shutil.copyfile(archive, context / ("ROOT" + archive.suffix))
+            if server != "tomcat":
+                shutil.copyfile(regular(Path("src/main/eap/configure.cli")), context / "configure.cli")
+                if Path("src/main/eap/modules").is_dir():
+                    shutil.copytree("src/main/eap/modules", context / "modules", symlinks=True)
+                else:
+                    (context / "modules").mkdir()
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                print(f"java={java}\nserver={server}\nversion={version}\narchive=ROOT{archive.suffix}", file=output)
+        if sha or (Path(".git").exists() and not ci):
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+            print(f"TW_EAP_VERIFIED={head}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile):
+        sys.exit("Bestand EAP: Build oder Paketprüfung fehlgeschlagen.")
+

@@ -1,0 +1,91 @@
+# Einstellungen für oauth2-proxy vor KIKokon (TW-795), geprüft mit v7.15.6. Die ${…} füllt oauth2-proxy beim Start aus der Umgebung.
+# Eigene Werte gehören in die Umgebung, nicht in diese Datei: docs/installation/organisation.md, Abschnitt 10.
+# Der Aufbau dieser Datei kann sich mit einer neuen Version von oauth2-proxy ändern. Deshalb Version und Datei nur gemeinsam wechseln.
+server:
+  bindAddress: "0.0.0.0:4180"
+
+upstreamConfig:
+  upstreams:
+    - id: kikokon
+      path: /
+      uri: "${KIKOKON_LOGIN_UPSTREAM}"
+      passHostHeader: true
+      timeout: 180s
+
+providers:
+  - id: kikokon
+    provider: oidc
+    clientID: "${KIKOKON_LOGIN_CLIENT_ID}"
+    clientSecretFile: "${KIKOKON_LOGIN_CLIENT_SECRET_FILE}"
+    scope: "${KIKOKON_LOGIN_SCOPE:-openid email profile}"
+    code_challenge_method: S256
+    # Nur das unterschriebene id_token zählt, eine Abfrage weiterer Angaben (Userinfo) gibt es nicht.
+    skipClaimsFromProfileURL: true
+    additionalClaims:
+      - "${KIKOKON_LOGIN_CLAIM_USER:-preferred_username}"
+      - "${KIKOKON_LOGIN_CLAIM_SUBJECT:-sub}"
+      - "${KIKOKON_LOGIN_CLAIM_NAME:-name}"
+      - "${KIKOKON_LOGIN_CLAIM_LAST_NAME:-kikokon_unbenutzt}"
+      - "${KIKOKON_LOGIN_CLAIM_PARTICIPANT:-kikokon_unbenutzt}"
+    oidcConfig:
+      issuerURL: "${KIKOKON_LOGIN_ISSUER}"
+      insecureSkipNonce: false
+      # oauth2-proxy verlangt diese Angabe und bricht die Anmeldung sonst ab. Liefert der Anmeldedienst keine E-Mail,
+      # hier die Kennung eintragen. KIKokon zeigt nur echte Adressen an und ordnet damit nie ein Konto zu.
+      emailClaim: "${KIKOKON_LOGIN_CLAIM_EMAIL:-email}"
+      insecureAllowUnverifiedEmail: true
+      groupsClaim: "${KIKOKON_LOGIN_CLAIM_GROUPS:-groups}"
+      audienceClaims: ["aud"]
+
+# Gleichnamige Header aus dem Browser verwirft oauth2-proxy immer, auch wenn es keinen eigenen Wert hat.
+injectRequestHeaders:
+  - name: X-Forwarded-User
+    values:
+      - claimSource: {claim: "${KIKOKON_LOGIN_CLAIM_USER:-preferred_username}"}
+  - name: X-Forwarded-Groups
+    values:
+      - claimSource: {claim: groups}
+  - name: X-Forwarded-Subject
+    values:
+      - claimSource: {claim: "${KIKOKON_LOGIN_CLAIM_SUBJECT:-sub}"}
+  - name: X-Forwarded-Email
+    values:
+      - claimSource: {claim: email}
+  # Vor- und Nachname aus zwei Angaben fügt KIKokon zusammen.
+  - name: X-Forwarded-Name
+    values:
+      - claimSource: {claim: "${KIKOKON_LOGIN_CLAIM_NAME:-name}"}
+      - claimSource: {claim: "${KIKOKON_LOGIN_CLAIM_LAST_NAME:-kikokon_unbenutzt}"}
+  # Herkunft, nur für das Log. Sie entscheidet nie über den Zugang.
+  - name: X-Forwarded-Participant
+    values:
+      - claimSource: {claim: "${KIKOKON_LOGIN_CLAIM_PARTICIPANT:-kikokon_unbenutzt}"}
+  - name: X-KIKokon-Proxy-Secret
+    values:
+      - secretSource: {fromFile: "${KIKOKON_LOGIN_PROXY_SECRET_FILE}"}
+  # Ohne Wert: Diese Header setzt niemand, sie werden nur verworfen.
+  - name: X-Forwarded-Role
+    values: []
+  - name: X-KIKokon-Login-Proxy
+    values: []
+  - name: X-KIKokon-User
+    values: []
+  - name: X-KIKokon-Role
+    values: []
+  # Kopfzeilen eines Portals im R-Profil. Sonst könnte sie jede angemeldete Person fälschen, solange das Backend noch darauf eingestellt ist.
+  - name: X-PVP-USERID
+    values: []
+  - name: X-PVP-GID
+    values: []
+  - name: X-PVP-ROLES
+    values: []
+  - name: X-PVP-PRINCIPAL-NAME
+    values: []
+  - name: X-PVP-GIVEN-NAME
+    values: []
+  - name: X-PVP-GIVENNAME
+    values: []
+  - name: X-PVP-MAIL
+    values: []
+  - name: X-PVP-PARTICIPANT-ID
+    values: []

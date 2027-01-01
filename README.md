@@ -9,8 +9,6 @@
 
 <p align="center"><b>English</b> · <a href="README.de.md">Deutsch</a></p>
 
-> **Note:** This documentation describes the upcoming version 0.2.1. Code and images will follow shortly.
-
 KIKokon is a self-hosted platform for the whole software lifecycle, from the first idea to the release.
 AI agents implement tasks in an isolated sandbox and open pull requests; people stay in charge and decide
 through code review, CI and the release approval what actually ships.
@@ -20,8 +18,6 @@ through code review, CI and the release approval what actually ships.
 </p>
 
 ## Quick start
-
-> The steps below will work once code and images are available here.
 
 You need a 64-bit Linux or macOS host (on Windows: WSL 2) with Docker Engine and the Compose plugin
 (`docker compose version` v2.20 or newer), free port `80` (bound to `127.0.0.1` by default; the backend is only
@@ -37,13 +33,17 @@ cat > ../kikokon.env <<EOF
 WATCHTOWER_API_TOKEN=$(openssl rand -hex 32)
 WEBHOOK_SECRET=$(openssl rand -hex 32)
 DJANGO_SECRET_KEY=$(openssl rand -hex 50)
+KIKOKON_IMAGE_REGISTRY=local/kikokon
 EOF
 
-docker compose --env-file ../kikokon.env -f docker/docker-compose.yml up -d
+docker compose --env-file ../kikokon.env -f docker/docker-compose.yml up -d --build
 ```
 
-This pulls the multi-arch images (`linux/amd64`, `linux/arm64`) from `ghcr.io/kikokon`. To build the images
-from source instead, add `--build` to the last command (10–20 minutes on a Raspberry Pi).
+This builds the images from source (10–20 minutes on a Raspberry Pi). `local/kikokon` is only a name for them; it keeps Watchtower
+from replacing them with images from the internet.
+
+Planning, board and releases work on their own. Pull requests, merges and AI runs need your own [Forgejo](https://forgejo.org/)
+server. A bundled Forgejo, an installer and a GitHub connection are planned but not part of this version.
 
 Check that it runs, read the one-time setup code from the backend log, optionally load the neutral demo project
 and open [http://localhost/](http://localhost/):
@@ -64,6 +64,8 @@ By default the frontend listens only on `127.0.0.1:80`. Once the admin account i
 `KIKOKON_BIND_HOST=0.0.0.0` (or a specific LAN address) to `../kikokon.env` and re-run `up -d` to expose the
 web UI to other devices on your network.
 
+**Podman instead of Docker:** [Installing KIKokon with Podman](docs/installation/podman.en.md), without root and without Compose.
+
 **Next steps:** [docs/installation.en.md](docs/installation.en.md) covers Raspberry Pi, Portainer, PostgreSQL, updates and
 backups (German: [docs/installation.md](docs/installation.md)).
 
@@ -82,7 +84,7 @@ backups (German: [docs/installation.md](docs/installation.md)).
 - **Quality and compliance:** Components and vulnerabilities, records of processing activities and a service desk that
   [ticket systems can feed via webhook](docs/bedienung/ticketsysteme.md).
 - **Operations:** `kikokon doctor` checks the installation from the outside, backs up the database and restores it. As a
-  watcher it supplies metrics and alerts.
+  watcher it supplies [metrics and alerts](deploy/waechter/README.md).
 - **Self-hosted and open:** Django and React, SQLite or PostgreSQL, on a Raspberry Pi as well as on a server; integrates with
   Forgejo and Forgejo Actions.
 
@@ -96,9 +98,9 @@ pages are in German:
 | You want to … | Start here |
 | :--- | :--- |
 | get to know KIKokon | [First steps](docs/einstieg/erste-schritte.md), [from idea to release](docs/einstieg/ablauf.md) |
-| set it up | [Installation (English)](docs/installation.en.md), [AI worker](docs/installation/worker.md), OpenShift |
+| set it up | [Installation (English)](docs/installation.en.md), [AI worker](docs/installation/worker.md), [OpenShift](openshift/README.md) |
 | work with it | [Roles and permissions](docs/bedienung/rollen.md), [search](docs/bedienung/suche.md), [notifications](docs/bedienung/benachrichtigungen.md) |
-| operate it | [KIKokon does not respond](docs/betrieb/runbook-kikokon-reagiert-nicht.md), diagnosis and monitoring |
+| operate it | [KIKokon does not respond](docs/betrieb/runbook-kikokon-reagiert-nicht.md), [diagnosis and monitoring](deploy/waechter/README.md) |
 | develop it | [Architecture](docs/mitentwickeln/architektur.md), [development and maintenance](docs/mitentwickeln/entwicklung.md) |
 
 ## Contributing
@@ -106,8 +108,8 @@ pages are in German:
 Contributions are welcome: bug reports, documentation fixes and pull requests. Workflow, code style,
 tests and the DCO sign-off are described in [CONTRIBUTING.md](CONTRIBUTING.md) (English and German),
 manual work in an IDE in [docs/mitentwickeln/tasks-von-hand.md](docs/mitentwickeln/tasks-von-hand.md). Templates for
-issues and pull requests and the required
-reviewers in CODEOWNERS live under `.github/`. How maintainers take over external
+[issues](.github/ISSUE_TEMPLATE/) and [pull requests](.github/pull_request_template.md) and the required
+reviewers in [CODEOWNERS](.github/CODEOWNERS) live under `.github/`. How maintainers take over external
 pull requests is explained in [docs/mitentwickeln/beitraege-uebernehmen.md](docs/mitentwickeln/beitraege-uebernehmen.md).
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Questions and ideas are welcome in
 [GitHub Discussions](https://github.com/kikokon/kikokon/discussions); changes per release are listed in
@@ -130,7 +132,7 @@ Tokens and secrets belong in environment variables only; the templates in `deplo
 The source code is licensed under the [EUPL 1.2](LICENSE). The name, logo and brand assets are excluded
 from the EUPL, see [NOTICE](NOTICE) and the [trademark policy](TRADEMARKS.md). The [brand kit](docs/brand/README.md)
 contains the brand assets and the font license. Third-party licenses are listed in
-THIRD_PARTY_LICENSES.md.
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## Support KIKokon
 

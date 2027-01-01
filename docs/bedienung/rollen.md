@@ -23,6 +23,35 @@ Berechtigung HTTP 403. Öffentlich sind nur die Statusabfragen; sie und den Zugr
 | `ADMIN` | `/ai/prompts` mit Suche und Einzelansicht, `/compliance/security-alerts`, `/servicedesk/tickets`, Ticketanhänge und Ticketeinträge im Posteingang |
 | `ADMIN`, `PRODUCT_OWNER` | Roadmap, Vorschau-Freigaben und Feedback-Screenshots |
 
+## Wer im Verlauf steht
+
+Verlauf und Protokoll nennen immer die Person, die KIKokon bei der Anmeldung festgestellt hat:
+
+| Zugriff | Name im Verlauf |
+| --- | --- |
+| Anmeldung mit Passwort oder über den vertrauten Proxy | Benutzername, zum Beispiel `anna`. Bei einem [verknüpften Konto](../installation/organisation.md#7-name-e-mail-kennung-und-abmelden) bleibt er auch nach einer Namensänderung gleich |
+| API-Token aus den Einstellungen | Ersteller und Name des Tokens: `anna (API-Token „CI“)` |
+| Fester `KIKOKON_API_TOKEN` | `KIKOKON_API_TOKEN_USER` mit Zusatz: `api-token (API-Token)` |
+| Offener Betrieb ohne Anmeldung | Header `X-KIKokon-User`, sonst der Standardname `architekt` |
+
+Mit Anmeldung oder Token hat der Header `X-KIKokon-User` keine Wirkung. Für jedes KI-Werkzeug und jedes Skript deshalb einen
+eigenen, sprechend benannten Token anlegen. Der Wert des Tokens steht nie im Verlauf.
+
+Rechte und Zuordnung richten sich nach dem reinen Benutzernamen. Beim Vier-Augen-Prinzip zählen eine Person und ihre Tokens
+als dieselbe Person. Mit Anmeldung ist auch der Parameter `username` der Code-Freigabe wirkungslos.
+
+Architektur und Code eines Threads geben deshalb zwei verschiedene Personen frei. Ohne zweite Person bleibt der Thread in der
+Phase „Peer-Review“ und wird nicht abgeschlossen. Tasks, Releases und Automatikläufe hängen davon nicht ab.
+
+**Einzelbetrieb:** Wer allein arbeitet, kann als `ADMIN` unter **Einstellungen → Allgemein** den „Einzelbetrieb“ einschalten (Standard: aus). Dann
+darf dieselbe Person auch die Peer-Review freigeben, und kein zweiter Mensch prüft den Thread. Rollen, Not-Aus und alle Sperren für
+Merge, Prüfung und Release bleiben. Jede solche Freigabe steht mit Name und Zeit im Verlauf des Threads (Thread bearbeiten), und das
+Abnahmeprotokoll nennt sie als Freigabe ohne Vier-Augen-Prinzip. Umschalten geht nur angemeldet oder mit einem Token der Rolle `ADMIN`.
+Jede Änderung steht mit Name unter `GET /settings/worker-command-audit`. Ausschalten lässt frühere Freigaben bestehen.
+
+Im Code liefern `actor_name` (Verlauf) und `actor_identity` (Rechte, Zuordnung) aus `backend/config/actor.py` den Handelnden.
+`backend/config/tests_actor.py` schlägt fehl, wenn ein Endpunkt den Header selbst liest.
+
 ## Ebenen der Einstellungen
 
 Die Einstellungen sind in die Ebenen *Meine Einstellungen*, *Rollen* und *Anwendung* gegliedert. Gibt es einen Wert
@@ -51,7 +80,7 @@ Betriebsprofil gesperrte Werte sind davon ausgenommen und auf keiner Ebene über
 | **Benachrichtigungskanäle & -konfiguration** | `POST/PUT/DELETE /settings/notifications/*`, `PUT /settings/notifications/config` | Ja | – | – | – | – | – |
 | **Benutzerkonten, API-Tokens & Schreibschutz** | `GET/POST/PATCH /auth/accounts*`, `POST/DELETE /auth/tokens*`, `POST /auth/protection` | Ja | – | – | – | – | – |
 | **Zugangsdaten & Secrets (APEX & Container)** | `POST/DELETE /apex/stages/{id}/credentials`, `PUT /container/stages/{id}`, `POST/DELETE /container/stages/{id}/secrets` | Ja | – | – | – | – | – |
-| **Warteschlangen- & KI-Systemwartung** | `POST /automation/overview/queue/{id}/cancel`, `POST /automation/overview/{kind}/{id}/action`, `POST /ai/prompts/cleanup`, `POST /ai/worker/profiles/{id}/test` | Ja | – | – | – | – | – |
+| **Warteschlangen- & KI-Systemwartung** | `POST /automation/overview/queue/{id}/cancel`, `POST /automation/overview/{kind}/{id}/action`, `POST /ai/prompts/cleanup`, `POST /ai/worker/profiles/{id}/test`, `PUT /workers/{id}/state` | Ja | – | – | – | – | – |
 | **Löschen von Projekt, Thread, Stage, Release, Konzept** | `DELETE /projects/{id}`, `DELETE /projects/{id}/threads/{id}`, `DELETE /projects/{id}/stages/{id}`, `DELETE /projects/{id}/releases/{id}`, `DELETE /projects/applications/{id}/releases/{id}`, `DELETE /concepts/{id}` | Ja | Ja | – | – | – | – |
 | **Deploy, Promote & Rollback** | `POST /projects/{id}/releases/{id}/deploy`, `POST /projects/{id}/stages/{id}/deploy`, `POST /projects/applications/{id}/releases/{id}/deploy`, `POST /projects/applications/{id}/stages/{id}/deploy`, `POST /cicd/deploy`, `POST /projects/{id}/releases/{id}/rollback`, `POST /container/stages/{id}/rollback` | Ja | Ja | – | – | – | – |
 | **Release-Merge, PR-Freigabe & PR-Merge** | `POST /projects/{id}/releases/{id}/merge`, `POST /projects/applications/{id}/releases/{id}/merge`, `POST /ai/worker/worktree/{id}/pr/merge`, `POST /tasks/{id}/pr/approve`, `POST /projects/{id}/releases/{id}/backmerge` | Ja | Ja | – | – | – | – |

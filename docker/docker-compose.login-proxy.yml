@@ -1,0 +1,37 @@
+# Ergänzung für den Betrieb hinter einem Anmelde-Proxy (TW-794). Ohne diese Datei ändert sich nichts.
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.login-proxy.yml up -d
+# Im Profil organisation zusätzlich -f docker/docker-compose.organisation.yml, sonst startet das Backend nicht.
+# Den Proxy selbst enthält sie nicht. Voraussetzungen und Schritte: docs/installation/organisation.md, Abschnitt 6.
+services:
+  backend:
+    environment:
+      # Zieladresse, unter der Proxy oder Portal KIKokon aufrufen. Das Profil organisation verlangt einen eigenen Wert statt *.
+      # localhost braucht die Zustandsprüfung aus docker-compose.yml
+      - DJANGO_ALLOWED_HOSTS=localhost,${DJANGO_ALLOWED_HOSTS:-*}
+      # Adresse oder Netz, aus dem das Frontend das Backend aufruft, mit eigenem Wert
+      - KIKOKON_TRUSTED_PROXIES=${KIKOKON_TRUSTED_PROXIES:?Bitte KIKOKON_TRUSTED_PROXIES setzen}
+      - KIKOKON_PROXY_SECRET_FILE=/run/secrets/kikokon_proxy_secret
+      - KIKOKON_PROXY_GROUP_ROLES=${KIKOKON_PROXY_GROUP_ROLES:-}
+      # Vorrang der Rolle: group oder profile. Leer: Standard des Betriebsprofils (Abschnitt 5)
+      - KIKOKON_PROXY_ROLE_SOURCE=${KIKOKON_PROXY_ROLE_SOURCE:-}
+      # Rollen mit Zusatz in Klammern, z. B. ROLLE(OKZ=TEST-01) (Abschnitt 5)
+      - KIKOKON_PROXY_GROUP_FORMAT=${KIKOKON_PROXY_GROUP_FORMAT:-}
+      - KIKOKON_PROXY_ORGANISATIONS=${KIKOKON_PROXY_ORGANISATIONS:-}
+      # Kennung, Name, E-Mail und Abmelden (Abschnitt 7): erst einschalten, wenn der Proxy diese Header selbst setzt
+      - KIKOKON_PROXY_IDENTITY_HEADERS=${KIKOKON_PROXY_IDENTITY_HEADERS:-false}
+      - KIKOKON_PROXY_CREATE_ACCOUNTS=${KIKOKON_PROXY_CREATE_ACCOUNTS:-false}
+      - KIKOKON_PROXY_LOGOUT_URL=${KIKOKON_PROXY_LOGOUT_URL:-}
+      # Nur bei eigener Adresse für KIKokon, nicht hinter einem Portal (Abschnitt 6, HTTPS)
+      - SECURE_HSTS_SECONDS=${SECURE_HSTS_SECONDS:-}
+      - SECURE_HSTS_INCLUDE_SUBDOMAINS=${SECURE_HSTS_INCLUDE_SUBDOMAINS:-}
+    secrets:
+      - kikokon_proxy_secret
+
+  frontend:
+    environment:
+      - KIKOKON_LOGIN_PROXY_ENABLED=true
+
+secrets:
+  kikokon_proxy_secret:
+    # Pfad der Geheimnisdatei auf dem Docker-Host, außerhalb des Repositories
+    file: ${KIKOKON_PROXY_SECRET_SOURCE:?Bitte KIKOKON_PROXY_SECRET_SOURCE setzen}

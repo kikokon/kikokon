@@ -1,0 +1,478 @@
+{
+  "uid": "kikokon-waechter",
+  "title": "KIKokon-Wächter",
+  "tags": [
+    "kikokon"
+  ],
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "editable": true,
+  "templating": {
+    "list": [
+      {
+        "name": "quelle",
+        "label": "Wächter",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "hide": 0
+      },
+      {
+        "name": "hostquelle",
+        "label": "Rechner (optional)",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Backend",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "AUS",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_health_up",
+          "legendFormat": "Backend",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Oberfläche",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "AUS",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_ui_up",
+          "legendFormat": "Oberfläche",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Quellen des Wächters",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "FEHLT",
+                  "color": "orange",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_source_available and kikokon_source_configured == 1",
+          "legendFormat": "{{source}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Container",
+      "type": "state-timeline",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "steht",
+                  "color": "red",
+                  "index": 0
+                },
+                "1": {
+                  "text": "läuft",
+                  "color": "green",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "mergeValues": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_container_running",
+          "legendFormat": "{{container}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Antwortzeit",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "kikokon_health_response_seconds",
+          "legendFormat": "Backend",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "kikokon_ui_response_seconds",
+          "legendFormat": "Oberfläche",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Neustarts je Stunde",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 11,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(kikokon_container_restarts_total[1h])",
+          "legendFormat": "{{container}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Protokoll-Volume belegt",
+      "type": "gauge",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${quelle}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              },
+              {
+                "color": "red",
+                "value": 0.98
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - kikokon_log_volume_free_bytes / kikokon_log_volume_size_bytes",
+          "legendFormat": "belegt",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${quelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Rechner: Platte belegt",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${hostquelle}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 19,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|ramfs\"} / node_filesystem_size_bytes",
+          "legendFormat": "{{instance}} {{mountpoint}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${hostquelle}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Rechner: CPU und Speicher",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${hostquelle}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 19,
+        "w": 8,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))",
+          "legendFormat": "{{instance}} CPU",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${hostquelle}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
+          "legendFormat": "{{instance}} Speicher",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${hostquelle}"
+          }
+        }
+      ]
+    }
+  ]
+}

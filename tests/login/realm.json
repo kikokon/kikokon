@@ -1,0 +1,42 @@
+{
+  "realm": "kikokon",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [{"name": "kk-admins"}, {"name": "kk-po"}, {"name": "kk-dev"}],
+  "users": [
+    {"username": "test-admin", "firstName": "Test", "lastName": "Admin", "groups": ["/kk-admins"]},
+    {"username": "test-po", "firstName": "Test", "lastName": "Planung", "groups": ["/kk-po"]},
+    {"username": "test-dev", "firstName": "Zoë", "lastName": "Müller-Straßer", "groups": ["/kk-dev"]},
+    {"username": "test-ohne", "firstName": "Test", "lastName": "Ohne"},
+    {"username": "test-gesperrt", "firstName": "Test", "lastName": "Gesperrt", "groups": ["/kk-admins"], "enabled": false},
+    {
+      "username": "test-portal", "firstName": "Zoë", "lastName": "Müller-Straßer",
+      "attributes": {"gid": ["AT:TEST:1:Zoe"], "userid": ["zoe@portal.test"], "teilnehmer": ["AT:TEST:A"], "ou": ["Abteilung A"], "ou_okz": ["TEST-02"]}
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "kikokon", "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
+      "redirectUris": ["https://kikokon.example.org/oauth2/callback", "https://kikokon.example.org/org.example.kikokon-t/oauth2/callback"],
+      "attributes": {"pkce.code.challenge.method": "S256"},
+      "protocolMappers": [
+        {
+          "name": "gruppen", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+          "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": "false"}
+        }
+      ]
+    }
+  ],
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "providerId": "declarative-user-profile",
+        "config": {
+          "kc.user.profile.config": [
+            "{\"unmanagedAttributePolicy\":\"ENABLED\",\"attributes\":[{\"name\":\"username\"},{\"name\":\"email\"},{\"name\":\"firstName\"},{\"name\":\"lastName\"}]}"
+          ]
+        }
+      }
+    ]
+  }
+}

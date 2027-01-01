@@ -1,0 +1,29 @@
+# Prometheus-Konfiguration für den Wächter. Wer schon ein Prometheus hat, übernimmt nur den Job und die Regeldatei.
+
+global:
+  scrape_interval: 30s
+  # Länger als KIKOKON_TIMEOUT_SECONDS des Wächters (5 s), sonst fehlen die Werte gerade bei einem hängenden Backend.
+  scrape_timeout: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: kikokon-waechter
+    static_configs:
+      - targets: ["waechter:9109"]
+
+  # Zwischenfälle, Rückfragen und Automatikläufe, siehe README.md „Messwerte zu KI-Läufen“
+  # - job_name: kikokon-ki
+  #   metrics_path: /api/v1/metrics
+  #   scrape_interval: 1m
+  #   authorization:
+  #     credentials_file: /etc/prometheus/kikokon-metrics-token
+  #   static_configs:
+  #     - targets: ["kikokon.example.org:8000"]

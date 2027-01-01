@@ -29,10 +29,10 @@ KI-Läufe laufen immer im Hintergrund. Ein geschlossener Browser oder ein Seiten
 
 - **Rechte:** Jeder schreibende Endpunkt nennt seine erlaubten Rollen, alles andere wird abgelehnt. Siehe [Rollen](../bedienung/rollen.md).
 - **Ein Worker-Typ für alle Plattformen:** Unterschiede wie Werkzeuge, Prüfbefehle und Richtlinien stehen im Plattform-Profil.
-- **Offene Schnittstellen:** Der Vertrag für Worker ist als OpenAPI beschrieben. Ticketsysteme
+- **Offene Schnittstellen:** Der [Vertrag für Worker](../../contracts/worker/README.md) ist als OpenAPI beschrieben. Ticketsysteme
   werden über einen allgemeinen Webhook angebunden.
 - **Kein eingebauter Fernzugang:** Eingriffe geschehen an der Konsole der eigenen Installation. Dafür gibt es das
-  [Runbook](../betrieb/runbook-kikokon-reagiert-nicht.md) und den Wächter.
+  [Runbook](../betrieb/runbook-kikokon-reagiert-nicht.md) und den [Wächter](../../deploy/waechter/README.md).
 - **Datenbank zuerst sichern:** Bei SQLite legt KIKokon vor jeder Migration selbst eine Sicherung an. Bei PostgreSQL sichert der
   Betreiber, siehe [Datenbank sichern](../installation.md#37-datenbank-sichern).
 - **Läuft auf kleiner Hardware:** Die Images gibt es für `linux/amd64` und `linux/arm64`, zum Beispiel für einen Raspberry Pi.

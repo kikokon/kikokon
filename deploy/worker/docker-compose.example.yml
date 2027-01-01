@@ -1,0 +1,47 @@
+name: kikokon-rust-worker
+services:
+  worker:
+    image: kikokon-worker
+    restart: unless-stopped
+    # Länger als KIKOKON_WORKER_SHUTDOWN_GRACE_SEC (Standard 20), siehe „Beenden“ in worker/README.md
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${WORKER_PUBLISH_IP:?}:${WORKER_PUBLISH_PORT:?}:${WORKER_LISTEN_PORT:?}"
+    environment:
+      - KIKOKON_WORKER_BIND=${WORKER_LISTEN_IP:?}:${WORKER_LISTEN_PORT:?}
+      - KIKOKON_WORKER_REPO_ROOTS=${KIKOKON_WORKER_REPO_ROOTS:?}
+      - KIKOKON_WORKER_TOKEN=${KIKOKON_WORKER_TOKEN:?}
+      - KIKOKON_WORKER_PROVIDERS_FILE=/etc/kikokon/providers.json
+      - KIKOKON_WORKER_GIT_HOSTS
+      - KIKOKON_WORKER_GIT_USER
+      - KIKOKON_WORKER_GIT_TOKEN
+      - MODELL_SCHLUESSEL
+      - KIKOKON_WORKER_CLAUDE_TOKEN
+      - KIKOKON_WORKER_SHUTDOWN_GRACE_SEC
+      # Nur auf einem Rechner mit Schlafdienst, zusammen mit dem Mount der Zählerdatei unten
+      - KIKOKON_WORKER_IDLE_FILE
+    volumes:
+      - worker-data:/work
+      - type: bind
+        source: ${WORKER_PROVIDERS_PATH:?}
+        target: /etc/kikokon/providers.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # Nur mit KIKOKON_WORKER_IDLE_FILE: Zählerdatei des Schlafdienstes, für den Benutzer des Workers beschreibbar.
+      # Legt der Rechner die Datei neu an, den Worker neu starten, sonst schreibt er in die alte.
+      # - type: bind
+      #   source: /pfad/zur/zaehlerdatei
+      #   target: /run/kikokon-idle
+      #   bind:
+      #     create_host_path: false
+
+volumes:
+  worker-data:

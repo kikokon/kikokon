@@ -1,0 +1,190 @@
+[
+  {
+    "match": {
+      "scenario": "start",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Mehr als die Hälfte der Bedienelemente auf / (13/21 im A4-Lauf) unterschreitet bei 375/390 px das 44×44-px-Touch-Ziel, darunter Header-Knöpfe (Wake 68×24 px, Dark Mode 32×32 px, Glocke 32×32 px, Logo-Link 24×29 px) sowie die Aktions-Buttons (siehe docs/ui-audit/screenshots/start-375.jpg und start-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "start",
+      "kind": "button-without-handler",
+      "file": "frontend/src/pages/DashboardPage.tsx",
+      "snippet": "Neuer Task"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Button „Neuer Task“ ist in <Link to=\"/tasks\"> verschachtelt (frontend/src/pages/DashboardPage.tsx:107; sichtbar in docs/ui-audit/screenshots/start-375.jpg und start-390.jpg): ungültiges interaktives HTML mit doppeltem Tab-Stopp; als <Button onClick> oder gestylter <Link> ohne inneres <Button> umsetzen."
+  },
+  {
+    "match": {
+      "scenario": "start",
+      "kind": "button-without-handler",
+      "file": "frontend/src/pages/DashboardPage.tsx",
+      "snippet": "AI Studio"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Button „AI Studio“ ist in <Link to=\"/ai\"> verschachtelt (frontend/src/pages/DashboardPage.tsx:110; sichtbar in docs/ui-audit/screenshots/start-375.jpg und start-390.jpg): ungültiges interaktives HTML mit doppeltem Tab-Stopp; als <Button onClick> oder gestylter <Link> ohne inneres <Button> umsetzen."
+  },
+  {
+    "match": {
+      "scenario": "tasks",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "30 von 32 Bedienelementen auf /tasks (Filterleiste, TQL-Hilfe, Dropdowns, Ansichtsschalter, Header-Buttons) liegen bei 375/390 px unter 44×44 px und sind am iPhone schwer sicher zu treffen (siehe docs/ui-audit/screenshots/tasks-375.jpg und tasks-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "tasks",
+      "kind": "scroll-area",
+      "selector": "div > div.relative > div.overflow-x-auto",
+      "width": 375
+    },
+    "einstufung": "ok",
+    "begruendung": "Das 6-spaltige Kanban-Board scrollt bei 375 px bewusst horizontal im eigenen Container (1520 px in 359 px, kein Seitenüberlauf); die erste Spalte ist vollständig lesbar und die angeschnittene Folgespalte zeigt die Wischbarkeit klar an (siehe docs/ui-audit/screenshots/tasks-375.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "tasks",
+      "kind": "scroll-area",
+      "selector": "div > div.relative > div.overflow-x-auto",
+      "width": 390
+    },
+    "einstufung": "ok",
+    "begruendung": "Das 6-spaltige Kanban-Board scrollt bei 390 px bewusst horizontal im eigenen Container (1520 px in 374 px, kein Seitenüberlauf); die erste Spalte ist vollständig lesbar und die angeschnittene Folgespalte zeigt die Wischbarkeit klar an (siehe docs/ui-audit/screenshots/tasks-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "tasks",
+      "kind": "button-without-handler",
+      "file": "frontend/src/pages/TasksPage.tsx",
+      "snippet": "icon=\"pi pi-spin pi-spinner\" disabled aria-label=\"KI-Lauf aktiv\""
+    },
+    "einstufung": "ok",
+    "begruendung": "Fehlalarm der statischen Heuristik (frontend/src/pages/TasksPage.tsx, kein Screenshot): Der Spinner-Button wird nur während eines aktiven KI-Laufs (rowData.has_active_ai_run) als nicht klickbarer Ladezustand anstelle des regulären KI-Start-Buttons mit onClick gerendert."
+  },
+  {
+    "match": {
+      "scenario": "tasks",
+      "kind": "always-disabled",
+      "file": "frontend/src/pages/TasksPage.tsx",
+      "snippet": "icon=\"pi pi-spin pi-spinner\" disabled aria-label=\"KI-Lauf aktiv\""
+    },
+    "einstufung": "ok",
+    "begruendung": "Fehlalarm der statischen Heuristik (frontend/src/pages/TasksPage.tsx, kein Screenshot): Der Button ist nicht dauerhaft deaktiviert, sondern erscheint bedingt nur solange rowData.has_active_ai_run aktiv ist; danach ersetzt ihn der klickbare KI-Start-Button."
+  },
+  {
+    "match": {
+      "scenario": "inbox",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Fast alle Bedienelemente auf /inbox (Header-Buttons wie Wake 68×24 px, Dark Mode 32×32 px, Ansichts-Umschalter Liste/Kanban und Filter-Dropdowns) unterschreiten bei 375/390 px das 44×44-px-Touch-Ziel (siehe docs/ui-audit/screenshots/inbox-375.jpg und inbox-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "dialog-navigation",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "In der mobilen Seitenleiste unterschreiten 18 von 19 Bedienelementen bei 375/390 px das 44×44-px-Touch-Ziel – insbesondere alle Haupt-Navigationspunkte (214×34 px bei nur 4 px Abstand; siehe docs/ui-audit/screenshots/dialog-navigation-375.jpg und dialog-navigation-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "dialog-suche",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "20 von 21 Bedienelementen in der Schnellsuche unterschreiten bei 375/390 px das 44×44-px-Touch-Ziel, darunter der Schließen-Button (32×32 px) und alle Bereichs-Buttons (41 px Höhe; siehe docs/ui-audit/screenshots/dialog-suche-375.jpg und dialog-suche-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "dialog-task-detail",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Im Task-Detail-Dialog unterschreiten zahlreiche Bedienelemente bei 375/390 px das 44×44-px-Touch-Ziel, darunter Maximieren/Schließen (32×32 px), Editor/Vorschau (75×26 bzw. 93×26 px), @mention-Schaltflächen (22 px Höhe) und Ausblenden (18 px Höhe; siehe docs/ui-audit/screenshots/dialog-task-detail-375.jpg und dialog-task-detail-390.jpg)."
+  },
+  {
+    "match": {
+      "scenario": "dialog-automatiklauf",
+      "kind": "touch-small"
+    },
+    "einstufung": "kaputt",
+    "begruendung": "Bedienelemente im Automatiklauf-Panel des Task-Details unterschreiten bei 375/390 px das 44×44-px-Touch-Ziel. Seit TW-563 misst das Szenario nur das Panel ([data-testid=\"automation-panel\"]) statt des ganzen Dialogs; die früheren Funde (Maximieren/Schließen, Editor/Vorschau, @mention-Schaltflächen) gehörten zum Task-Detail und sind dort behoben."
+  },
+  {
+    "match": {
+      "scenario": "settings-anwendung-aussenauftritt",
+      "kind": "squashed-input",
+      "selector": "[aria-label=\"Primärfarbe (Buttons, Navigation) auswäh\"]"
+    },
+    "einstufung": "ok",
+    "begruendung": "Fehlalarm der 80-px-Heuristik für Texteingabefelder: Es handelt sich um einen nativen Farbwähler (<input type=\"color\">, 44 px breit, mobil 44×44 px über .tw-touch-target); daneben liegt das vollständige Hex-Eingabefeld für den Farbwert (frontend/src/components/settings/PresentationSettings.tsx)."
+  },
+  {
+    "match": {
+      "scenario": "settings-anwendung-aussenauftritt",
+      "kind": "squashed-input",
+      "selector": "[aria-label=\"Akzentfarbe (Hervorhebungen) auswählen\"]"
+    },
+    "einstufung": "ok",
+    "begruendung": "Fehlalarm der 80-px-Heuristik für Texteingabefelder: Es handelt sich um einen nativen Farbwähler (<input type=\"color\">, 44 px breit, mobil 44×44 px über .tw-touch-target); daneben liegt das vollständige Hex-Eingabefeld für den Farbwert (frontend/src/components/settings/PresentationSettings.tsx)."
+  },
+  {
+    "match": {
+      "scenario": "settings-rollen-profile",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Die Rollenprofil- und Zustellungs-Tabellen in den Einstellungen (frontend/src/components/settings/) bleiben am iPhone bei 375/390 px bewusst im eigenen horizontal scrollbaren Tabellen-Container (kein Seitenüberlauf), da sie vorrangig am Desktop gepflegt werden."
+  },
+  {
+    "match": {
+      "scenario": "settings-anwendung-aussenauftritt",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Die Rollenprofil- und Zustellungs-Tabellen in den Einstellungen (frontend/src/components/settings/) bleiben am iPhone bei 375/390 px bewusst im eigenen horizontal scrollbaren Tabellen-Container (kein Seitenüberlauf), da sie vorrangig am Desktop gepflegt werden."
+  },
+  {
+    "match": {
+      "scenario": "verarbeitungsverzeichnis",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Das DSGVO-Verarbeitungsverzeichnis (frontend/src/pages/CompliancePage.tsx) bleibt am iPhone bei 375/390 px bewusst im horizontal scrollbaren Tabellen-Container (kein Seitenüberlauf), da Compliance-Register vorrangig am Desktop geprüft und gepflegt werden."
+  },
+  {
+    "match": {
+      "scenario": "compliance",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Die Route /compliance leitet direkt auf /verarbeitungsverzeichnis weiter (frontend/src/App.tsx) und zeigt dieselbe bewusst horizontal scrollbare DSGVO-Tabelle (frontend/src/pages/CompliancePage.tsx)."
+  },
+  {
+    "match": {
+      "scenario": "schwachstellen",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Die CVE-/Schwachstellen-Tabellen (frontend/src/pages/CompliancePage.tsx) bleiben am iPhone bei 375/390 px bewusst horizontal scrollbar im eigenen Tabellen-Container (kein Seitenüberlauf), da Sicherheitsanalysen vorrangig am Desktop erfolgen."
+  },
+  {
+    "match": {
+      "scenario": "pulse",
+      "kind": "scroll-area",
+      "selector": "div.p-datatable.p-component > div"
+    },
+    "einstufung": "ok",
+    "begruendung": "PO-Entscheidung (2026-12-26, TW-587): Die Rückmeldungs-Tabelle auf /pulse (frontend/src/pages/PulsePage.tsx) bleibt am iPhone bei 375/390 px bewusst im horizontal scrollbaren Tabellen-Container (kein Seitenüberlauf)."
+  }
+]

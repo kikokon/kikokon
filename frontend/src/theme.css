@@ -1,0 +1,1046 @@
+/**
+ * KIKokon Design System Theme ("Violett")
+ * Palette aus docs/brand/04-Design-Tokens.
+ *
+ * - Violet (--tw-violet-*): Primärfarbe, Wortmarke „KI“, Buttons (#603FC2)
+ * - Amber  (--tw-amber-*):  Akzent, zweiter Faden im Logo (#E4A128)
+ * - Ink    (--tw-ink-*):    Text und Linien, neutrales Grau (#23263A)
+ * - Surface (--tw-surface-*): Flächen und Hintergründe (#F5F5F5 / #FFFFFF), dunkle Flächen #23263A
+ * - Info   (--tw-info-*):   Information und Hinweise (#3D7BD9)
+ * - Status: Success (#1E8A6E), Warning (#D9822B), Alert (#E0B000), Error (#C8323C)
+ */
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("/brand/DM-Sans-Variable.ttf") format("truetype");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-family: "DM Sans", system-ui, sans-serif !important;
+  --kikokon-violet: #8B5CF6;
+  /* ==========================================================================
+     Base Colors
+     ========================================================================== */
+  --tw-ink-50: #EEEEEE;
+  --tw-ink-100: #E0E0E0;
+  --tw-ink-200: #BDBDBD;
+  --tw-ink-300: #8F8F8F;
+  --tw-ink-400: #616161;
+  --tw-ink-500: #23263A;
+
+  --tw-surface-0: #FFFFFF;
+  --tw-surface-50: #FAFAFA;
+  --tw-surface-100: #F5F5F5;
+  --tw-surface-200: #EBEBEB;
+  --tw-surface-500: #23263A;
+
+  --tw-violet-50: #F1EEFC;
+  --tw-violet-100: #E2DBF8;
+  --tw-violet-200: #C4B6F0;
+  --tw-violet-300: #A08BE5;
+  --tw-violet-400: var(--kikokon-violet);
+  --tw-violet-500: #603FC2;
+  --tw-violet-600: #4E33A3;
+  --tw-violet-700: #3C267F;
+  --tw-violet-800: #2A1B59;
+  --tw-violet-900: #1A1038;
+
+  --tw-amber-50: #FDF6EA;
+  --tw-amber-100: #FBEBD2;
+  --tw-amber-300: #F3C77F;
+  --tw-amber-500: #E4A128;
+  --tw-amber-700: #A86E17;
+
+  --tw-info-50: #EAF1FC;
+  --tw-info-100: #C9DBF6;
+  --tw-info-200: #A3C1EF;
+  --tw-info-300: #74A2E6;
+  --tw-info-400: #5288DE;
+  --tw-info-500: #3D7BD9;
+  --tw-info-600: #2F62B0;
+  --tw-info-700: #234A85;
+
+  /* Status */
+  --status-success: #1E8A6E;
+  --status-info: #3D7BD9;
+  --status-alert: #E0B000;
+  --status-warning: #D9822B;
+  --status-error: #C8323C;
+
+  /* ==========================================================================
+     Semantic Prime Tokens
+     ========================================================================== */
+  --primary-color: var(--tw-violet-500);
+  --primary-color-text: #FFFFFF;
+  --accent-color: var(--tw-amber-500);
+  --accent-color-text: #23263A;
+
+  --surface-ground: var(--tw-surface-100);
+  --surface-section: var(--tw-surface-100);
+  --surface-card: var(--tw-surface-0);
+  --surface-hover: var(--tw-ink-50);
+  --surface-overlay: var(--tw-surface-0);
+  --surface-border: var(--tw-ink-100);
+
+  --text-color: var(--tw-ink-500);
+  --text-color-secondary: var(--tw-ink-400);
+  --text-disabled-color: var(--tw-ink-200);
+
+  --focus-ring: var(--tw-violet-200);
+  --mask-bg: rgba(39, 35, 58, 0.4);
+
+  /* Elevations & Shadows */
+  --shadow-8pt: 0px 4px 8px rgba(39, 35, 58, 0.08);
+  --shadow-12pt: 0px 8px 16px rgba(39, 35, 58, 0.12);
+  --shadow-24pt: 0px 16px 32px rgba(39, 35, 58, 0.16);
+
+  /* Border radius */
+  --border-radius: 8px;
+}
+
+/* ==========================================================================
+   PrimeReact Overrides (KIKokon-Theme)
+   ========================================================================== */
+
+/* Die Selektoren beginnen mit „html“: So gewinnen sie gegen das helle und das dunkle PrimeReact-Theme,
+   egal in welcher Reihenfolge die Stylesheets geladen werden (das dunkle kommt erst beim Umschalten dazu). */
+
+/* Buttons */
+html .p-button {
+  background: var(--tw-violet-500);
+  border: 1px solid var(--tw-violet-500);
+  color: var(--primary-color-text);
+  border-radius: var(--border-radius);
+  font-weight: 500;
+  transition: all 0.15s ease-in-out;
+}
+
+html .p-button:enabled:hover,
+html a.p-button:hover {
+  background: var(--tw-violet-600);
+  border-color: var(--tw-violet-600);
+  color: var(--primary-color-text);
+}
+
+html .p-button:enabled:active,
+html a.p-button:active {
+  background: var(--tw-violet-600);
+  border-color: var(--tw-violet-600);
+}
+
+html .p-button:focus {
+  box-shadow: 0 0 0 0.2rem var(--focus-ring) !important;
+}
+
+html .p-button.p-button-secondary {
+  background: var(--tw-ink-500);
+  border-color: var(--tw-ink-500);
+  color: #ffffff;
+}
+
+html .p-button.p-button-secondary:enabled:hover {
+  background: var(--tw-ink-400);
+  border-color: var(--tw-ink-400);
+}
+
+html .p-button.p-button-info {
+  background: var(--tw-info-500);
+  border-color: var(--tw-info-500);
+  color: #ffffff;
+}
+
+html .p-button.p-button-info:enabled:hover {
+  background: var(--tw-info-600);
+  border-color: var(--tw-info-600);
+}
+
+html .p-button.p-button-warning {
+  background: var(--status-warning);
+  border-color: var(--status-warning);
+  color: #ffffff;
+}
+
+html .p-button.p-button-danger {
+  background: var(--status-error);
+  border-color: var(--status-error);
+  color: #ffffff;
+}
+
+/* Outlined & Text must come AFTER solid severities so they stay transparent */
+html .p-button.p-button-outlined {
+  background: transparent;
+  color: var(--tw-violet-600);
+  border: 1px solid var(--tw-violet-500);
+}
+
+html .p-button.p-button-outlined:enabled:hover,
+html a.p-button.p-button-outlined:hover {
+  background: var(--tw-violet-50);
+  color: var(--tw-violet-700);
+  border-color: var(--tw-violet-600);
+}
+
+html .p-button.p-button-outlined.p-button-danger {
+  color: var(--status-error);
+  border-color: var(--status-error);
+}
+
+html .p-button.p-button-outlined.p-button-danger:enabled:hover {
+  background: #FBEFF0;
+  color: var(--status-error);
+  border-color: var(--status-error);
+}
+
+html .p-button.p-button-outlined.p-button-secondary {
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-200);
+}
+
+html .p-button.p-button-outlined.p-button-secondary:enabled:hover,
+html a.p-button.p-button-outlined.p-button-secondary:hover {
+  background: var(--tw-ink-50);
+  color: var(--tw-ink-500);
+  border-color: var(--tw-ink-300);
+}
+
+html .p-button.p-button-text {
+  background: transparent !important;
+  color: var(--tw-ink-500);
+  border: 1px solid transparent !important;
+}
+
+html .p-button.p-button-text:enabled:hover {
+  background: var(--tw-ink-50) !important;
+  color: var(--tw-ink-500);
+}
+
+html .p-button.p-button-rounded {
+  border-radius: 9999px;
+}
+
+/* Cards & Surfaces */
+html .p-card {
+  background: var(--surface-card);
+  color: var(--text-color);
+  box-shadow: var(--shadow-8pt);
+  border-radius: var(--border-radius);
+  border: 1px solid var(--tw-ink-100);
+}
+
+/* Inputs & Form Controls */
+html .p-inputtext,
+html .p-inputtextarea,
+html .p-dropdown,
+html .p-multiselect {
+  border-color: var(--tw-ink-100);
+  color: var(--text-color);
+  border-radius: var(--border-radius);
+}
+
+html .p-inputtext:enabled:hover,
+html .p-inputtextarea:enabled:hover,
+html .p-dropdown:not(.p-disabled):hover,
+html .p-multiselect:not(.p-disabled):hover {
+  border-color: var(--tw-ink-300);
+}
+
+html .p-inputtext:enabled:focus,
+html .p-inputtextarea:enabled:focus,
+html .p-dropdown:not(.p-disabled).p-focus,
+html .p-multiselect:not(.p-disabled).p-focus {
+  border-color: var(--tw-violet-500);
+  box-shadow: 0 0 0 0.2rem var(--focus-ring);
+}
+
+html .p-multiselect.p-inputtext-sm .p-multiselect-label {
+  padding: 0.4375rem 0.65625rem;
+  font-size: 0.875rem;
+  line-height: 1.25;
+}
+
+html .p-dropdown.p-inputtext-sm,
+html .p-multiselect.p-inputtext-sm {
+  align-items: center;
+}
+
+/* TW-858: Der Browser gibt fieldset sonst die Breite des Inhalts als Mindestbreite, es ragt dann aus seiner Karte. */
+html fieldset {
+  min-width: 0;
+}
+
+/* TW-858: Ausgewählte Einträge brechen in die nächste Zeile um, statt rechts abgeschnitten zu werden. */
+html .p-multiselect.p-multiselect-chip .p-multiselect-label {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 0.25rem;
+  white-space: normal;
+}
+
+html .p-multiselect.p-multiselect-chip .p-multiselect-token {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+html .p-multiselect.p-multiselect-chip .p-multiselect-token-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html .p-multiselect.p-multiselect-chip .p-multiselect-token-icon {
+  flex-shrink: 0;
+}
+
+/* Tags & Badges */
+html .p-tag {
+  border-radius: 6px;
+  font-weight: 600;
+  padding: 0.25rem 0.5rem;
+}
+
+html .p-tag.p-tag-success {
+  background: #E8F5F1;
+  color: var(--status-success);
+  border: 1px solid rgba(30, 138, 110, 0.2);
+}
+
+html .p-tag.p-tag-info {
+  background: var(--tw-info-50);
+  color: var(--tw-info-600);
+  border: 1px solid rgba(61, 123, 217, 0.2);
+}
+
+html .p-tag.p-tag-warning {
+  background: #FDF3E8;
+  color: #A35A12;
+  border: 1px solid rgba(217, 130, 43, 0.2);
+}
+
+html .p-tag.p-tag-danger {
+  background: #FBEFF0;
+  color: var(--status-error);
+  border: 1px solid rgba(200, 50, 60, 0.2);
+}
+
+/* Modals & Dialogs */
+html .p-dialog {
+  border-radius: 12px;
+  box-shadow: var(--shadow-24pt);
+  border: 1px solid var(--tw-ink-100);
+}
+
+html .p-dialog .p-dialog-header {
+  background: var(--surface-card);
+  color: var(--text-color);
+  border-bottom: 1px solid var(--tw-ink-100);
+  border-top-right-radius: 12px;
+  border-top-left-radius: 12px;
+}
+
+html .p-dialog .p-dialog-content {
+  background: var(--surface-card);
+  color: var(--text-color);
+}
+
+html .p-dialog .p-dialog-footer {
+  background: var(--surface-card);
+  border-top: 1px solid var(--tw-ink-100);
+  border-bottom-right-radius: 12px;
+  border-bottom-left-radius: 12px;
+}
+
+/* Data Table */
+html .p-datatable .p-datatable-thead > tr > th {
+  background: var(--tw-surface-50);
+  color: var(--tw-ink-500);
+  border-bottom: 1px solid var(--tw-ink-100);
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+html .p-datatable .p-datatable-tbody > tr {
+  background: var(--surface-card);
+  color: var(--text-color);
+  transition: background-color 0.15s;
+}
+
+html .p-datatable .p-datatable-tbody > tr:hover {
+  background: var(--surface-hover);
+}
+
+/* Progress Bar */
+html .p-progressbar {
+  background: var(--tw-ink-50);
+  border-radius: 9999px;
+}
+
+html .p-progressbar .p-progressbar-value {
+  background: var(--tw-violet-500);
+  border-radius: 9999px;
+}
+
+/* ==========================================================================
+   Mobile & Responsive Enhancements (< 640px)
+   ========================================================================== */
+html, body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.tw-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.tw-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.min-w-0 {
+  min-width: 0 !important;
+}
+
+/* TW-637: Inline-Code (Pfade, Befehle, Kennungen) bricht auch ohne Leerzeichen sauber um;
+   Codeblöcke in <pre> bleiben scrollbar. */
+:not(pre) > code {
+  overflow-wrap: anywhere;
+}
+
+.truncate {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+.w-2\.5rem {
+  width: 2.5rem !important;
+}
+
+.h-2\.5rem {
+  height: 2.5rem !important;
+}
+
+.gap-1\.5 {
+  gap: 0.375rem !important;
+}
+
+.gap-2\.5 {
+  gap: 0.625rem !important;
+}
+
+.px-1\.5 {
+  padding-left: 0.375rem !important;
+  padding-right: 0.375rem !important;
+}
+
+.px-2\.5 {
+  padding-left: 0.625rem !important;
+  padding-right: 0.625rem !important;
+}
+
+.py-0\.5 {
+  padding-top: 0.125rem !important;
+  padding-bottom: 0.125rem !important;
+}
+
+.py-1\.5 {
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+}
+
+.p-1\.5 {
+  padding: 0.375rem !important;
+}
+
+.p-2\.5 {
+  padding: 0.625rem !important;
+}
+
+.pl-1\.5 {
+  padding-left: 0.375rem !important;
+}
+
+/* Compact Navbar Controls (overrides PrimeReact .p-button-icon-only / .p-button-sm specificity) */
+.tw-icon-btn.p-button {
+  width: 2rem !important;
+  height: 2rem !important;
+  min-width: 2rem !important;
+  padding: 0 !important;
+}
+
+.tw-worker-btn.p-button {
+  padding: 0.15rem 0.45rem !important;
+  height: 1.5rem !important;
+  min-height: 1.5rem !important;
+  font-size: 0.72rem !important;
+  line-height: 1 !important;
+  gap: 0.25rem !important;
+}
+
+.tw-worker-btn.p-button .p-button-icon-left {
+  margin-right: 0.2rem !important;
+  font-size: 0.72rem !important;
+}
+
+.tw-user-btn.p-button {
+  padding: 0.15rem 0.25rem !important;
+  height: auto !important;
+  min-width: 0 !important;
+}
+
+/* TW-562: Einträge der Befehlspalette (Schnellsuche) nie breiter als der Dialog, lange Texte umbrechen */
+.tw-cmd-entry.p-button {
+  max-width: 100%;
+}
+
+.tw-cmd-entry.p-button .p-button-label {
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* TW-562: Touch-Ziele (Header, mobile Navigation, Befehlspalette, Dialog-Kopf) bei 375/390 px
+   mindestens 44×44 px (Apple HIG / WCAG 2.5.8). Nur unterhalb von sm (576 px), Desktop bleibt kompakt.
+   Der Worker-Schalter zeigt dort nur sein Icon (Name per aria-label), damit der Header in eine Zeile passt. */
+@media (max-width: 575.98px) {
+  html .tw-touch-target,
+  html .tw-touch-target.p-button {
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+
+  html .tw-worker-btn.p-button .p-button-label {
+    display: none;
+  }
+
+  html .tw-worker-btn.p-button .p-button-icon-left {
+    margin-right: 0 !important;
+    font-size: 0.875rem !important;
+  }
+
+  html .tw-worker-btn.p-button {
+    padding: 0 !important;
+    justify-content: center;
+  }
+
+  html .p-dialog .p-dialog-header-icon {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* TW-563: Gemeinsame mobile Mindest-Trefferfläche für alle Bedienelemente (Task-Detail, /, /tasks, /inbox …).
+   PrimeReact-Knöpfe, Eingabefelder, Dropdowns und MultiSelects sind mobil mindestens 44 px hoch,
+   Icon-Knöpfe zusätzlich 44 px breit. Eigene native Knöpfe und Links nutzen .tw-touch-target (TW-562).
+   Nur unterhalb von sm (576 px), Desktop bleibt kompakt; nur Größen, daher passt auch theme-dark.css. */
+@media (max-width: 575.98px) {
+  html .p-button,
+  html .p-selectbutton .p-button,
+  html .p-inputtext:not(.p-dropdown-label),
+  html .p-dropdown,
+  html .p-multiselect,
+  html .p-calendar,
+  html .p-inputnumber,
+  html .p-autocomplete,
+  html .p-chips {
+    min-height: 44px !important;
+  }
+
+  html .p-button.p-button-icon-only {
+    min-width: 44px !important;
+  }
+
+  html .p-dropdown,
+  html .p-multiselect {
+    align-items: center;
+  }
+}
+
+/* TW-586: Mobile Mindest-Trefferfläche (44 × 44 px) für Passwort-Umschalter, TabView-Reiter,
+   Tabellen-Aufklapppfeil und Dateiauswahl-Knöpfe. Nur unterhalb von sm (576 px), Desktop bleibt kompakt. */
+@media (max-width: 575.98px) {
+  html .p-password .p-icon-field-right > .p-inputtext {
+    padding-right: 44px;
+  }
+
+  html .p-password .p-icon-field-right > .p-input-icon:last-of-type {
+    right: 0;
+    top: 0;
+    margin-top: 0;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  html .p-password .p-password-show-icon,
+  html .p-password .p-password-hide-icon {
+    width: 44px;
+    height: 44px;
+    padding: 14px;
+    box-sizing: border-box;
+  }
+
+  html .p-tabview .p-tabview-nav li .p-tabview-nav-link {
+    min-height: 44px;
+  }
+
+  html .p-datatable .p-datatable-tbody > tr > td .p-row-toggler {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  html input[type="file"].tw-touch-target::file-selector-button {
+    min-height: 44px;
+  }
+}
+
+/* TW-584: Gemeinsame Umschaltleiste für Gruppen aus <Button size="small">.
+   Bricht bei wenig Platz (mobil unter 576 px und bei vollen Desktop-Leisten wie im KI-Studio bei 1400 px)
+   sauber in mehrere Zeilen um, ohne Buttons unter ihre Textbreite zu stauchen oder abzuschneiden. */
+.tw-toggle-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+}
+
+.tw-toggle-bar > .p-button {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+/* TW-584: TabView-Reiterleisten brechen unterhalb von sm (576 px) in mehrere Zeilen um statt horizontal
+   zu scrollen, damit alle Reiter sichtbar und antippbar bleiben. Desktop (>= 576 px) bleibt unverändert. */
+@media (max-width: 575.98px) {
+  html .p-tabview .p-tabview-nav-content {
+    overflow-x: visible;
+    overflow-y: visible;
+  }
+
+  html .p-tabview .p-tabview-nav {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 0.25rem;
+  }
+
+  html .p-tabview .p-tabview-nav li {
+    max-width: 100%;
+  }
+
+  html .p-tabview .p-tabview-nav li .p-tabview-nav-link {
+    white-space: normal;
+    max-width: 100%;
+    padding: 0.65rem 0.85rem;
+    font-size: 0.8rem;
+    margin-bottom: 0;
+  }
+
+  html .p-tabview .p-tabview-nav li .p-tabview-title {
+    white-space: normal;
+    line-height: 1.25;
+  }
+}
+
+/* TW-587: Gestapelte Tabellen-Karten unterhalb von sm (576 px) für /ai, /applications und /servicedesk.
+   Ergänzt PrimeReacts responsiveLayout="stack" (breakpoint="575.98px") – PrimeReact 10.8.5 injiziert
+   seine Stack-Media-Query erst über useUpdateEffect (nicht beim Erst-Mount), daher liefert theme.css
+   das vollständige Kartenlayout inkl. .p-column-title, ohne feste Spaltenbreiten, lange Texte oder
+   aufklappbare Detailzeilen überlaufen zu lassen. Nutzt ausschließlich semantische Tokens (passt auch im Dark Mode). */
+@media (max-width: 575.98px) {
+  html .p-datatable.p-datatable-responsive-stack > .p-datatable-wrapper {
+    overflow: visible;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-table {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100%;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-thead,
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tfoot {
+    display: none;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 100%;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    border: 1px solid var(--surface-border);
+    border-radius: var(--border-radius);
+    padding: 0.25rem 0;
+    box-sizing: border-box;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem 0.75rem;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+    border: 0 none;
+    border-bottom: 1px solid var(--surface-border);
+    text-align: left;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td:last-child {
+    border-bottom: 0 none;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td > .p-column-title {
+    display: block;
+    flex: 0 0 auto;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-color-secondary);
+    text-align: left;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td > .p-column-title:empty {
+    display: none;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td > *:not(.p-column-title) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr > td .white-space-nowrap {
+    white-space: normal !important;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr.p-datatable-row-expansion {
+    margin-top: -0.5rem;
+    padding: 0;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr.p-datatable-row-expansion > td,
+  html .p-datatable.p-datatable-responsive-stack .p-datatable-tbody > tr.p-datatable-emptymessage > td {
+    display: block !important;
+    text-align: left;
+    padding: 0.5rem;
+    border-bottom: 0 none;
+  }
+}
+
+.p-dialog {
+  max-width: 95vw !important;
+}
+
+/* Dropdown & MultiSelect Overlays: einheitliche, kontraststarke Darstellung */
+.p-dropdown-panel,
+.p-multiselect-panel {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  border: 1px solid #cbd5e1 !important;
+  box-shadow: var(--shadow-8pt) !important;
+}
+
+.p-dropdown-panel .p-dropdown-header,
+.p-multiselect-panel .p-multiselect-header {
+  background: #f8fafc !important;
+  color: #334155 !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item {
+  background: #ffffff !important;
+  color: #1e293b !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight {
+  background: var(--tw-violet-50) !important;
+  color: var(--tw-violet-800) !important;
+  font-weight: 600;
+}
+
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  font-weight: 600;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item:not(.p-disabled):hover,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item:not(.p-disabled):hover,
+.p-multiselect-panel .p-multiselect-items .p-multiselect-item.p-highlight:hover {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+.p-dropdown-panel .p-dropdown-items .p-dropdown-item.p-highlight:hover {
+  background: var(--tw-violet-100) !important;
+  color: var(--tw-violet-900) !important;
+}
+
+.p-paginator .p-paginator-pages .p-paginator-page.p-highlight {
+  background: var(--tw-violet-500) !important;
+  border-color: var(--tw-violet-500) !important;
+  color: #ffffff !important;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .p-card .p-card-body {
+    padding: 0.85rem;
+  }
+  .p-card .p-card-content {
+    padding: 0.25rem 0;
+  }
+}
+
+/* TW-387: Hülle um Knöpfe mit showOnDisabled – PrimeReacts Tooltip-Wrapper füllt die Hülle aus */
+.tw-tooltip-host > .p-tooltip-target-wrapper {
+  flex: 1 1 auto;
+}
+.tw-tooltip-host > .p-tooltip-target-wrapper > .p-button {
+  width: 100%;
+}
+
+/* TW-520: PrimeReact-Checkbox mit mindestens 44×44 px Trefferfläche (Apple HIG / WCAG 2.5.8).
+   Das sichtbare 22×22-px-Kästchen zeichnet ::before, damit die Optik unverändert bleibt;
+   .p-checkbox-input liegt mit z-index: 1 über der gesamten 44×44-px-Fläche und schaltet genau einmal. */
+html .p-checkbox {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+html .p-checkbox .p-checkbox-box {
+  position: relative;
+  z-index: 0;
+  width: 44px;
+  height: 44px;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: 0 none !important;
+}
+
+html .p-checkbox .p-checkbox-box::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  border: 2px solid #d1d5db;
+  background: #ffffff;
+  border-radius: 6px;
+  transition: background-color 0.2s, color 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+html .p-checkbox .p-checkbox-box .p-checkbox-icon {
+  position: relative;
+  z-index: 1;
+}
+
+html .p-checkbox.p-highlight .p-checkbox-box::before {
+  border-color: #8b5cf6;
+  background: #8b5cf6;
+}
+
+html .p-checkbox:not(.p-disabled):has(.p-checkbox-input:hover) .p-checkbox-box::before {
+  border-color: #8b5cf6;
+}
+
+html .p-checkbox:not(.p-disabled):has(.p-checkbox-input:hover).p-highlight .p-checkbox-box::before {
+  border-color: #6d28d9;
+  background: #6d28d9;
+}
+
+html .p-checkbox:not(.p-disabled):has(.p-checkbox-input:focus-visible) .p-checkbox-box::before {
+  box-shadow: 0 0 0 0.2rem #ddd6fe;
+  border-color: #8b5cf6;
+}
+
+html .p-checkbox.p-invalid > .p-checkbox-box::before {
+  border-color: #e24c4c;
+}
+
+html .p-checkbox.p-variant-filled .p-checkbox-box::before {
+  background: #f3f4f6;
+}
+
+html .p-checkbox.p-variant-filled.p-highlight .p-checkbox-box::before {
+  background: #8b5cf6;
+}
+
+html .p-checkbox.p-variant-filled:not(.p-disabled):has(.p-checkbox-input:hover) .p-checkbox-box::before {
+  background: #f3f4f6;
+}
+
+html .p-checkbox.p-variant-filled:not(.p-disabled):has(.p-checkbox-input:hover).p-highlight .p-checkbox-box::before {
+  background: #6d28d9;
+}
+
+.tw-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Einstellungen: Untermenü links, auf schmalen Schirmen eine Auswahl oben */
+.tw-settings {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.tw-settings-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.tw-settings-menu [role='search'] {
+  position: relative;
+}
+
+.tw-settings-hits {
+  position: absolute;
+  z-index: 10;
+  top: 100%;
+  left: 0;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: 24rem;
+  overflow-y: auto;
+  margin: 0.25rem 0 0;
+  padding: 0.25rem;
+  list-style: none;
+  background: var(--surface-overlay, var(--surface-card));
+  border: 1px solid var(--surface-border);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+}
+
+.tw-settings-hits button {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem;
+  text-align: left;
+  font: inherit;
+  color: var(--text-color);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tw-settings-hits button:hover,
+.tw-settings-hits button:focus-visible,
+.tw-settings-nav a:hover {
+  background: var(--surface-hover);
+}
+
+.tw-settings-hits small,
+.tw-settings-level {
+  color: var(--text-color-secondary);
+}
+
+.tw-settings-select {
+  display: none;
+}
+
+.tw-settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.tw-settings-level {
+  padding: 0 0.6rem 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.tw-settings-nav a {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.6rem;
+  color: var(--text-color);
+  text-decoration: none;
+  border-radius: 6px;
+}
+
+.tw-settings-nav a[aria-current='page'] {
+  font-weight: 600;
+  color: var(--highlight-text-color);
+  background: var(--highlight-bg);
+}
+
+.tw-settings-dirty {
+  flex-shrink: 0;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-left: auto;
+  background: var(--status-warning, #b45309);
+  border-radius: 50%;
+}
+
+.tw-settings-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.tw-settings-cards > h2 {
+  font-size: 1.3rem;
+}
+
+.tw-settings-cards .p-card-title {
+  font-size: 1.1rem;
+}
+
+@media (max-width: 991px) {
+  .tw-settings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .tw-settings-select {
+    display: block;
+  }
+
+  .tw-settings-nav {
+    display: none;
+  }
+}

@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as documented.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please do **not** report security vulnerabilities here; follow
+        [SECURITY.md](https://github.com/kikokon/kikokon/blob/main/SECURITY.md) instead.
+        Do not paste credentials, tokens or personal data.
+
+        Reports in German are welcome too (*Meldungen auf Deutsch sind ebenfalls willkommen*).
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the page "…"
+        2. Click "…"
+        3. The error appears
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release or commit (shown at the bottom of the app or in the pipeline view).
+      placeholder: e.g. v0.1.0 · abc1234
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Operating profile
+      options:
+        - entwicklung (development)
+        - heimserver (home server)
+        - organisation (organisation)
+        - not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshot
+      description: Relevant log excerpts (without secrets) or screenshots.
+      render: text

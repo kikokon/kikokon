@@ -1,0 +1,14 @@
+# cargo deny check: Nur Lizenzen, die sich zusammen mit EUPL-1.2 weitergeben lassen.
+[graph]
+targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "EUPL-1.2", "ISC", "MIT", "Unicode-3.0"]
+
+[bans]
+multiple-versions = "allow"
+deny = ["openssl", "openssl-sys"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

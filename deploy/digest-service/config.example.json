@@ -1,0 +1,18 @@
+{
+  "stage_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "role": "TEST",
+  "namespace": "tw155-test",
+  "platform": "linux/amd64",
+  "docker_binary": "/usr/local/bin/docker",
+  "docker_socket": "/var/run/docker.sock",
+  "components": {
+    "api": {
+      "repository": "registry.example.test/teststage/api",
+      "probe": ["/usr/local/bin/healthcheck"]
+    },
+    "web": {
+      "repository": "registry.example.test/teststage/web",
+      "probe": ["/usr/local/bin/healthcheck"]
+    }
+  }
+}

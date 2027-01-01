@@ -1,0 +1,169 @@
+# Service und StatefulSet eines Workers. Bleibt unverändert, alle Angaben kommen als Parameter:
+#   oc process --local -f openshift/worker-statefulset.yaml -p WORKER=1 -p KIKOKON_IMAGE_REGISTRY=… -p KIKOKON_IMAGE_TAG=…
+# Vorher openshift/worker-config.example.yaml ausfüllen und anwenden. Anleitung: openshift/README.md, Abschnitt „Worker“
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: kikokon-worker
+parameters:
+  - name: WORKER
+    description: Kennung des Workers, z. B. 1 oder team-a. Kleinbuchstaben, Ziffern und Bindestrich, Buchstabe oder Ziffer am Anfang und Ende, höchstens 30 Zeichen. Dieselbe wie bei der Konfiguration
+    required: true
+  - name: KIKOKON_IMAGE_REGISTRY
+    description: Eigene Registry samt Namespace
+    required: true
+  - name: KIKOKON_IMAGE_TAG
+    description: Release-Tag des Images
+    required: true
+  - name: STORAGE_SIZE
+    description: Größe des Datenträgers für Klone, Worktrees und Zustand
+    value: 20Gi
+  - name: SHUTDOWN_GRACE_SEC
+    description: So viele Sekunden dürfen laufende Jobs beim Beenden noch fertig werden
+    value: "20"
+  - name: TERMINATION_GRACE_SEC
+    description: Wartezeit des Clusters, mindestens SHUTDOWN_GRACE_SEC + 25
+    value: "45"
+objects:
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    spec:
+      ports:
+        - port: 8099
+          targetPort: http
+          protocol: TCP
+          name: http
+      # Mit instance führt der Service immer nur zu diesem einen Worker.
+      selector:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+  - apiVersion: apps/v1
+    kind: StatefulSet
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    spec:
+      serviceName: kikokon-worker-${WORKER}
+      # Nie erhöhen: Jobs und Worktrees liegen je Pod. Mehr Leistung bringt ein weiterer Worker mit eigener Kennung.
+      # Auf 0 setzt es nur das automatische Skalieren (worker-scaledobject.yaml).
+      replicas: 1
+      # Der Datenträger bleibt auch dann, wenn der Worker ausgeschaltet oder das StatefulSet gelöscht wird.
+      persistentVolumeClaimRetentionPolicy:
+        whenDeleted: Retain
+        whenScaled: Retain
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: kikokon
+          app.kubernetes.io/component: worker
+          app.kubernetes.io/instance: kikokon-worker-${WORKER}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: kikokon
+            app.kubernetes.io/component: worker
+            app.kubernetes.io/instance: kikokon-worker-${WORKER}
+        spec:
+          # Jobs führen fremden Code aus und brauchen keinen Zugang zur Cluster-API.
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          # Frist für Jobs (20 s) + Schonfrist beim Abbruch (5 s) + 20 s zum Speichern. Rechnung: worker/README.md, „Beenden“
+          terminationGracePeriodSeconds: ${{TERMINATION_GRACE_SEC}}
+          securityContext:
+            # Dateirechte nur anpassen, wenn der Datenträger nicht passt. Sonst dauert jeder Start mit großen Klonen lange.
+            fsGroupChangePolicy: OnRootMismatch
+          containers:
+            - name: worker
+              image: ${KIKOKON_IMAGE_REGISTRY}/kikokon-worker:${KIKOKON_IMAGE_TAG}
+              imagePullPolicy: Always
+              ports:
+                - containerPort: 8099
+                  protocol: TCP
+                  name: http
+              envFrom:
+                - configMapRef:
+                    name: kikokon-worker-${WORKER}
+                - secretRef:
+                    name: kikokon-worker-${WORKER}
+              env:
+                - name: KIKOKON_WORKER_BIND
+                  value: "0.0.0.0:8099"
+                - name: KIKOKON_WORKER_HOST_NAME
+                  value: kikokon-worker-${WORKER}
+                - name: KIKOKON_WORKER_PROVIDERS_FILE
+                  value: /etc/kikokon/providers.json
+                - name: KIKOKON_WORKER_SHUTDOWN_GRACE_SEC
+                  value: "${SHUTDOWN_GRACE_SEC}"
+              # Ohne Token antwortet der Worker nur auf /status und meldet dort nichts als seine Bereitschaft.
+              startupProbe:
+                httpGet:
+                  path: /status
+                  port: http
+                periodSeconds: 5
+                timeoutSeconds: 5
+                failureThreshold: 60
+              # Großzügig, denn ein Neustart bricht laufende Jobs ab.
+              livenessProbe:
+                httpGet:
+                  path: /status
+                  port: http
+                periodSeconds: 30
+                timeoutSeconds: 10
+                failureThreshold: 5
+              readinessProbe:
+                httpGet:
+                  path: /status
+                  port: http
+                periodSeconds: 10
+                timeoutSeconds: 5
+              resources:
+                requests:
+                  cpu: "500m"
+                  memory: "1Gi"
+                limits:
+                  cpu: "2"
+                  memory: "4Gi"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                capabilities:
+                  drop:
+                    - ALL
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+                - name: providers
+                  mountPath: /etc/kikokon
+                  readOnly: true
+          volumes:
+            # Im Arbeitsspeicher, zählt zur Speichergrenze oben. Auf der Platte würde der Cluster den Pod räumen, wenn /tmp voll ist.
+            - name: tmp
+              emptyDir:
+                medium: Memory
+                sizeLimit: 1Gi
+            - name: providers
+              configMap:
+                name: kikokon-worker-${WORKER}-providers
+      volumeClaimTemplates:
+        - metadata:
+            name: work
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            resources:
+              requests:
+                storage: ${STORAGE_SIZE}

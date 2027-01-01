@@ -1,0 +1,1172 @@
+openapi: 3.1.0
+info:
+  title: KIKokon Kern-Worker
+  version: "1"
+  summary: Schnittstelle zwischen KIKokon-Backend und Worker (Kern, Version 1)
+  description: |
+    Beschreibt das heutige Verhalten von Backend und bestehendem Worker-Agenten für den Kern:
+    Status, Wecken, Modelle, Jobs, Repo und Worktree. Erweiterungen (APEX, Vorschau, Deploy, Schlafenlegen,
+    Rendern) sowie der alte synchrone Lauf und das direkte Übernehmen in den Zielbranch gehören
+    nicht dazu.
+
+    Wo der Vertrag bewusst vom heutigen Stand abweicht, steht `x-abweichung` mit den Feldern
+    `id`, `seite` (worker | backend), `heute` und `vertrag`.
+
+    Allgemeine Regeln:
+    - Jeder Endpunkt außer `GET /status` verlangt `Authorization: Bearer <Token>`. Ohne oder mit
+      falschem Token: 401, auch bei unbekannten Pfaden. Ist am Worker kein Token konfiguriert,
+      lehnt er alle geschützten Anfragen ab. Der Vergleich erfolgt in konstanter Zeit.
+    - `/repo/*` und `/worktree/*` melden fachliche Fehler überwiegend mit HTTP 200 und
+      `success: false` bzw. `supported: false` plus `message`. Das Backend zeigt `message` an.
+    - HTTP 404 auf einem Kern-Pfad bedeutet für das Backend „Worker kennt die Route nicht“.
+    - Zusätzliche Felder in Antworten sind erlaubt; Empfänger ignorieren Unbekanntes.
+    - Keine Antwort enthält Token, Modell-Schlüssel oder Kontoadressen.
+    - Pfade gelten auf dem Worker. Erlaubt sind nur Repos unterhalb der dort konfigurierten Wurzeln.
+servers:
+  - url: http://127.0.0.1:8099
+    description: Beispiel, Adresse und Port sind konfigurierbar
+security:
+  - workerToken: []
+tags:
+  - name: Status
+  - name: Modelle
+  - name: Jobs
+  - name: Repo
+  - name: Worktree
+
+paths:
+  /status:
+    get:
+      tags: [Status]
+      operationId: getStatus
+      summary: Erreichbarkeit, Version und Fähigkeiten
+      description: |
+        Muss sofort antworten (das Backend wartet etwa eine Sekunde); Versionen und Anmeldestatus
+        kommen deshalb aus einem Zwischenspeicher. Ein falsches Token wird hier wie ein fehlendes behandelt.
+      security:
+        - {}
+        - workerToken: []
+      parameters:
+        - name: X-KIKokon-Codex-Quota-Interval
+          in: header
+          required: false
+          description: |
+            Abstand in Minuten, in dem der Worker das Kontingent von Codex im Hintergrund abfragt, dazu nach jedem
+            Codex-Lauf. 0 = nie. Gilt nur mit gültigem Token und bis zum nächsten Wert; ohne je gemeldeten Wert fragt
+            der Worker nicht. Ein Worker ohne Codex ignoriert die Angabe.
+          schema: {type: integer, minimum: 0, maximum: 1440}
+      x-abweichung:
+        - id: status-ohne-token
+          seite: worker
+          heute: Liefert den vollen Status auch ohne Token, einschließlich Angaben zum angemeldeten Konto.
+          vertrag: |
+            Ohne gültiges Token nur `is_awake`. Voller Status nur mit Token. Wer davon abweicht, muss die Ablehnung mit
+            `authorized: false` melden.
+      responses:
+        "200":
+          description: Voller Status mit gültigem Token, sonst nur `is_awake`
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/StatusVoll"
+                  - $ref: "#/components/schemas/StatusKurz"
+
+  /wake:
+    post:
+      tags: [Status]
+      operationId: wake
+      summary: Leerlaufzähler zurücksetzen
+      description: |
+        Das Backend ruft diesen Endpunkt nach dem Wecken auf, damit sich der Rechner nicht gleich wieder schlafen legt.
+        Der Worker setzt den Zähler auf 0, aus dem der Rechner den Leerlauf in Minuten ableitet. Ein Worker ohne
+        eingerichteten Zähler hat nichts zurückzusetzen und meldet Erfolg. Der Inhalt der Anfrage wird nicht ausgewertet.
+        Wird unabhängig von der Protokollversion angenommen.
+      responses:
+        "200":
+          description: Zähler steht auf 0
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success: {const: true}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+        "500":
+          description: Zähler nicht beschreibbar
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success: {const: false}
+
+  /models:
+    get:
+      tags: [Modelle]
+      operationId: listModels
+      summary: Modelle eines Agenten
+      description: |
+        Eine leere Liste mit `error` ist eine gültige Antwort.
+        Beim Jobstart sind auch andere Modelle erlaubt, außer der Worker hat eine feste Liste (Kern-Worker:
+        nur die dort eingetragenen Modelle, sonst 400). Schlüssel und Adressen der Anbieter erscheinen nirgends.
+      parameters:
+        - name: cli
+          in: query
+          required: true
+          schema: {$ref: "#/components/schemas/Agent"}
+      responses:
+        "200":
+          description: Modellliste
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Modellliste"}
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /jobs:
+    post:
+      tags: [Jobs]
+      operationId: startJob
+      summary: KI-Lauf oder Prüflauf starten
+      description: |
+        Kehrt sofort zurück; Vorbereitung und Lauf geschehen im Hintergrund. Dieselbe `job_id` startet
+        nie zweimal: Ein erneuter Aufruf liefert den Stand des vorhandenen Jobs (ebenfalls 202).
+        Ungültige Angaben werden sofort mit 400 abgelehnt. `cwd` muss das Repo selbst oder ein
+        zugehöriger Worktree sein (geprüft über das gemeinsame Git-Verzeichnis, nicht über den Namen).
+
+        Jobs überstehen einen Neustart des Workers: Laufende werden weiter beobachtet, verlorene enden
+        als `INTERRUPTED`. Abgeschlossene Jobs bleiben mindestens 7 Tage abrufbar.
+        Wird ein Worker geordnet beendet, darf er laufenden Jobs eine Frist geben (`shutting_down` im Status).
+        Was danach noch läuft, bricht er ab; es endet ebenfalls als `INTERRUPTED`.
+      parameters:
+        - $ref: "#/components/parameters/Protokoll"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/KiLauf"
+                - $ref: "#/components/schemas/Prueflauf"
+      x-abweichung:
+        - id: unbekannter-agent
+          seite: worker
+          heute: |
+            Ein unbekannter Agent wird angenommen. Lesend endet der Job später mit `ERROR`,
+            schreibend startet ersatzweise ein anderer Agent.
+          vertrag: Ein nicht unterstützter Agent wird sofort mit 400 abgelehnt.
+      responses:
+        "202":
+          description: Angenommen oder bereits vorhanden
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+        "409":
+          description: |
+            Protokollversion passt nicht (wird vor dem Inhalt geprüft), oder der Worker lässt nur einen Job zur selben
+            Zeit zu und führt gerade einen anderen aus, oder er wird gerade beendet. In den beiden letzten Fällen steht
+            `WORKER_BUSY` in `code`. Eine schon bekannte `job_id` wird auch dann mit 202 beantwortet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Fehler"}
+
+  /jobs/{job_id}:
+    get:
+      tags: [Jobs]
+      operationId: getJob
+      summary: Stand oder Ergebnis eines Jobs
+      description: Das Backend fragt alle 5 Sekunden ab. 404 wertet es als verlorenen Lauf. Kein Ausgabe-Stream in Version 1.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Aktueller Stand
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+        "404": {$ref: "#/components/responses/NichtGefunden"}
+
+  /jobs/{job_id}/cancel:
+    post:
+      tags: [Jobs]
+      operationId: cancelJob
+      summary: Job abbrechen
+      description: |
+        Beendet alle Prozesse des Jobs, erst sanft, nach einer kurzen Schonfrist hart. Die Antwort kommt
+        nach dem Ende und zeigt `DONE`/`CANCELLED`. Ein bereits beendeter Job bleibt unverändert (200).
+        Ein Abbruch während der Vorbereitung verhindert den Start.
+        Lassen sich Prozesse nicht beenden, kommt 503 mit `JOB_STOPPING` in `code`. Der Job bleibt dann `RUNNING`, der Abbruch bleibt vorgemerkt, und
+        der Worker versucht es weiter.
+        Wird unabhängig von der Protokollversion angenommen.
+      x-abweichung:
+        - id: faehigkeit-abbrechen
+          seite: worker
+          heute: Der Endpunkt ist vorhanden, steht aber nicht als `cancel` in den Fähigkeiten.
+          vertrag: Der Worker meldet `cancel`.
+        - id: abbruch-ohne-aufrufer
+          seite: backend
+          heute: Der Worker kann abbrechen, das Backend ruft den Endpunkt aber nirgends auf.
+          vertrag: Für Worker verpflichtend. Bricht jemand einen Lauf in KIKokon ab, ruft das Backend diesen Endpunkt auf.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Stand nach dem Abbruch
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Job"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+        "404": {$ref: "#/components/responses/NichtGefunden"}
+        "503":
+          description: Prozesse des Jobs lassen sich noch nicht beenden, der Job läuft weiter
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Fehler"}
+
+  /repo/ensure:
+    post:
+      tags: [Repo]
+      operationId: ensureRepo
+      summary: Klon sicherstellen
+      description: |
+        Klont `git_url` nach `repo_path`, falls dort noch kein Repo liegt; Dateien und Zweige eines vorhandenen
+        bleiben unverändert. Ein Worker darf dessen `origin` auf `git_url` einstellen.
+        Klonen nur über https oder ssh und nur von Hosts, die am Worker freigegeben sind; http nur, wenn
+        der Betreiber es dort ausdrücklich freigibt. Weiterleitungen werden nicht verfolgt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path]
+              properties:
+                repo_path: {type: string}
+                git_url: {type: string}
+      responses:
+        "200":
+          description: Repo vorhanden
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, cloned, repo_path, message]
+                properties:
+                  success: {const: true}
+                  cloned: {type: boolean}
+                  repo_path: {type: string}
+                  message: {type: string}
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /repo/health:
+    post:
+      tags: [Repo]
+      operationId: repoHealth
+      summary: Zustand des Klons und seiner Worktrees
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path]
+              properties:
+                repo_path: {type: string}
+                base_branch: {type: string}
+      responses:
+        "200":
+          description: Zustand; `supported` ist false, wenn das Repo fehlt oder nicht erlaubt ist
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/RepoZustand"
+                  - $ref: "#/components/schemas/NichtUnterstuetzt"
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /repo/file-tree:
+    post:
+      tags: [Repo]
+      operationId: repoFileTree
+      summary: Versionierte Dateien des Standardbranches
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path]
+              properties:
+                repo_path: {type: string}
+                max_files:
+                  type: integer
+                  default: 5000
+                  description: Wird auf 100 bis 50000 begrenzt
+      responses:
+        "200":
+          description: Dateibaum; bei `success` false steht der Grund in `message`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, base_branch, commit_sha, total_tracked_files, truncated, files, message]
+                properties:
+                  supported: {type: boolean}
+                  success: {type: boolean}
+                  fetched: {type: boolean}
+                  base_branch: {type: string}
+                  commit_sha: {type: string}
+                  total_tracked_files: {type: integer}
+                  truncated: {type: boolean}
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, size]
+                      properties:
+                        path: {type: string}
+                        size: {type: integer}
+                  message: {type: string}
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /repo/read-files:
+    post:
+      tags: [Repo]
+      operationId: repoReadFiles
+      summary: Textdateien eines Commits lesen
+      description: |
+        Höchstens 8 Dateien, je 10000 und zusammen 32000 Byte. Nur Text- und Quelldateien. Pfade, die nach
+        Geheimnissen aussehen, sowie absolute Pfade und `..` werden ausgelassen. Bleibt nichts übrig: 400.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path, commit_sha, paths]
+              properties:
+                repo_path: {type: string}
+                commit_sha: {type: string, pattern: "^[0-9a-f]{40}$"}
+                paths:
+                  type: array
+                  items: {type: string}
+      responses:
+        "200":
+          description: Gefundene Dateien; nicht vorhandene fehlen in der Liste
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, commit_sha, files]
+                properties:
+                  success: {const: true}
+                  commit_sha: {type: string}
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, content, truncated]
+                      properties:
+                        path: {type: string}
+                        content: {type: string}
+                        truncated: {type: boolean}
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /repo/changes-since:
+    post:
+      tags: [Repo]
+      operationId: repoChangesSince
+      summary: Aktueller Commit und geänderte Dateien seit einem Commit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_path]
+              properties:
+                repo_path: {type: string}
+                base_branch: {type: string}
+                since_commit:
+                  type: string
+                  description: Leer = nur den aktuellen Commit ermitteln
+      responses:
+        "200":
+          description: Ergebnis; `commit_found` ist false, wenn `since_commit` leer oder unbekannt ist
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    required: [supported, success, base_branch, since_commit, main_commit, commit_found, changed_files, message]
+                    properties:
+                      supported: {const: true}
+                      success: {type: boolean}
+                      fetched: {type: boolean}
+                      base_branch: {type: string}
+                      since_commit: {type: string}
+                      main_commit: {type: string}
+                      commit_found: {type: boolean}
+                      changed_files:
+                        type: array
+                        items: {type: string}
+                      message: {type: string}
+                  - $ref: "#/components/schemas/NichtUnterstuetzt"
+        "400": {$ref: "#/components/responses/Ungueltig"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/prepare:
+    post:
+      tags: [Worktree]
+      operationId: prepareWorktree
+      summary: Isolierten Worktree für einen Task bereitstellen
+      description: |
+        Klont bei Bedarf, holt den aktuellen Stand und zweigt von `origin/<base_branch>` ab, nie von einem
+        veralteten lokalen Branch. Ein vorhandener Task-Zweig (lokal oder auf origin) wird weiterverwendet.
+        Mehrfacher Aufruf ist gefahrlos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WorktreeAnfrage"
+                - type: object
+                  properties:
+                    git_url: {type: string}
+      responses:
+        "200":
+          description: Worktree-Stand oder Grund für das Scheitern
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WorktreeAntwort"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/status:
+    post:
+      tags: [Worktree]
+      operationId: worktreeStatus
+      summary: Änderungen und Diff eines Task-Worktrees
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WorktreeAnfrage"}
+      responses:
+        "200":
+          description: Stand; `exists` ist false, wenn kein Worktree besteht
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WorktreeAntwort"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/sync:
+    post:
+      tags: [Worktree]
+      operationId: syncWorktree
+      summary: Task-Zweig lokal mit origin/Zielbranch abgleichen
+      description: |
+        Erfordert `worktree_sync` und einen expliziten Zielbranch. Der Worker sichert offene Änderungen
+        als Commit. Bei Git- oder Migrationskonflikten bleibt dieser Stand für den KI-Abgleich erhalten.
+        Der Worker pusht bei diesem Aufruf nie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WorktreeAnfrage"
+                - required: [base_branch]
+      responses:
+        "200":
+          description: Erfolg, Konflikt oder Fehler mit Meldung
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  conflict: {type: boolean}
+                  head_sha: {type: string}
+                  message: {type: string}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/publish:
+    post:
+      tags: [Worktree]
+      operationId: publishWorktree
+      summary: Änderungen committen und Task-Zweig pushen
+      x-abweichung:
+        - id: push-ohne-scan
+          seite: worker
+          heute: Nutzt Scan-Skripte des Ziel-Repos. Fehlen sie oder scheitert der Scan, wird trotzdem gepusht.
+          vertrag: Der Worker bringt den Scanner mit; ohne erfolgreichen Scan kein Commit und kein Push.
+      description: |
+        Pusht nur den Task-Zweig. `pushed` ist nur bei bestätigtem Push true.
+        - Ist der Zweig auf origin weiter, wird der Worktree vorher vorgespult.
+        - Sind beide auseinandergelaufen, wird nichts gepusht (`branch_diverged`), außer `merge_remote`
+          ist gesetzt und der Merge gelingt.
+        - Vor Commit und Push läuft ein Secret-Scan; ein Fund verhindert beides (`secret_scan`).
+          Der Worker bringt den Scanner selbst mit. Ist der Scan nicht möglich, wird nichts gepusht.
+        - Der Push erwartet ausdrücklich den zuvor gelesenen Stand auf origin (Lease).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WorktreeAnfrage"
+                - type: object
+                  properties:
+                    commit_message: {type: string}
+                    merge_remote: {type: boolean, default: false}
+                    build_check:
+                      type: string
+                      description: Vom Backend immer gesendet, im Kern leer (Build-Prüfung ist eine Erweiterung)
+                    build_timeout_sec: {type: integer}
+      responses:
+        "200":
+          description: Ergebnis
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushErgebnis"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/squash:
+    post:
+      tags: [Worktree]
+      operationId: squashWorktree
+      summary: Commits des Task-Zweigs zusammenfassen und pushen
+      description: |
+        Nur für `ai/<slug>`, nie für den Zielbranch. Verlangt einen sauberen Worktree, unveränderten Inhalt
+        und einen Secret-Scan ohne Fund. Anders als bei `publish` verhindert auch ein nicht verfügbarer Scan
+        den Push.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WorktreeAnfrage"
+                - type: object
+                  properties:
+                    expected_head:
+                      type: string
+                      description: Erwarteter Stand des Zweigs auf origin; weicht er ab, wird nichts gepusht
+                    commit_message: {type: string}
+      responses:
+        "200":
+          description: Ergebnis
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PushErgebnis"}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/secret-scan:
+    post:
+      tags: [Worktree]
+      operationId: secretScanWorktree
+      summary: Secret-Scan über den committeten Stand
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WorktreeAnfrage"}
+      responses:
+        "200":
+          description: Ergebnis
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    required: [supported, head_sha, base_branch, current]
+                    properties:
+                      supported: {const: true}
+                      head_sha: {type: string}
+                      base_branch: {type: string}
+                      current: {$ref: "#/components/schemas/SecretScan"}
+                  - $ref: "#/components/schemas/NichtUnterstuetzt"
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/cleanup-merged:
+    post:
+      tags: [Worktree]
+      operationId: cleanupMergedWorktree
+      summary: Sauberen Worktree nach einem externen Merge entfernen
+      description: |
+        Unter der Repo-Sperre prüft der Worker, dass kein Job den Worktree verwendet, keine Dateien
+        offen sind und HEAD dem gemergten PR-Kopf entspricht oder ein Vorfahr davon ist.
+        Der lokale Zweig wird nur gelöscht, wenn er noch auf den geprüften Commit zeigt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WorktreeAnfrage"
+                - type: object
+                  required: [merge_head]
+                  properties:
+                    merge_head: {type: string, pattern: "^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$"}
+      responses:
+        "200":
+          description: Ergebnis der Prüfung und des Aufräumens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success]
+                properties:
+                  success: {type: boolean}
+                  message: {type: string}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+  /worktree/discard:
+    post:
+      tags: [Worktree]
+      operationId: discardWorktree
+      summary: Worktree und lokalen Task-Zweig verwerfen
+      description: |
+        Verwirft auch nicht gesicherte Änderungen. Der Zweig auf origin bleibt bestehen. Fehlt der Worktree,
+        ist das kein Fehler.
+      x-abweichung:
+        - id: discard-fremder-branch
+          seite: worker
+          heute: Löscht jeden genannten lokalen Branch, auch wenn er nicht zum Slug gehört.
+          vertrag: Nur `ai/<slug>` wird gelöscht, sonst `success` false und nichts geändert.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/WorktreeAnfrage"}
+      responses:
+        "200":
+          description: Ergebnis
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: {type: boolean}
+                  branch: {type: string}
+                  message: {type: string}
+        "401": {$ref: "#/components/responses/NichtAngemeldet"}
+
+components:
+  securitySchemes:
+    workerToken:
+      type: http
+      scheme: bearer
+      description: Gemeinsames Token von Backend und Worker
+
+  parameters:
+    Protokoll:
+      name: X-KIKokon-Worker-Protocol
+      in: header
+      required: false
+      description: Protokollversion des Backends; fehlt sie, gilt "1"
+      schema: {type: string, default: "1"}
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      schema: {$ref: "#/components/schemas/JobId"}
+
+  responses:
+    Ungueltig:
+      description: Ungültige Anfrage
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Fehler"}
+    NichtAngemeldet:
+      description: Token fehlt oder ist falsch
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Fehler"}
+    NichtGefunden:
+      description: Unbekannter Job oder ungültige `job_id`
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Fehler"}
+
+  schemas:
+    Fehler:
+      description: Je nach Endpunkt steht der Text in `error` oder `message`
+      type: object
+      properties:
+        success: {const: false}
+        error: {type: string}
+        message: {type: string}
+        code: {type: string, description: "Maschinenlesbarer Grund, etwa `WORKER_BUSY` oder `JOB_STOPPING`; fehlt meist"}
+      anyOf:
+        - required: [error]
+        - required: [message]
+
+    NichtUnterstuetzt:
+      type: object
+      required: [supported, message]
+      properties:
+        supported: {const: false}
+        success: {const: false}
+        message: {type: string}
+
+    Agent:
+      type: string
+      description: |
+        Kennung des Agenten: `opencode`, `claude`, `codex`, `agy` oder `gemini`. Ein Worker muss nicht alle
+        anbieten; der Kern-Worker führt `opencode` und in einem eigenen Image `claude` aus.
+      pattern: "^[a-z][a-z0-9-]{0,31}$"
+
+    JobId:
+      type: string
+      pattern: "^[A-Za-z0-9_-]{8,64}$"
+
+    StatusKurz:
+      type: object
+      required: [is_awake]
+      maxProperties: 1
+      properties:
+        is_awake: {const: true}
+
+    StatusVoll:
+      type: object
+      description: |
+        Das Backend nimmt fehlende Felder `*_installed` als vorhanden an. Ein Worker ohne diese
+        Agenten muss sie deshalb ausdrücklich mit false melden.
+      required: [is_awake, host, mac, agent_version, protocol_version, capabilities, claude_installed, codex_installed, agy_installed, gemini_installed]
+      properties:
+        is_awake: {const: true}
+        active_jobs:
+          type: integer
+          description: Anzahl aktiver Jobs aller Agenten einschließlich Prüfläufen. Ältere Worker lassen das Feld weg.
+        shutting_down:
+          type: boolean
+          description: |
+            Freiwillig, ohne Angabe gilt false. Bei true wird der Worker gerade beendet: Neue Jobs lehnt er mit 409 und
+            `WORKER_BUSY` ab, laufende dürfen bis zu einer am Worker eingestellten Frist fertig werden.
+        host: {type: string, description: Vom Backend verlangt; Anzeigename oder Adresse}
+        mac: {type: string, description: Vom Backend verlangt; leer ohne Wake-on-LAN}
+        authorized:
+          const: false
+          description: |
+            Nur ohne gültiges Token und nur bei einem Worker, der dann trotzdem den vollen Status liefert. Das Backend
+            behandelt die Antwort wie den kurzen Status. Mit gültigem Token fehlt das Feld.
+        agent_version: {type: string}
+        agent_commit: {type: string}
+        protocol_version: {const: "1"}
+        capabilities:
+          type: array
+          description: |
+            Für den Kern: `jobs`, `verify`, `read_only`, `model`, `idle_exit`, `command_guard`, `cancel`, `worktree_sync`.
+            Je Agent zusätzlich dessen Kennung, sobald er startbar ist: `opencode` (wie heute `codex`).
+            `cancel` heißt: `POST /jobs/{job_id}/cancel` beendet einen laufenden Job.
+            `context_files` heißt: Der Worker legt lesenden Läufen im Haupt-Klon genannte Dateien vollständig bei und meldet
+            sie unter `context`.
+            Ohne `jobs` nutzt das Backend den alten synchronen Weg, ohne `read_only` startet es keine
+            Prüfaufgaben, ohne `verify` keine Prüfläufe. Felder zu einer nicht gemeldeten Fähigkeit
+            sendet es nicht mit.
+          items: {type: string}
+        claude_installed: {type: boolean}
+        claude_version: {type: string}
+        claude_authenticated: {type: boolean}
+        claude_auth_info: {type: string, description: "Art der Anmeldung, keine Kontoadresse"}
+        codex_installed: {type: boolean}
+        codex_version: {type: string}
+        agy_installed: {type: boolean}
+        agy_version: {type: string}
+        gemini_installed: {type: boolean}
+        gemini_version: {type: string}
+        gemini_authenticated: {type: boolean}
+        gemini_auth_info: {type: string, description: "Art der Anmeldung, keine Kontoadresse"}
+        opencode_installed: {type: boolean, description: Anders als bei den übrigen Agenten gilt ein fehlendes Feld als false}
+        opencode_version: {type: string}
+        cpu_temp_c: {type: number}
+        idle_minutes: {type: integer}
+        idle_threshold_minutes: {type: integer}
+        quota:
+          type: array
+          description: |
+            Zuletzt gemeldetes Kontingent je CLI, nur aus dem Zwischenspeicher und nur mit gültigem Token. Freiwillig: Ältere
+            Worker lassen das Feld weg. Eine fehlende CLI heißt „nichts Neues“, eine leere Fensterliste „kein Kontingent
+            gemeldet“ und löscht den bisherigen Stand. Bei Claude Code darf ein Fenster fehlen: KIKokon behält dann dessen
+            letzten Stand. Bei den anderen CLIs ersetzt die Meldung alle Fenster.
+          items: {$ref: "#/components/schemas/Kontingent"}
+
+    Kontingent:
+      type: object
+      required: [cli, windows]
+      maxProperties: 2
+      properties:
+        cli: {$ref: "#/components/schemas/Agent"}
+        windows:
+          type: array
+          maxItems: 8
+          items: {$ref: "#/components/schemas/Kontingentfenster"}
+
+    Kontingentfenster:
+      description: |
+        Nur von der CLI gemeldete Werte, nie geschätzte. Fehlt eine Angabe oder ist sie unplausibel, entfällt das Fenster.
+        Kontokennung, E-Mail, Tarif und Guthaben gehören nicht in diese Meldung. Zeiten sind Unixzeiten in Sekunden.
+      type: object
+      required: [window_minutes, status, used_percent, resets_at, reported_at]
+      maxProperties: 5
+      properties:
+        window_minutes:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 44640
+          description: Länge des Fensters, etwa 300 oder 10080; null, wenn unbekannt
+        status: {enum: [ok, exhausted]}
+        used_percent:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 100
+          description: Verbrauchter Anteil; null, wenn die CLI keinen nennt
+        resets_at: {type: integer, minimum: 1}
+        reported_at: {type: integer, minimum: 1, description: Zeitpunkt der Meldung durch die CLI}
+
+    Modellliste:
+      type: object
+      required: [cli, models, default, error]
+      properties:
+        cli: {type: string}
+        models:
+          type: array
+          items:
+            type: object
+            required: [id, label]
+            properties:
+              id: {type: string}
+              label: {type: string}
+        default: {type: string}
+        error: {type: string}
+
+    JobGrenzen:
+      type: object
+      properties:
+        job_id: {$ref: "#/components/schemas/JobId"}
+        repo_path:
+          type: string
+          description: Pflicht, sobald `cwd` gesetzt ist
+        cwd: {type: string}
+        timeout_sec:
+          type: integer
+          default: 180
+          description: Wird auf 10 bis 14400 begrenzt
+        idle_exit_sec:
+          type: integer
+          default: 0
+          description: Abbruch ohne Ausgabe, Dateiänderung und CPU-Zeit; 0 = aus, höchstens 3600
+
+    KiLauf:
+      allOf:
+        - $ref: "#/components/schemas/JobGrenzen"
+        - type: object
+          required: [cli, prompt]
+          properties:
+            cli:
+              allOf:
+                - $ref: "#/components/schemas/Agent"
+                - not: {const: verify}
+            prompt: {type: string, minLength: 1}
+            read_only:
+              type: boolean
+              default: true
+              description: Nur ein ausdrückliches false erlaubt Schreiben, und nur im Worktree eines Tasks
+            model: {type: string, pattern: "^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,79})?$"}
+            fallback_model: {type: string, pattern: "^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,79})?$"}
+            reasoning_effort: {enum: ["", minimal, low, medium, high, xhigh]}
+            context_files:
+              type: array
+              maxItems: 10
+              description: |
+                Nur mit der Fähigkeit `context_files` und nur mit dem Haupt-Klon als `cwd`: Diese Dateien gehen in den Kontext.
+                Der Worker liest sie aus dem zuletzt geholten Stand von `origin`, nicht aus dem Arbeitsordner. Fehlt eine, ist sie
+                ein Link oder enthält sie Zugangsdaten, lehnt er mit 400 und dem Grund ab, bevor ein Modell startet.
+                Ohne Angabe sucht er im `prompt` genannte Dateien und lässt ungeeignete still weg.
+                Gemeinsame Fälle: tests/context_files.json
+              items: {type: string, minLength: 1}
+            context_max_bytes:
+              type: integer
+              default: 60000
+              description: |
+                Obergrenze für alle genannten Dateien zusammen, höchstens 100000. Der Worker kürzt früher, wenn seine CLI weniger
+                annimmt, und meldet das.
+            attachments:
+              type: array
+              maxItems: 50
+              description: Ungültige oder zu große Anhänge werden ausgelassen und verhindern den Lauf nie
+              items:
+                type: object
+                required: [filename, data_b64]
+                properties:
+                  id: {type: string}
+                  filename: {type: string}
+                  content_type: {type: string}
+                  data_b64: {type: string}
+            command_guard:
+              type: object
+              description: Schutzgeländer; ohne Angabe aktiv
+              properties:
+                enabled: {type: boolean, default: true}
+                allowed_containers:
+                  type: array
+                  items: {type: string}
+                write_paths:
+                  type: array
+                  items: {type: string}
+
+    Prueflauf:
+      description: |
+        Führt Befehle ohne KI nacheinander im Task-Worktree aus und hält beim ersten Fehler an. Die Ausgabe
+        enthält eigene Zeilen `TW_VERIFY_HEAD=<sha>` und `TW_VERIFY_DIRTY=<Anzahl>`, danach
+        `TW_VERIFY_OK` oder `TW_VERIFY_FAILED=<Code>`. Das Backend wertet diese Zeilen als Nachweis.
+      allOf:
+        - $ref: "#/components/schemas/JobGrenzen"
+        - type: object
+          required: [cli, commands, repo_path, cwd]
+          properties:
+            cli: {const: verify}
+            commands:
+              type: array
+              minItems: 1
+              maxItems: 20
+              items: {type: string, minLength: 1, maxLength: 500, pattern: "^[^\\r\\n\\x00]+$"}
+
+    Zwischenfall:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string}
+        rule: {type: string}
+        reason: {type: string}
+        tool: {type: string}
+        command: {type: string}
+        at: {}
+
+    Job:
+      type: object
+      required: [job_id, state, cli, timeout_sec, idle_exit_sec, started_at]
+      properties:
+        job_id: {$ref: "#/components/schemas/JobId"}
+        state: {enum: [RUNNING, DONE]}
+        cli: {type: string}
+        model: {type: [string, "null"]}
+        outcome:
+          description: Erst bei DONE gesetzt. `LOST` vergibt nur das Backend.
+          enum: [OK, ERROR, TIMEOUT, HUNG, CANCELLED, INTERRUPTED, null]
+        success:
+          type: [boolean, "null"]
+          description: Nur true bei Ausgang OK, Code 0 und nicht leerer Ausgabe
+        exit_code: {type: [integer, "null"]}
+        error: {type: [string, "null"]}
+        changed_files_count: {type: [integer, "null"]}
+        timeout_sec: {type: integer}
+        idle_exit_sec: {type: integer}
+        duration_ms: {type: [integer, "null"]}
+        started_at: {type: number, description: Unix-Zeit in Sekunden}
+        finished_at: {type: [number, "null"]}
+        incidents:
+          type: [array, "null"]
+          items: {$ref: "#/components/schemas/Zwischenfall"}
+        usage:
+          description: |
+            Verbrauch eines beendeten KI-Laufs über alle Modelle und Schritte. `null`, wenn der Agent ihn nicht nennt, etwa bei
+            einem Abbruch von Claude Code. Fehlende Einzelwerte sind `null`.
+          oneOf:
+            - {type: "null"}
+            - $ref: "#/components/schemas/Verbrauch"
+        context:
+          description: Was das Modell aus dem Repo bekommen hat; `null` außerhalb des Haupt-Klons
+          oneOf:
+            - {type: "null"}
+            - $ref: "#/components/schemas/Kontext"
+        elapsed_sec: {type: integer}
+        idle_sec: {type: integer}
+        output_tail: {type: string, description: Letzte 2000 Zeichen}
+        output: {type: string}
+        stderr: {type: string}
+        changed_files:
+          type: array
+          items: {type: string}
+      oneOf:
+        - required: [elapsed_sec, idle_sec, output_tail]
+          properties:
+            state: {const: RUNNING}
+        - required: [outcome, success, output, stderr, changed_files, finished_at]
+          properties:
+            state: {const: DONE}
+            outcome: {type: string}
+            success: {type: boolean}
+
+    Kontext:
+      type: object
+      required: [commit, files]
+      properties:
+        commit: {type: string, description: Stand der genannten Dateien}
+        files:
+          type: array
+          items:
+            type: object
+            required: [path, bytes, sent_bytes, complete, named]
+            properties:
+              path: {type: string}
+              bytes: {type: [integer, "null"], description: Größe der Datei; `null` bei Auszügen}
+              sent_bytes: {type: integer}
+              complete: {type: boolean, description: Die ganze Datei ist im Kontext}
+              named: {type: boolean, description: "Verlangt oder im Auftrag genannt, sonst Treffer der Suche oder die `CLAUDE.md`"}
+
+    Verbrauch:
+      type: object
+      required: [input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens]
+      properties:
+        input_tokens: {type: [integer, "null"], description: Ohne Cache}
+        output_tokens: {type: [integer, "null"], description: Einschließlich Denkschritten}
+        cache_read_tokens: {type: [integer, "null"], description: Aus dem Cache gelesen; zählt bei den Anbietern meist nur zu einem Bruchteil}
+        cache_write_tokens: {type: [integer, "null"]}
+        total_tokens: {type: integer, description: Summe der gemeldeten Werte}
+
+    RepoZustand:
+      type: object
+      required: [supported, base_branch, fetched, local_ahead, local_behind, unpushed_commits, worktrees, warnings, ok]
+      properties:
+        supported: {const: true}
+        base_branch: {type: string}
+        fetched: {type: boolean}
+        local_ahead: {type: integer}
+        local_behind: {type: integer}
+        unpushed_commits:
+          type: array
+          items: {type: string}
+        worktrees:
+          type: array
+          items:
+            type: object
+            required: [path, branch, ahead, behind, uncommitted, files]
+            properties:
+              path: {type: string}
+              branch: {type: string}
+              ahead: {type: integer}
+              behind: {type: integer}
+              uncommitted: {type: integer}
+              files: {type: integer}
+              new_migrations:
+                type: array
+                items: {type: string}
+        warnings:
+          type: array
+          items: {type: string}
+        ok: {type: boolean}
+
+    WorktreeAnfrage:
+      type: object
+      required: [repo_path, slug, branch]
+      properties:
+        repo_path: {type: string}
+        slug: {type: string, pattern: "^[A-Za-z0-9_-]{1,64}$"}
+        branch:
+          type: string
+          pattern: "^[A-Za-z0-9._/-]{1,128}$"
+          description: Vom Backend immer `ai/<slug>`
+        base_branch:
+          type: string
+          description: Leer = Standardbranch von origin
+
+    WorktreeAntwort:
+      anyOf:
+        - $ref: "#/components/schemas/WorktreeStand"
+        - $ref: "#/components/schemas/NichtUnterstuetzt"
+
+    WorktreeStand:
+      type: object
+      required: [supported, exists, branch, base_branch, worktree_path, has_changes, changed_files, uncommitted_files, ahead, behind, pushed, diff_stat, diff, diff_truncated, message]
+      properties:
+        supported: {const: true}
+        exists: {type: boolean}
+        branch: {type: string}
+        base_branch: {type: string}
+        worktree_path:
+          type: string
+          description: |
+            Wird unverändert als `cwd` für Jobs verwendet. Der übergeordnete Ordner muss einer der im
+            Backend bekannten Worktree-Ordner sein; neue Worker verwenden `.kikokon-worktrees`.
+        has_changes: {type: boolean}
+        changed_files:
+          type: array
+          description: |
+            Committete und offene Änderungen gegenüber dem Abzweigpunkt, einschließlich neuer, gelöschter,
+            umbenannter (alter und neuer Pfad via `--no-renames`) sowie nicht eingecheckter Dateien.
+          items: {type: string}
+        changed_files_available:
+          type: boolean
+          description: |
+            False, wenn `git diff` oder `git status` fehlgeschlagen ist und `changed_files` deshalb nicht
+            vollständig ermittelt werden konnte.
+        uncommitted_files:
+          type: array
+          items: {type: string}
+        ahead: {type: integer}
+        behind: {type: integer}
+        pushed: {type: boolean}
+        head_sha: {type: string}
+        diff_stat: {type: string}
+        diff: {type: string, maxLength: 25000}
+        diff_truncated: {type: boolean}
+        message: {type: string}
+
+    SecretScan:
+      type: object
+      required: [state, findings]
+      properties:
+        state: {enum: [clean, findings, current, history, error, unavailable]}
+        message: {type: string}
+        findings:
+          type: array
+          items:
+            type: object
+            required: [file, line, value]
+            properties:
+              commit: {type: string}
+              commit7: {type: string}
+              file: {type: string}
+              line: {type: integer}
+              rule: {type: string}
+              value: {const: "***"}
+
+    PushErgebnis:
+      type: object
+      required: [success, pushed, message]
+      properties:
+        success: {type: boolean}
+        pushed: {type: boolean}
+        message: {type: string}
+        branch: {type: string}
+        base_branch: {type: string}
+        head_sha: {type: string}
+        ahead: {type: integer}
+        behind: {type: integer}
+        branch_diverged: {type: boolean}
+        remote_sha: {type: string}
+        remote_only_commits:
+          type: array
+          items:
+            type: object
+            required: [sha, subject]
+            properties:
+              sha: {type: string}
+              subject: {type: string}
+        secret_scan: {$ref: "#/components/schemas/SecretScan"}
+        old_head: {type: string}
+        squashed_commits: {type: integer}
+        worktree_updated: {type: boolean}

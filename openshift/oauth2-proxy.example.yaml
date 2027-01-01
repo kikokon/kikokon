@@ -1,0 +1,234 @@
+# KIKokon – Vorlage für oauth2-proxy als Anmelde-Proxy (TW-795)
+#
+# Für Keycloak, Entra ID und Portale mit OIDC (PVP-O-Profil). Schritte und Bedeutung aller Werte:
+# docs/installation/organisation.md, Abschnitt 10. Vorher das Backend nach openshift/README.md, „Anmelde-Proxy“, einrichten.
+#   1. Außerhalb des Git-Repositories kopieren, example.org und die Client-ID durch eigene Werte ersetzen.
+#   2. Die mitgelieferten Einstellungen unverändert als ConfigMap anlegen, die Geheimnisse als Secret:
+#      oc create configmap kikokon-oauth2-proxy-config --from-file=docker/oauth2-proxy.yaml
+#      oc create secret generic kikokon-login --from-file=client-secret=<datei> --from-file=cookie-secret=<datei>
+#   3. In der ConfigMap kikokon-config muss KIKOKON_BASE_PATH stehen, ohne Unterpfad leer (""). Fehlt der Wert, starten die Pods nicht.
+#      OAUTH2_PROXY_API_ROUTES und OAUTH2_PROXY_SKIP_AUTH_ROUTES stehen jetzt beim Deployment. In der ConfigMap dieser Datei wirken
+#      eigene Änderungen daran nicht mehr.
+#   4. Anwenden und danach die bisherige Route löschen: oc delete route kikokon
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kikokon-login-proxy
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: login-proxy
+data:
+  # Eigene Werte
+  KIKOKON_LOGIN_ISSUER: "https://login.example.org/realms/beispiel"
+  KIKOKON_LOGIN_CLIENT_ID: "kikokon"
+  # Adresse im Browser mit /oauth2/callback. Mit Unterpfad z. B. https://portal.example.org/org.example.kikokon-t/oauth2/callback
+  OAUTH2_PROXY_REDIRECT_URL: "https://kikokon.example.org/oauth2/callback"
+  # Mit Unterpfad `_oauth2_proxy_pfad` eintragen. Sonst gilt dort die Sitzung einer Installation an der Wurzel derselben Adresse.
+  OAUTH2_PROXY_COOKIE_NAME: "_oauth2_proxy"
+  # Nur dorthin darf „Abmelden“ weiterleiten
+  OAUTH2_PROXY_WHITELIST_DOMAINS: "login.example.org"
+  # Abweichende Angaben im id_token, sonst weglassen:
+  # KIKOKON_LOGIN_SCOPE, KIKOKON_LOGIN_CLAIM_USER, _SUBJECT, _GROUPS, _EMAIL, _NAME, _LAST_NAME, _PARTICIPANT
+  # Ab hier nichts ändern, Begründungen in docker/docker-compose.oauth2-proxy.yml
+  KIKOKON_LOGIN_UPSTREAM: "http://kikokon-frontend:8080"
+  KIKOKON_LOGIN_CLIENT_SECRET_FILE: "/var/run/secrets/kikokon-login/client-secret"
+  KIKOKON_LOGIN_PROXY_SECRET_FILE: "/var/run/secrets/kikokon-proxy/proxy-secret"
+  OAUTH2_PROXY_COOKIE_SECRET_FILE: "/var/run/secrets/kikokon-login/cookie-secret"
+  OAUTH2_PROXY_COOKIE_SECURE: "true"
+  OAUTH2_PROXY_COOKIE_SAMESITE: "lax"
+  OAUTH2_PROXY_COOKIE_EXPIRE: "8h"
+  OAUTH2_PROXY_COOKIE_REFRESH: "5m"
+  OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+  OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+  OAUTH2_PROXY_AUTH_LOGGING_FORMAT: "{{.Client}} - {{.RequestID}} - [{{.Timestamp}}] [{{.Status}}]"
+  OAUTH2_PROXY_REQUEST_LOGGING: "false"
+  OAUTH2_PROXY_SILENCE_PING_LOGGING: "true"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kikokon-login-proxy
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: login-proxy
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: login-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: login-proxy
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: login-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+          args: ["--alpha-config=/etc/kikokon-login/oauth2-proxy.yaml"]
+          envFrom:
+            - configMapRef:
+                name: kikokon-login-proxy
+          env:
+            # Unterpfad aus config-secrets.yaml, ohne Schrägstrich am Ende. Er muss dort stehen, auch wenn er leer ist,
+            # und hier vor den Werten, die ihn verwenden.
+            - name: KIKOKON_BASE_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: kikokon-config
+                  key: KIKOKON_BASE_PATH
+            # Ab hier nichts ändern. $$ steht für ein einzelnes $, zwischen \Q und \E gilt der Unterpfad wörtlich
+            - name: OAUTH2_PROXY_PROXY_PREFIX
+              value: "$(KIKOKON_BASE_PATH)/oauth2"
+            - name: OAUTH2_PROXY_COOKIE_PATH
+              value: "$(KIKOKON_BASE_PATH)/"
+            - name: OAUTH2_PROXY_API_ROUTES
+              value: '^\Q$(KIKOKON_BASE_PATH)\E/api/'
+            - name: OAUTH2_PROXY_SKIP_AUTH_ROUTES
+              value: 'GET=^\Q$(KIKOKON_BASE_PATH)\E/api/v1/health$$,POST=^\Q$(KIKOKON_BASE_PATH)\E/api/v1/cicd/(forgejo-webhook|job-failure|webhook)$$,POST=^\Q$(KIKOKON_BASE_PATH)\E/api/v1/compliance/security-alerts/(ci-audit|resolve-missing)$$,POST=^\Q$(KIKOKON_BASE_PATH)\E/api/v1/projects/sbom-(metrics|upload)$$,POST=^\Q$(KIKOKON_BASE_PATH)\E/api/v1/servicedesk/webhook/[a-z0-9_-]+$$'
+          ports:
+            - containerPort: 4180
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kikokon-login
+              readOnly: true
+            - name: login
+              mountPath: /var/run/secrets/kikokon-login
+              readOnly: true
+            - name: proxy-secret
+              mountPath: /var/run/secrets/kikokon-proxy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: kikokon-oauth2-proxy-config
+        - name: login
+          secret:
+            secretName: kikokon-login
+        - name: proxy-secret
+          secret:
+            secretName: kikokon-proxy-secret
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kikokon-login-proxy
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: login-proxy
+spec:
+  ports:
+    - port: 4180
+      targetPort: 4180
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: login-proxy
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: kikokon-login
+  labels:
+    app.kubernetes.io/name: kikokon
+  annotations:
+    haproxy.router.openshift.io/timeout: 180s
+spec:
+  # Zieladresse, unter der der eigene Webserver oder das Portal KIKokon aufruft
+  host: kikokon.example.org
+  to:
+    kind: Service
+    name: kikokon-login-proxy
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+# Das Frontend nimmt nur noch Verbindungen des Anmelde-Proxys und des Wächters an.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kikokon-frontend-only-login-proxy
+  labels:
+    app.kubernetes.io/name: kikokon
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kikokon
+              app.kubernetes.io/component: login-proxy
+        # Wächter aus waechter.example.yaml, er ruft nur die Startseite ab
+        - podSelector:
+            matchLabels:
+              app: kikokon-waechter
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# Das Backend nimmt nur Verbindungen des Frontends und eingetragener Dienste an.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kikokon-backend-only-known-services
+  labels:
+    app.kubernetes.io/name: kikokon
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: backend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kikokon
+              app.kubernetes.io/component: frontend
+        - podSelector:
+            matchLabels:
+              app: kikokon-waechter
+        # Weitere Dienste einzeln eintragen, z. B. KEDA für das Skalieren der Worker, Prometheus oder eine CI mit API-Token:
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: openshift-keda
+      ports:
+        - port: 8000
+          protocol: TCP

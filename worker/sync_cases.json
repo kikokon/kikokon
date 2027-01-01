@@ -1,0 +1,14 @@
+[
+  {"name":"clean","target":{"new":"remote"},"open":{"local":"task"},"result":"success"},
+  {"name":"fast-forward","target":{"new":"remote"},"result":"success"},
+  {"name":"text","target":{"file":"remote"},"open":{"file":"task","local":"saved"},"result":"conflict"},
+  {"name":"binary","target":{"file":"a\u0000b"},"open":{"file":"c\u0000d"},"result":"conflict"},
+  {"name":"delete","target":{"file":null},"open":{"local":"task"},"result":"success"},
+  {"name":"rename","target":{"file":null,"renamed":"base"},"open":{"local":"task"},"result":"success"},
+  {"name":"delete-modify","target":{"file":null},"open":{"file":"task"},"result":"conflict"},
+  {"name":"duplicate","target":{"app/migrations/0002_remote.py":"dependencies = []"},"open":{"app/migrations/02_local.py":"dependencies = []"},"result":"conflict"},
+  {"name":"leaves","target":{"app/migrations/0003_remote.py":"dependencies = []"},"open":{"app/migrations/0002_local.py":"dependencies = []"},"result":"conflict"},
+  {"name":"linear","target":{"app/migrations/0003_remote.py":"dependencies = [('app', '0002_local')]"},"open":{"app/migrations/0002_local.py":"dependencies = []"},"result":"success"},
+  {"name":"index.lock","target":{"new":"remote"},"open":{"local":"saved"},"result":"error"},
+  {"name":"ignored","target":{"cache":"remote"},"open":{"cache":"local","local":"saved"},"result":"error"}
+]

@@ -1,9 +1,5 @@
 # Dokumentation
 
-> **Hinweis:** Die Dokumentation beschreibt die kommende Version 0.2.1. Code und Images folgen in Kürze.
->
-> **Note:** This documentation describes the upcoming version 0.2.1. Code and images will follow shortly.
-
 Die Seiten sind nach dem geordnet, was du gerade tun willst. Die Installation gibt es auch auf
 [Englisch](installation.en.md), alle übrigen Seiten auf Deutsch.
 
@@ -22,9 +18,10 @@ Du willst wissen, was KIKokon ist, oder hast es gerade installiert.
 Du richtest KIKokon ein.
 
 - [KIKokon installieren](installation.md): eigener PC, Heimserver, Portainer, SQLite oder PostgreSQL, Updates und Sicherung
+- [KIKokon mit Podman installieren](installation/podman.md): ohne Docker und ohne Root-Rechte ([English](installation/podman.en.md))
 - [KI-Worker anbinden](installation/worker.md): damit KI-Agenten Tasks umsetzen
 - [Betrieb in Organisationen](installation/organisation.md): Pflichtanmeldung über einen Proxy, Schlüsselverwaltung
-- OpenShift: Vorlagen für einen Cluster
+- [OpenShift](../openshift/README.md): Vorlagen für einen Cluster
 
 ## Bedienung
 
@@ -37,7 +34,7 @@ Du arbeitest mit KIKokon.
 - [Handbuch veröffentlichen](bedienung/handbuch-veroeffentlichen.md): Doku aus KIKokon ins Repository übernehmen
 - [Öffentliche Roadmap](bedienung/roadmap.md): zeigen, woran gearbeitet wird
 - [Prüfkatalog](governance/pruefkatalog.example.md): Beispiel für eigene Prüffragen
-- Vorlage Jakarta EE und Angular: Startpunkt für neue Anwendungen. Prüfläufe der KI dafür
+- [Vorlage Jakarta EE und Angular](vorlagen/jakarta-angular/README.md): Startpunkt für neue Anwendungen. Prüfläufe der KI dafür
   kann der Container-Worker noch nicht
 
 ## Betrieb
@@ -45,12 +42,12 @@ Du arbeitest mit KIKokon.
 KIKokon läuft, und es soll so bleiben.
 
 - [KIKokon reagiert nicht](betrieb/runbook-kikokon-reagiert-nicht.md): Hilfe bei Störungen, Schritt für Schritt
-- Diagnose und Überwachung: `kikokon doctor`, Wächter, Messwerte und Alarme
+- [Diagnose und Überwachung](../deploy/waechter/README.md): `kikokon doctor`, Wächter, Messwerte und Alarme
 - [Logs weiterleiten](betrieb/log-weiterleitung.md)
 - [CI-Fehler melden](betrieb/ci-fehler-melden.md) und [Prüflauf ohne CI](betrieb/prueflauf-ohne-ci.md)
 - [Komponenten und Schwachstellen melden](betrieb/sbom.md)
-- Sonderfälle: lesende Diagnose auf einem Raspberry Pi,
-  feste Image-Stände statt Watchtower
+- Sonderfälle: [lesende Diagnose auf einem Raspberry Pi](../deploy/pi-diagnose/README.md),
+  [feste Image-Stände statt Watchtower](../deploy/digest-service/README.md)
 
 ## Mitentwickeln
 
@@ -62,6 +59,6 @@ Du willst KIKokon selbst ändern.
 - [Tasks von Hand umsetzen](mitentwickeln/tasks-von-hand.md): Arbeit in der IDE neben den KI-Agenten
 - [Beiträge übernehmen](mitentwickeln/beitraege-uebernehmen.md): für Maintainer
 - [Öffentlicher Export](mitentwickeln/oeffentlicher-export.md): wie das öffentliche Repository entsteht
-- Schnittstellen: Worker, `kikokon doctor`,
-  Messwerte, Aufbau des Workers
+- Schnittstellen: [Worker](../contracts/worker/README.md), [`kikokon doctor`](../contracts/doctor/README.md),
+  [Messwerte](../contracts/doctor/metrics.md), [Aufbau des Workers](../worker/README.md)
 - [Roadmap](roadmap.de.md) ([English](roadmap.md)) und [Marke](brand/README.md)

@@ -1,0 +1,49 @@
+version: '3.8'
+
+# Stufe 1: Lokaler PC Development & Testing Stack
+services:
+  backend-dev:
+    build:
+      context: ../backend
+      dockerfile: ../docker/backend.Dockerfile
+      additional_contexts:
+        doctor: ../tools/kikokon-doctor
+    container_name: kikokon-pc-backend
+    restart: unless-stopped
+    environment:
+      - KIKOKON_INSTANCE_MODE=local-pc
+      - KIKOKON_DOCTOR_LOG=${KIKOKON_DOCTOR_LOG:-}
+      - DJANGO_DEBUG=True
+      # Ohne DJANGO_SECRET_KEY erzeugt das Backend beim ersten Start einen eigenen im Volume.
+      - DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+      # Optional: vollständige Adressen freigegebener Worker, durch Kommas getrennt
+      - WORKER_ALLOWED_URLS=${WORKER_ALLOWED_URLS:-}
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - OLLAMA_DEFAULT_MODEL=llama3:latest
+    volumes:
+      - ../backend:/app
+      - kikokon_dev_data:/app/data
+      - kikokon_doctor:/protokoll
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  frontend-dev:
+    build:
+      context: ..
+      dockerfile: docker/frontend.Dockerfile
+    container_name: kikokon-pc-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      - backend-dev
+
+volumes:
+  kikokon_doctor:
+    name: ${KIKOKON_DOCTOR_LOG_VOLUME:-kikokon_doctor}
+  kikokon_dev_data:
+    # Neue Umgebungen: kikokon_dev_data. Wer ein anders benanntes lokales Volume weiter nutzen will, setzt
+    # KIKOKON_DEV_DATA_VOLUME auf dessen Namen.
+    name: ${KIKOKON_DEV_DATA_VOLUME:-kikokon_dev_data}

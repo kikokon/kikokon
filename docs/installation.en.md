@@ -2,8 +2,6 @@
 
 [Deutsch](installation.md) · **English**
 
-> **Note:** This documentation describes the upcoming version 0.2.1. Code and images will follow shortly. Until then, the steps cannot be run yet.
-
 This guide takes you from a clean machine to a running KIKokon instance. It fully covers the profiles **`entwicklung`**
 (development on your own PC) and **`heimserver`** (a Docker host in your own network, such as a Raspberry Pi 5 or any Linux
 server) and gives an overview of the profile **`organisation`**. You can choose between **SQLite** (default) and
@@ -21,8 +19,8 @@ repository, never in a commit. Profile names, stage names and log messages are G
 Configuration always follows the same order of precedence:
 **environment variable > private YAML file (`KIKOKON_CONFIG_FILE`) > profile > neutral default.**
 Empty environment variables count as not set. The profile values are in
-`backend/config/profiles.py`, the template for the private file is
-`deploy/config.example.yaml`.
+[`backend/config/profiles.py`](../backend/config/profiles.py), the template for the private file is
+[`deploy/config.example.yaml`](../deploy/config.example.yaml).
 
 ---
 
@@ -132,23 +130,21 @@ The stack consists of the backend (Django/Gunicorn), the frontend (nginx) and Wa
 (with a 64-bit operating system) and `linux/amd64`. KIKokon is tested on a Raspberry Pi 5. A Raspberry Pi 4 with a
 64-bit system should work but has not been tested.
 
-**The default is to use the public images** from the GitHub Container Registry:
+**Option A is currently recommended:** build the images from source yourself. This works on `linux/amd64` and `linux/arm64`.
 
-- `ghcr.io/kikokon/kikokon-backend`
-- `ghcr.io/kikokon/kikokon-frontend`
-
-Both are built for `linux/amd64` and `linux/arm64` with every version tag in the public repository
-(`.github/workflows/release-images.yml`), scanned for vulnerabilities and secrets with Trivy before publication, and carry an
-SBOM as an attestation
-(`docker buildx imagetools inspect ghcr.io/kikokon/kikokon-backend:latest --format '{{ json .SBOM }}'`).
-The compose templates use them as long as `KIKOKON_IMAGE_REGISTRY` is empty or set to `ghcr.io/kikokon`.
-`KIKOKON_IMAGE_TAG` is `latest` (last version) or a fixed version such as `1.2.3`.
-
-There are three ways:
-
-- **Option 0 – Ready-made images from ghcr.io** (recommended; no build, no registry of your own, updates via Watchtower).
-- **Option A – Build the images on the server** (for your own changes to the source code, no registry needed).
+- **Option A – Build the images on the server** (recommended, no registry needed).
 - **Option B – Portainer with your own container registry** (images come from your own CI, updates via Watchtower).
+- **Option 0 – Ready-made images** (no build, updates via Watchtower). Only possible if they exist
+  in the version from `backend/VERSION`. [Section 3.4](#34-option-0-ready-made-images-from-ghcrio) shows how to check.
+
+`KIKOKON_IMAGE_REGISTRY` sets where the images come from, `KIKOKON_IMAGE_TAG` sets the version. **If `KIKOKON_IMAGE_REGISTRY` is empty,
+`ghcr.io/kikokon` applies, which is option 0.** For option A always enter a name of your own, otherwise Watchtower may replace your
+images with older ones.
+
+**Git server:** Pull requests, merges and AI runs need your own Forgejo instance. KIKokon does not bundle one yet, and GitHub cannot be
+connected as a Git server yet. Planning, board and releases also work without one.
+
+**Podman instead of Docker:** there is a [separate guide](installation/podman.en.md), without root and without Compose.
 
 ### 3.1 Requirements
 
@@ -182,9 +178,8 @@ python3 -c "import secrets; print(secrets.token_urlsafe(50))"   # DJANGO_SECRET_
 **Example `kikokon.env`:**
 
 ```dotenv
-# Option 0: public images. For a local build (option A) any name without a trailing slash,
-# for example local/kikokon
-KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon
+# Option A: any name of your own without a trailing slash. The template says ghcr.io/kikokon, which is only for option 0.
+KIKOKON_IMAGE_REGISTRY=local/kikokon
 KIKOKON_IMAGE_TAG=latest
 
 KIKOKON_PROFILE=heimserver
@@ -273,7 +268,24 @@ DATABASE_URL=postgresql://kikokon:<postgres-password>@postgres:5432/kikokon
 tables on the first start. The password is written to the empty volume on the first start; changing it in `kikokon.env` later
 does not change it in the database. Then continue with section 3.4; the commands are the same for both databases.
 
+**Your own PostgreSQL server:** Add options after the database name, for example
+`?sslmode=verify-full&sslrootcert=/app/data/db-ca.pem&connect_timeout=10`. Any other option stops the start with a message.
+`sslmode` accepts `disable`, `allow`, `prefer`, `require`, `verify-ca` and `verify-full`; only `verify-full` checks both the
+certificate and the host name. `connect_timeout` is a whole number of seconds. Write special characters in user and password
+URL-encoded, for example `%40` for `@`, `%23` for `#` and `%25` for `%`. A value is only decoded if all of it is validly encoded;
+a password such as `50%word` stays as it is.
+
 ### 3.4 Option 0: Ready-made images from ghcr.io
+
+**Check first** that both images exist for your version. If one of the commands fails, continue with option A. Older images do not match
+this guide.
+
+```bash
+docker manifest inspect "ghcr.io/kikokon/kikokon-backend:$(cat backend/VERSION)" > /dev/null && echo Backend: ok
+docker manifest inspect "ghcr.io/kikokon/kikokon-frontend:$(cat backend/VERSION)" > /dev/null && echo Frontend: ok
+```
+
+The images are built by `.github/workflows/release-images.yml` for a version tag in the public repository and scanned with Trivy.
 
 Set `KIKOKON_IMAGE_REGISTRY=ghcr.io/kikokon` in `kikokon.env` (this is the template's default) and run from the root directory
 of the clone:
@@ -295,7 +307,7 @@ versions under the chosen tag by itself. Checks and notes are the same as in opt
 
 ### 3.4a Option A: Build and start with Docker Compose
 
-From the root directory of the clone:
+`kikokon.env` must contain `KIKOKON_IMAGE_REGISTRY=local/kikokon`. Then, from the root directory of the clone:
 
 ```bash
 export KIKOKON_COMPOSE="docker compose --env-file /opt/kikokon-config/kikokon.env -f docker/docker-compose.yml"
@@ -389,6 +401,7 @@ restarts and is briefly unavailable. Only containers with the label `com.century
 | `FORGEJO_BASE_URL` | Address of your Forgejo instance |
 | `REGISTRY_BASE_URL`, `REGISTRY_NAMESPACE` | Address and namespace of the container registry |
 | `WORKER_HOST`, `WORKER_TOKEN` | Address and token of the AI worker |
+| `WORKER_ALLOWED_URLS` | Addresses of further workers KIKokon may contact, separated by commas, for example `http://worker-1.example.org:8100`. Empty: the list from the YAML file (`KIKOKON_CONFIG_FILE`), without one only the worker from `WORKER_HOST` ([details](installation/worker.md#5-kikokon-den-worker-nennen), German) |
 | `WORKER_MAC`, `WORKER_BROADCAST` | only for a worker that is woken via Wake-on-LAN |
 | `WATCHTOWER_API_URL`, `WATCHTOWER_API_TOKEN` | Address and token of Watchtower |
 | `WATCHTOWER_IMAGES` | Images updated by the deploy button, separated by commas |
@@ -417,8 +430,8 @@ restarts and is briefly unavailable. Only containers with the label `com.century
 
 ### 3.7 Back up the database
 
-**Easiest with `kikokon doctor`** (setup,
-supported platforms including Podman; both German):
+**Easiest with `kikokon doctor`** ([setup](../deploy/waechter/README.md#auf-dem-docker-rechner),
+[supported platforms](../deploy/waechter/README.md#plattformen) including Podman; both German):
 
 ```bash
 kikokon doctor backup
@@ -636,19 +649,24 @@ with write protection itself; clear the value again right afterwards and recreat
 The profile `organisation` is meant for public bodies and companies and only starts with a complete, secure configuration. If a
 required value is missing, startup stops with `ImproperlyConfigured` and a list of everything that is missing. The binding
 requirements are in [docs/installation/organisation.md](installation/organisation.md), the manifests in
-openshift/README.md (both German).
+[openshift/README.md](../openshift/README.md) (both German).
 
 The most important points:
 
 - **Database:** PostgreSQL via `DATABASE_URL` (your own server or the service from section 3.3). The driver is part of every
   backend image built from `requirements.lock`; you do not need a build of your own.
 - **Sign-in:** mandatory (`STRICT_AUTH`). Users come through an OAuth or reverse proxy whose addresses are listed in
-  `KIKOKON_TRUSTED_PROXIES`, or use a fixed `KIKOKON_API_TOKEN` (at least 32 characters). Roles from headers are not accepted.
-- **TLS:** only reachable via HTTPS behind the proxy; secure cookies and HSTS are always on, `CORS_ALLOWED_ORIGINS` only with
+  `KIKOKON_TRUSTED_PROXIES`, or use a fixed `KIKOKON_API_TOKEN` (at least 32 characters). With a proxy, a shared secret is
+  also mandatory, provided as a file via `KIKOKON_PROXY_SECRET_FILE` ([secure path](installation/organisation.md#6-sicherer-weg-vom-anmelde-proxy-zum-backend), German).
+  Roles from headers are not accepted.
+  Users without a mapped group or an account of their own get no access
+  ([access and role](installation/organisation.md#5-zugang-und-rolle-bei-der-anmeldung-über-den-proxy), German).
+- **TLS:** only reachable via HTTPS behind the proxy; secure cookies are always on, `CORS_ALLOWED_ORIGINS` only with
   `https://`.
 - **Secrets:** `DJANGO_SECRET_KEY` and `WEBHOOK_SECRET` (at least 32 characters each) from a secret; the key for stored
   credentials only as a file via `KIKOKON_SECRETS_KEY_FILE`.
-- **Switched off:** automatic merge, CLI workers and Wake-on-LAN.
+- **Switched off:** automatic merge and Wake-on-LAN. CLI workers are off until you
+  [switch them on](installation/organisation.md#4-worker-bewusst-einschalten) (German).
 - **Ticket system:** connected through `backend/apps/servicedesk/` (one adapter per system).
 - `DJANGO_ALLOWED_HOSTS` without `*` and not only `localhost`.
 
@@ -668,7 +686,7 @@ variables; `python manage.py check` lists everything that is missing.
 | `required variable WATCHTOWER_API_TOKEN is missing a value` | `--env-file` is missing or the value in `kikokon.env` is empty. |
 | `No such image: kikokon-backend:latest` or `invalid reference format` when starting Compose | `KIKOKON_IMAGE_REGISTRY` ends with `/`, or `--env-file` is missing. |
 | `manifest unknown` when pulling from `ghcr.io/kikokon/…` | `KIKOKON_IMAGE_TAG` is not a published version; use `latest` or a version without a leading `v` (such as `1.2.3`). |
-| `Bad Request (400)` in the browser | The host name is missing in `DJANGO_ALLOWED_HOSTS` (profile `organisation`; the compose templates allow all hosts). |
+| `Bad Request (400)` in the browser | The host name is missing in `DJANGO_ALLOWED_HOSTS` (profile `organisation` or Compose with a login proxy; otherwise the compose templates allow all hosts). |
 | Webhooks answer with `401` | `WEBHOOK_SECRET` is missing or differs from the one in Forgejo. |
 | Backend does not start after an update, the log shows `Django-Migration fehlgeschlagen` | SQLite: the backend has already restored the last backup. PostgreSQL: the failed migration has been rolled back; if necessary restore the last `pg_dump` backup (section 3.7). In both cases start the previous image version and report the error. |
 | `container kikokon-postgres is unhealthy`, the log of `kikokon-postgres` shows `POSTGRES_PASSWORD ist leer` | Set `POSTGRES_PASSWORD` in `kikokon.env` (section 3.3). |

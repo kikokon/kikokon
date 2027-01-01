@@ -1,0 +1,68 @@
+# Schaltet einen Worker nach dem Wert von KIKokon ein und aus. Freiwillig, je Worker einmal. Bleibt unverändert:
+#   oc process --local -f openshift/worker-scaledobject.yaml -p WORKER=1 -p WORKER_ID=3 -p NAMESPACE=<namespace>
+# Vorher scaling-secret.example.yaml ausfüllen und anwenden. Anleitung: openshift/README.md, Abschnitt „Worker automatisch skalieren“
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: kikokon-worker-scaling
+parameters:
+  - name: WORKER
+    description: Kennung des Workers im Cluster, dieselbe wie bei worker-statefulset.yaml, z. B. 1 oder team-a
+    required: true
+  - name: WORKER_ID
+    description: >-
+      Nummer desselben Workers in KIKokon. Die Einstellungsseite zeigt sie unter „Automatisches Skalieren“, bei worker_3 ist es 3.
+      Sie ist meist eine andere als WORKER. Eine falsche Nummer beendet einen Worker, der noch arbeitet
+    required: true
+  - name: NAMESPACE
+    description: Namespace, in dem das Backend von KIKokon läuft
+    required: true
+  - name: PAUSE_SCALE_IN
+    description: >-
+      "true" startet Worker nur und beendet keinen, aber erst ab KEDA 2.18.0. Ältere Versionen beenden immer. "false" beendet auch,
+      aber erst nach Prüfung der KEDA-Version setzen:
+      2.20.0 bis 2.21.0 können bei einem längeren Ausfall von KIKokon laufende Worker beenden
+    value: "true"
+objects:
+  - apiVersion: keda.sh/v1alpha1
+    kind: ScaledObject
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+      annotations:
+        # Zweite Regel für den Ausfall von KIKokon, siehe PAUSE_SCALE_IN oben
+        autoscaling.keda.sh/paused-scale-in: "${PAUSE_SCALE_IN}"
+    spec:
+      scaleTargetRef:
+        apiVersion: apps/v1
+        kind: StatefulSet
+        name: kikokon-worker-${WORKER}
+      # Nur an oder aus. Wie viele Worker an sind, bestimmen Mindest- und Höchstzahl in KIKokon.
+      minReplicaCount: 0
+      maxReplicaCount: 1
+      pollingInterval: 30
+      # So lange muss KIKokon 0 melden, bevor der Pod endet. Nicht unter 300 senken.
+      cooldownPeriod: 300
+      # Dieselbe Wartezeit nach dem Anlegen, damit eine falsche WORKER_ID noch auffällt.
+      initialCooldownPeriod: 300
+      # Erste Regel für den Ausfall von KIKokon: Hier steht absichtlich kein „fallback“. Bei 401, 503 oder Zeitüberschreitung ändert
+      # KEDA dann nichts: Laufende Worker bleiben an, ausgeschaltete aus. Mit fallback.replicas 0 würde es laufende Worker
+      # beenden, mit 1 bis Version 2.16 alle ausgeschalteten starten.
+      advanced:
+        # Beim Löschen dieses Objekts bleibt die Zahl der Pods, wie sie ist.
+        restoreToOriginalReplicaCount: false
+      triggers:
+        - type: metrics-api
+          metadata:
+            # Direkt zum Service, nicht über die Route. Der Name muss in DJANGO_ALLOWED_HOSTS stehen.
+            url: "http://kikokon-backend.${NAMESPACE}.svc:8000/api/v1/worker-scaling"
+            valueLocation: "worker_${WORKER_ID}"
+            # Über 0 ist der Worker an, 1 ergibt genau einen Pod.
+            activationTargetValue: "0"
+            targetValue: "1"
+            authMode: "bearer"
+          authenticationRef:
+            name: kikokon-scaling

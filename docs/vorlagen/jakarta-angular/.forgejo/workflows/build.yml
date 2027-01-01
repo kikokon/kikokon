@@ -1,0 +1,92 @@
+# Vorlage TW-206: Jakarta EE 11 / Angular auf dem Worker prüfen, als Image bauen und veröffentlichen.
+#
+# Der Job läuft direkt auf dem Worker (Host-Label, kein Container), weil er die Toolchain aus TW-204
+# (/home/runner/opt, /home/runner/bin/tw-verify-jakarta-angular) und Docker braucht.
+#
+# Repository-Einstellungen in Forgejo:
+#   Secrets:   REGISTRY_USER, REGISTRY_TOKEN (Token mit write:package, nur hier hinterlegt)
+#   Variablen: WORKER_RUNNER_LABEL (Standard worker-host), REGISTRY_HOST (Standard registry.example.org)
+#   Für HTTP im LAN muss der Docker-Daemon die konkrete Registry als insecure-registry zulassen.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ${{ vars.WORKER_RUNNER_LABEL || 'worker-host' }}
+    timeout-minutes: 45
+    env:
+      JAVA_HOME: /home/runner/opt/jdk-21
+      GRADLE_USER_HOME: /home/runner/.cache/kikokon/gradle
+      REGISTRY: ${{ vars.REGISTRY_HOST || 'registry.example.org' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Dieselben Befehle wie im KIKokon-Prüf-Gate: npm ci, npm test, npm run build, ./gradlew check war
+      - name: Prüfen und bauen
+        run: /home/runner/bin/tw-verify-jakarta-angular
+
+      - name: Klick-Dummy prüfen (TW-305)
+        run: /home/runner/bin/tw-dummy-check --mode web
+
+      - name: Image bauen
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon containerContext
+          image="$REGISTRY/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          DOCKER_BUILDKIT=1 docker build --file Containerfile --build-arg GIT_COMMIT="$GITHUB_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image:$GITHUB_SHA" .
+          platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image:$GITHUB_SHA")"
+          { echo "IMAGE=$image"; echo "PLATFORM=$platform"; } >> "$GITHUB_ENV"
+
+      # Startet das Image ohne Datenbank:
+      # UI-Routen liefern index.html, API-Fehler bleiben JSON bzw. ihr Status unverändert.
+      - name: Image starten und prüfen
+        if: env.IMAGE != ''
+        run: |
+          set -euo pipefail
+          cid="$(docker run --detach --rm --publish 127.0.0.1::8080 "$IMAGE:$GITHUB_SHA")"
+          trap 'docker logs "$cid" | tail -n 50 || true; docker stop --time 5 "$cid" >/dev/null' EXIT
+          base="http://$(docker port "$cid" 8080/tcp)"
+          for _ in $(seq 1 60); do curl -fsS "$base/api/health" >/dev/null 2>&1 && break; sleep 2; done
+          curl -fsS "$base/api/health" | grep -q '"UP"'
+          curl -fsS "$base/aufgaben/42" | grep -q '<app-root'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/gibt-es-nicht")" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/health/db")" = 503
+
+      - name: Image veröffentlichen
+        if: env.IMAGE != ''
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$REGISTRY_USER" ] && [ -n "$REGISTRY_TOKEN" ] || { echo "Secrets REGISTRY_USER/REGISTRY_TOKEN fehlen" >&2; exit 1; }
+          # Anmeldedaten nur für diesen Lauf, nicht im Home des Runners
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")"
+          export DOCKER_CONFIG
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login --username "$REGISTRY_USER" --password-stdin "$REGISTRY"
+          digest="$(docker push "$IMAGE:$GITHUB_SHA" | sed -n 's/^.*digest: \(sha256:[0-9a-f]*\) size: .*$/\1/p')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Ungültiger Digest aus docker push" >&2; exit 1; }
+          docker pull --quiet "$IMAGE@$digest" >/dev/null
+          printf '{"commit": "%s", "platform": "%s", "image": "%s", "digest": "%s"}\n' \
+            "$GITHUB_SHA" "$PLATFORM" "$IMAGE" "$digest" > build-info.json
+          cat build-info.json
+
+      - name: Build-Info ablegen
+        if: env.IMAGE != ''
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+        with:
+          name: build-info
+          path: build-info.json

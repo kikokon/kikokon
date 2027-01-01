@@ -1,0 +1,35 @@
+# Grafana mit fertigem Dashboard. Nur nötig, wenn es noch kein Grafana gibt; sonst das Dashboard dort importieren (README.md).
+
+name: kikokon-grafana
+
+services:
+  grafana:
+    image: docker.io/grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    container_name: kikokon-grafana
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    environment:
+      # Gilt nur beim ersten Start, danach in Grafana ändern
+      - GF_SECURITY_ADMIN_PASSWORD=${KIKOKON_GRAFANA_PASSWORD:?Bitte KIKOKON_GRAFANA_PASSWORD setzen}
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+    volumes:
+      - ${KIKOKON_WAECHTER_DIR:-.}/grafana/datasource.yml:/etc/grafana/provisioning/datasources/kikokon.yml:ro
+      - ${KIKOKON_WAECHTER_DIR:-.}/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/kikokon.yml:ro
+      - ${KIKOKON_WAECHTER_DIR:-.}/grafana/kikokon-waechter.json:/var/lib/kikokon/kikokon-waechter.json:ro
+      - ${KIKOKON_WAECHTER_DIR:-.}/grafana/kikokon-ki-laeufe.json:/var/lib/kikokon/kikokon-ki-laeufe.json:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${KIKOKON_GRAFANA_PORT:-3001}:3000"
+    networks: [metriken]
+
+volumes:
+  grafana:
+
+networks:
+  metriken:
+    name: kikokon-metriken
+    external: true

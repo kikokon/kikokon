@@ -2,9 +2,6 @@
 
 *Deutsche Fassung weiter unten: [Mitwirken an KIKokon](#mitwirken-an-kikokon).*
 
-> **Note:** This documentation describes the upcoming version 0.2.1. Code and images will follow shortly. Until then, issues, questions and
-> documentation fixes are welcome. The sections on code, tests and automated checks apply once the code is here.
-
 Thank you for your interest! Bug reports, feature requests, documentation improvements and pull
 requests are welcome. This page describes how a contribution gets into KIKokon safely and traceably.
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Questions and ideas belong in
@@ -103,7 +100,7 @@ accepted; the maintainer may keep them as they are.
 
 ## Versions and changelog
 
-The version number is defined once in `backend/VERSION`; the app and the release
+The version number is defined once in [`backend/VERSION`](backend/VERSION); the app and the release
 images read it from there (`frontend/package.json` is kept in sync by a test). Notable changes go into
 [CHANGELOG.md](CHANGELOG.md) under *Unreleased*. A release tag `vX.Y.Z` must match `backend/VERSION`,
 otherwise the release image workflow stops.
@@ -146,9 +143,6 @@ Details and security rules: [docs/mitentwickeln/beitraege-uebernehmen.md](docs/m
 ---
 
 # Mitwirken an KIKokon
-
-> **Hinweis:** Die Dokumentation beschreibt die kommende Version 0.2.1. Code und Images folgen in Kürze. Bis dahin sind Issues, Fragen und
-> Korrekturen an der Doku willkommen. Die Abschnitte zu Code, Tests und automatischen Prüfungen gelten, sobald der Code hier ist.
 
 Danke für dein Interesse! Fehlermeldungen, Wünsche, Doku-Verbesserungen und Pull-Requests sind
 willkommen. Diese Seite beschreibt, wie ein Beitrag sicher und nachvollziehbar in KIKokon gelangt.
@@ -242,7 +236,7 @@ und warum du dich für diese entschieden hast.
 
 ## Versionen und Changelog
 
-Die Versionsnummer steht nur in `backend/VERSION`; App und Release-Images lesen sie
+Die Versionsnummer steht nur in [`backend/VERSION`](backend/VERSION); App und Release-Images lesen sie
 dort (`frontend/package.json` hält ein Test synchron). Nennenswerte Änderungen kommen in
 [CHANGELOG.md](CHANGELOG.md) unter *Unreleased*. Ein Release-Tag `vX.Y.Z` muss zu `backend/VERSION`
 passen, sonst bricht der Workflow für die Release-Images ab.

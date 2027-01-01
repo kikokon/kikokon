@@ -1,0 +1,58 @@
+# Wächter auf OpenShift: ohne Docker-Quelle, misst nur Backend und Oberfläche über die Service-Namen.
+# Beschreibung und Alarmregeln: deploy/waechter/README.md
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kikokon-waechter
+  labels: {app: kikokon-waechter}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kikokon-waechter}
+  template:
+    metadata:
+      labels: {app: kikokon-waechter}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: waechter
+          image: registry.example.org/example-org/kikokon-waechter:0.1.0
+          ports:
+            - {name: metrics, containerPort: 9109}
+          env:
+            - {name: KIKOKON_HEALTH_URL, value: "http://kikokon-backend:8000/api/v1/health"}
+            - {name: KIKOKON_UI_URL, value: "http://kikokon-frontend:8080/"}
+            # Bewusst leer: auf OpenShift gibt es keinen Docker-Socket
+            - {name: KIKOKON_DOCKER_URL, value: ""}
+          readinessProbe:
+            tcpSocket: {port: metrics}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kikokon-waechter
+  labels: {app: kikokon-waechter}
+spec:
+  selector: {app: kikokon-waechter}
+  ports:
+    - {name: metrics, port: 9109, targetPort: metrics}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kikokon-waechter
+spec:
+  selector:
+    matchLabels: {app: kikokon-waechter}
+  endpoints:
+    - {port: metrics, interval: 30s, scrapeTimeout: 15s}

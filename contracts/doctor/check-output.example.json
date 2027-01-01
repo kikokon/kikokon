@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "stufe": "fehler",
+  "exit_code": 2,
+  "punkte": [
+    {"id": "docker", "stufe": "ok", "meldung": "Docker antwortet"},
+    {
+      "id": "container.kikokon-backend",
+      "stufe": "fehler",
+      "meldung": "kikokon-backend läuft nicht (exited)",
+      "naechster_schritt": "Logs ansehen, dann: kikokon doctor start backend",
+      "runbook": "container"
+    },
+    {
+      "id": "protokoll",
+      "stufe": "warnung",
+      "meldung": "Protokoll ist 12 MiB groß (Schwelle 10 MiB)",
+      "naechster_schritt": "Protokoll archivieren",
+      "runbook": "protokoll-archivieren"
+    },
+    {
+      "id": "datenbank",
+      "stufe": "nicht_pruefbar",
+      "meldung": "Backend-Container läuft nicht",
+      "naechster_schritt": "Zuerst das Backend starten",
+      "runbook": "python-startet-nicht"
+    }
+  ]
+}

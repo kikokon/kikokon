@@ -1,0 +1,33 @@
+# Kern-Worker mit Python und Node für Prüfläufe. Er übernimmt den Worker aus dem schlanken Image. Bau aus diesem Ordner:
+#   docker build -t kikokon-worker .
+#   docker build -t kikokon-worker:werkzeuge --build-context kern=docker-image://kikokon-worker -f Dockerfile.werkzeuge .
+
+FROM docker.io/library/node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS node
+
+FROM docker.io/library/python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash build-essential ca-certificates curl git libnss-wrapper openssh-client pkg-config tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod 0111 /usr/bin/tini \
+    && useradd --uid 10001 --home-dir /work/home --no-create-home --shell /bin/bash worker \
+    && install -d -o worker -g 0 -m 0770 /work /work/home /work/repos /work/state
+COPY --from=node /usr/local/bin/node /usr/local/bin/
+COPY --from=node /usr/local/include/node/ /usr/local/include/node/
+COPY --from=node /usr/local/lib/node_modules/npm/ /usr/local/lib/node_modules/npm/
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && { [ -e /usr/bin/python3 ] || ln -s /usr/local/bin/python3 /usr/bin/python3; }
+# Die Rechte bleiben erhalten: Der Worker ist auch hier nur ausführbar, nicht lesbar.
+COPY --from=kern /usr/local/bin/kikokon-worker /usr/local/bin/opencode /usr/local/bin/gitleaks /usr/local/bin/ssh /usr/local/bin/
+COPY --from=kern /etc/gitconfig /etc/
+COPY --from=kern /usr/share/doc/kikokon-worker/ /usr/share/doc/kikokon-worker/
+COPY --from=node /usr/local/LICENSE /usr/share/doc/kikokon-worker/node/
+# Native npm-Pakete bauen mit den mitgelieferten Kopfdateien, ohne Download.
+ENV HOME=/work/home USER=worker KIKOKON_WORKER_BIND=0.0.0.0:8099 npm_config_nodedir=/usr/local npm_config_update_notifier=false
+USER 10001:10001
+WORKDIR /work
+VOLUME /work
+EXPOSE 8099
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["kikokon-worker", "healthcheck"]
+ENTRYPOINT ["tini", "--", "kikokon-worker"]

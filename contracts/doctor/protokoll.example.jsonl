@@ -1,0 +1,4 @@
+{"ts":"2026-01-15T08:30:00Z","source":"rust","command":"doctor check","dry_run":false,"result":"ok","exit_code":0,"message":"Alle Punkte ok"}
+{"ts":"2026-01-15T08:31:12Z","source":"rust","command":"doctor restart backend","dry_run":true,"result":"ok","exit_code":0,"message":"Nur angezeigt"}
+{"ts":"2026-01-15T08:32:40Z","source":"rust","command":"doctor restart backend","dry_run":false,"result":"abgebrochen","exit_code":4,"message":"Nicht bestätigt"}
+{"ts":"2026-01-15T08:33:05Z","source":"python","command":"doctor_runs","dry_run":false,"result":"fehler","exit_code":2,"message":"Lauf nicht gefunden"}

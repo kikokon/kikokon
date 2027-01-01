@@ -1,0 +1,111 @@
+# Ergänzung für den ersten Teil von tests/login/pruefen.py: beide Portal-Installationen hinter der Brücke (PVP-R-Profil).
+# Danach startet dasselbe ohne diese Datei neu. Das ist der Wechsel vom R- auf das O-Profil mit denselben Daten.
+services:
+  backend-eins:
+    extends: &pvp
+      file: ../../docker/docker-compose.portal-bridge.yml
+      service: backend
+    # Für den Unterpfad (TW-848) kommen Portaladresse (start) und Zieladressen (ziel-…) dazu
+    environment: &unterpfad
+      DJANGO_ALLOWED_HOSTS: eins.example.org,zwei.example.org,ziel-eins.example.org,ziel-zwei.example.org,localhost
+      CSRF_TRUSTED_ORIGINS: https://eins.example.org,https://zwei.example.org,https://start.example.org
+      KIKOKON_PROXY_LOGOUT_URL: /portal-abmelden
+      # Nachgestelltes Sprachmodell in faelle.py, für eine lang laufende Aktion
+      OLLAMA_BASE_URL: http://pruefer:8001
+
+  backend-zwei:
+    extends: *pvp
+    environment: *unterpfad
+
+  bruecke-eins:
+    extends:
+      file: ../../docker/docker-compose.portal-bridge.yml
+      service: portal-bridge
+    image: ${KIKOKON_LOGIN_TEST_FRONTEND_IMAGE:?}
+    container_name: !reset null
+    restart: "no"
+    environment:
+      KIKOKON_PORTAL_UPSTREAM: http://frontend-eins:80
+      KIKOKON_PORTAL_TLS_CERT_FILE: /portal/bruecke.crt
+      KIKOKON_PORTAL_TLS_KEY_FILE: /portal/bruecke.key
+      KIKOKON_PORTAL_CLIENT_CA_FILE: /portal/ca.crt
+      KIKOKON_PORTAL_CLIENT_NAMES: CN=portal.example.org,O=Beispiel
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+      - werkzeug:/portal:ro
+    networks: [netz]
+    depends_on: !override
+      frontend-eins: {condition: service_started}
+    mem_limit: 64m
+
+  bruecke-zwei:
+    extends: {service: bruecke-eins}
+    # Wiederholt, weil Compose 2.40.3 die Marken nicht vererbt
+    container_name: !reset null
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+      - werkzeug:/portal:ro
+    environment:
+      KIKOKON_PORTAL_UPSTREAM: http://frontend-zwei:80
+    depends_on: !override
+      frontend-zwei: {condition: service_started}
+
+  # Dieselben beiden Installationen noch einmal unter einer gemeinsamen Adresse mit verschiedenen Unterpfaden. Frontend und Brücke bekommen
+  # hier je einen eigenen Pfad, die Backends oben bleiben dieselben. Das Portal davor steht in faelle.py.
+  frontend-pfad-eins:
+    extends: &frontend
+      file: ../../docker/docker-compose.login-proxy.yml
+      service: frontend
+    image: ${KIKOKON_LOGIN_TEST_FRONTEND_IMAGE:?}
+    environment:
+      BACKEND_UPSTREAM: http://backend-eins:8000
+      KIKOKON_BASE_PATH: /org.example.kikokon-t
+    networks: [netz]
+    depends_on:
+      backend-eins: {condition: service_healthy, restart: true}
+    mem_limit: 128m
+
+  frontend-pfad-zwei:
+    extends: *frontend
+    image: ${KIKOKON_LOGIN_TEST_FRONTEND_IMAGE:?}
+    environment:
+      BACKEND_UPSTREAM: http://backend-zwei:8000
+      KIKOKON_BASE_PATH: /org.example.kikokon-p
+    networks: [netz]
+    depends_on:
+      backend-zwei: {condition: service_healthy, restart: true}
+    mem_limit: 128m
+
+  bruecke-pfad-eins:
+    extends: {service: bruecke-eins}
+    # Wiederholt, weil Compose 2.40.3 die Marken nicht vererbt
+    container_name: !reset null
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+      - werkzeug:/portal:ro
+    environment:
+      KIKOKON_PORTAL_UPSTREAM: http://frontend-pfad-eins:80
+      KIKOKON_BASE_PATH: /org.example.kikokon-t
+    # restart: nginx merkt sich die Adresse des Frontends, die Gegenproben ersetzen es
+    depends_on: !override
+      frontend-pfad-eins: {condition: service_started, restart: true}
+
+  bruecke-pfad-zwei:
+    extends: {service: bruecke-eins}
+    container_name: !reset null
+    secrets: !reset []
+    ports: !reset []
+    volumes: !override
+      - geheim:/run/secrets:ro
+      - werkzeug:/portal:ro
+    environment:
+      KIKOKON_PORTAL_UPSTREAM: http://frontend-pfad-zwei:80
+      KIKOKON_BASE_PATH: /org.example.kikokon-p
+    depends_on: !override
+      frontend-pfad-zwei: {condition: service_started, restart: true}

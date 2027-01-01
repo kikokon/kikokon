@@ -1,0 +1,557 @@
+"""Tests für TW-430: Allgemeine Deployment-Vorlagen ohne Secrets, Hostnamen und Kontonamen."""
+from __future__ import annotations
+
+import ipaddress
+import re
+import tempfile
+from pathlib import Path
+
+import yaml
+from django.test import SimpleTestCase
+
+from config.private_markers import find_private
+from config.profiles import KNOWN_INSECURE_SECRET_KEYS, load_config
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+OPENSHIFT_DIR = REPO_ROOT / "openshift"
+SECRETS_TEMPLATE = OPENSHIFT_DIR / "config-secrets.example.yaml"
+OPENSHIFT_DEPLOYMENTS: tuple[Path, ...] = (
+    OPENSHIFT_DIR / "backend-deployment.yaml",
+    OPENSHIFT_DIR / "frontend-deployment.yaml",
+    OPENSHIFT_DIR / "portal-bridge.example.yaml",
+)
+OPENSHIFT_WORKER: tuple[Path, ...] = (
+    OPENSHIFT_DIR / "worker-config.example.yaml",
+    OPENSHIFT_DIR / "worker-statefulset.yaml",
+    OPENSHIFT_DIR / "worker-scaledobject.yaml",
+    OPENSHIFT_DIR / "scaling-secret.example.yaml",
+)
+COMPOSE_TEMPLATES: tuple[Path, ...] = (
+    REPO_ROOT / "docker-compose.portainer.yml",
+    REPO_ROOT / "docker" / "docker-compose.yml",
+    REPO_ROOT / "docker" / "docker-compose.dev.yml",
+    REPO_ROOT / "docker" / "docker-compose.login-proxy.yml",
+    REPO_ROOT / "docker" / "docker-compose.organisation.yml",
+    REPO_ROOT / "docker" / "docker-compose.portal-bridge.yml",
+)
+COMPOSE_ENV_TEMPLATE = REPO_ROOT / "deploy" / "compose.env.example"
+ALL_TEMPLATES: tuple[Path, ...] = (
+    SECRETS_TEMPLATE,
+    *OPENSHIFT_DEPLOYMENTS,
+    *OPENSHIFT_WORKER,
+    *COMPOSE_TEMPLATES,
+    COMPOSE_ENV_TEMPLATE,
+)
+
+# Konten-, Registry- und Firmennamen, die in allgemeinen Vorlagen nichts verloren haben.
+# Private Konten- und Landesnamen prüft zusätzlich config.private_markers (TW-439).
+FORBIDDEN_FRAGMENTS: tuple[str, ...] = (
+    "ghcr.io/",
+    "company.internal",
+)
+# Einzige erlaubte Registry-Angabe: die öffentlichen Projekt-Images (TW-500), Standard für Fremdinstallationen.
+OFFICIAL_IMAGE_NAMESPACE = re.compile(r"ghcr\.io/kikokon(?![\w.-])")
+# Erlaubte Adressen: Loopback, "alle Schnittstellen" und Broadcast.
+ALLOWED_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255"}
+IPV4_PATTERN = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?:/\d{1,2})?(?![\d.])")
+HOST_PATTERN = re.compile(r"https?://([A-Za-z0-9.\-]+)")
+# Hosts, die in Vorlagen vorkommen dürfen (Dokumentationsdomain, Dienstnamen im Stack/Cluster).
+ALLOWED_HOSTS = {
+    "localhost",
+    "127.0.0.1",
+    "backend",
+    "watchtower",
+    "host.docker.internal",
+    "kikokon-backend",
+    "frontend",
+    "kikokon-frontend",
+    "kikokon-worker-1",
+}
+SECRET_KEYS = (
+    "DJANGO_SECRET_KEY",
+    "KIKOKON_API_TOKEN",
+    "LITELLM_API_KEY",
+    "WEBHOOK_SECRET",
+)
+
+
+def _is_allowed_host(host: str) -> bool:
+    host = host.lower().rstrip(".")  # Vor ${NAMESPACE} bleibt der Punkt stehen.
+    return host in ALLOWED_HOSTS or host == "example.org" or host.endswith(".example.org")
+
+
+class DeploymentTemplateNeutralityTests(SimpleTestCase):
+    def test_real_secrets_file_is_replaced_by_template(self):
+        self.assertFalse(
+            (OPENSHIFT_DIR / "config-secrets.yaml").exists(),
+            "openshift/config-secrets.yaml darf nicht im Repository liegen – nur die Vorlage *.example.yaml.",
+        )
+        self.assertTrue(SECRETS_TEMPLATE.is_file())
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("openshift/config-secrets.yaml", gitignore)
+        self.assertIn("openshift/worker-config-*.yaml", gitignore)
+
+    def test_templates_contain_no_account_or_registry_names(self):
+        for path in ALL_TEMPLATES:
+            source = OFFICIAL_IMAGE_NAMESPACE.sub("", path.read_text(encoding="utf-8").lower())
+            for fragment in FORBIDDEN_FRAGMENTS:
+                with self.subTest(path=path.name, fragment=fragment):
+                    self.assertNotIn(fragment, source)
+            self.assertEqual(find_private(source), [], path.name)
+
+    def test_templates_contain_no_network_addresses(self):
+        for path in ALL_TEMPLATES:
+            source = path.read_text(encoding="utf-8")
+            for match in IPV4_PATTERN.finditer(source):
+                address = match.group(1)
+                try:
+                    ipaddress.IPv4Address(address)
+                except ValueError:
+                    continue  # z. B. Versionsnummern
+                with self.subTest(path=path.name, address=match.group(0)):
+                    self.assertIn(address, ALLOWED_IPS)
+
+    def test_templates_contain_only_placeholder_hostnames(self):
+        for path in ALL_TEMPLATES:
+            source = path.read_text(encoding="utf-8")
+            for host in HOST_PATTERN.findall(source):
+                with self.subTest(path=path.name, host=host):
+                    self.assertTrue(_is_allowed_host(host), f"Nicht neutraler Host {host!r} in {path.name}")
+
+    def test_secret_template_values_are_placeholders(self):
+        documents = [doc for doc in yaml.safe_load_all(SECRETS_TEMPLATE.read_text(encoding="utf-8")) if doc]
+        secrets = [doc for doc in documents if doc.get("kind") == "Secret"]
+        self.assertEqual(
+            {doc["metadata"]["name"] for doc in secrets},
+            {"kikokon-secrets", "kikokon-box-key", "kikokon-proxy-secret"},
+        )
+        values: dict[str, str] = {}
+        for doc in secrets:
+            values.update(doc.get("stringData") or {})
+        for key in (*SECRET_KEYS, "secrets.key", "proxy-secret"):
+            with self.subTest(key=key):
+                value = values[key]
+                self.assertTrue(
+                    value.startswith("<") and value.endswith(">"),
+                    f"{key} muss ein Platzhalter <...> sein, nicht {value!r}",
+                )
+        self.assertEqual(values.get("DATABASE_URL"), "")
+
+    def test_openshift_images_come_from_variables(self):
+        for path in OPENSHIFT_DEPLOYMENTS:
+            documents = [doc for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")) if doc]
+            images = [
+                container["image"]
+                for doc in documents
+                if doc.get("kind") == "Deployment"
+                for container in doc["spec"]["template"]["spec"]["containers"]
+            ]
+            self.assertTrue(images, path.name)
+            for image in images:
+                with self.subTest(path=path.name, image=image):
+                    self.assertTrue(image.startswith("${KIKOKON_IMAGE_REGISTRY}/"))
+                    self.assertTrue(image.endswith(":${KIKOKON_IMAGE_TAG}"))
+
+    def test_compose_kikokon_images_come_from_variables(self):
+        for path in COMPOSE_TEMPLATES:
+            compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for name, service in compose["services"].items():
+                image = service.get("image")
+                if not image or "/kikokon-" not in image:
+                    continue
+                with self.subTest(path=path.name, service=name):
+                    # TW-500: ohne eigene Registry die öffentlichen Images aus ghcr.io/kikokon
+                    # TW-505: keine Rückfälle auf frühere Stack-Variablen mehr
+                    self.assertTrue(image.startswith("${KIKOKON_IMAGE_REGISTRY:-ghcr.io/kikokon}/"))
+                    self.assertIn("${KIKOKON_IMAGE_TAG:-latest}", image)
+                    self.assertNotIn("ai-taskmanager", image)
+
+    def test_compose_templates_have_no_nested_required_fallback(self):
+        """TW-438: Docker Compose prüft ``${A:-${B:?...}}`` auch bei gesetztem A und bricht dann ab."""
+        nested_required = re.compile(r"\$\{[A-Z0-9_]+:-\$\{[A-Z0-9_]+:\?")
+        for path in COMPOSE_TEMPLATES:
+            with self.subTest(path=path.name):
+                self.assertIsNone(nested_required.search(path.read_text(encoding="utf-8")))
+
+    def test_compose_forwards_backend_log_options(self):
+        defaults = _env_template_values()
+        keys = {"KIKOKON_LOG_" + option for option in ("ENABLED", "FORMAT", "HOST", "PORT", "TRANSPORT", "LEVEL")}
+        self.assertLessEqual(keys, defaults.keys())
+        self.assertEqual(defaults["KIKOKON_LOG_ENABLED"], "false")
+        for path in COMPOSE_TEMPLATES[:2]:
+            compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+            environment = compose["services"]["backend"]["environment"]
+            for key in keys:
+                self.assertIn(f"{key}=${{{key}:-}}", environment, path.name)
+
+    def test_compose_forwards_allowed_worker_urls(self):
+        self.assertEqual(_env_template_values().get("WORKER_ALLOWED_URLS"), "")
+        backends = 0
+        for path in COMPOSE_TEMPLATES:
+            compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for name in {"backend", "backend-dev"} & compose["services"].keys():
+                if not {"image", "build"} & compose["services"][name].keys():
+                    continue  # Ergänzungsdatei: Der Wert kommt aus der Vorlage, die sie erweitert
+                backends += 1
+                self.assertIn(
+                    "WORKER_ALLOWED_URLS=${WORKER_ALLOWED_URLS:-}", compose["services"][name]["environment"], path.name,
+                )
+        self.assertEqual(backends, 3)
+
+    def test_empty_allowed_worker_urls_behave_like_a_missing_variable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "config.yaml"
+            file.write_text("WORKER_ALLOWED_URLS: [http://datei.example.org:8099]\n", encoding="utf-8")
+            legacy = {"IMAC_WORKER_ALLOWED_URLS": "http://alt.example.org:8099"}
+            for env, expected in (
+                ({}, []),
+                ({"KIKOKON_CONFIG_FILE": str(file)}, ["http://datei.example.org:8099"]),
+                (legacy, ["http://alt.example.org:8099"]),
+            ):
+                for profile in ("heimserver", "entwicklung", "organisation"):
+                    base = {"KIKOKON_PROFILE": profile, **env}
+                    for extra in ({}, {"WORKER_ALLOWED_URLS": ""}, {"WORKER_ALLOWED_URLS": "  "}):
+                        with self.subTest(env=env, profile=profile, extra=extra):
+                            config = load_config(environ={**base, **extra})
+                            self.assertEqual(config.get_list("WORKER_ALLOWED_URLS"), expected)
+            urls = "http://a.example.org:8099, http://b.example.org:8100"
+            config = load_config(environ={"KIKOKON_CONFIG_FILE": str(file), "WORKER_ALLOWED_URLS": urls})
+            self.assertEqual(config.get_list("WORKER_ALLOWED_URLS"), urls.split(", "))
+
+    def test_guides_explain_allowed_worker_urls(self):
+        for name in ("installation.md", "installation.en.md", "installation/worker.md"):
+            source = (REPO_ROOT / "docs" / name).read_text(encoding="utf-8")
+            with self.subTest(guide=name):
+                self.assertTrue(re.search(r"WORKER_ALLOWED_URLS.*http://\S+\.example\.org:8100", source))
+
+    def test_compose_env_template_documents_all_required_variables(self):
+        source = COMPOSE_ENV_TEMPLATE.read_text(encoding="utf-8")
+        keys = {
+            line.split("=", 1)[0].strip()
+            for line in source.splitlines()
+            if line.strip() and not line.lstrip().startswith("#") and "=" in line
+        }
+        required = set()
+        for path in COMPOSE_TEMPLATES:
+            required.update(re.findall(r"\$\{([A-Z0-9_]+):\?", path.read_text(encoding="utf-8")))
+        # Registry ist Pflicht, auch wenn sie wegen des Rückfalls nicht als ${...:?} markiert ist (TW-438).
+        required.add("KIKOKON_IMAGE_REGISTRY")
+        self.assertTrue(required)
+        self.assertLessEqual(required, keys)
+
+    def test_official_namespace_is_the_only_allowed_registry(self):
+        self.assertEqual(OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/kikokon}}/kikokon-backend"), "}}/kikokon-backend")
+        self.assertIn("ghcr.io/", OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/kikokon-fork/kikokon-backend"))
+        self.assertIn("ghcr.io/", OFFICIAL_IMAGE_NAMESPACE.sub("", "ghcr.io/example/backend"))
+        self.assertEqual(_env_template_values()["KIKOKON_IMAGE_REGISTRY"], "ghcr.io/kikokon")
+
+    def test_install_guide_names_public_images_as_default(self):
+        guide = INSTALL_GUIDE.read_text(encoding="utf-8")
+        for image in ("ghcr.io/kikokon/kikokon-backend", "ghcr.io/kikokon/kikokon-frontend"):
+            self.assertIn(image, guide)
+        self.assertIn("linux/arm64", guide)
+        self.assertIn(".github/workflows/release-images.yml", guide)
+
+    def test_openshift_readme_explains_where_own_values_live(self):
+        readme = (OPENSHIFT_DIR / "README.md").read_text(encoding="utf-8")
+        self.assertIn("config-secrets.example.yaml", readme)
+        self.assertIn("KIKOKON_IMAGE_REGISTRY", readme)
+        self.assertIn("Eigene Werte", readme)
+        self.assertNotIn("oc apply -f openshift/config-secrets.yaml", readme)
+
+
+INSTALL_GUIDE = REPO_ROOT / "docs" / "installation.md"
+MARKDOWN_LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
+
+
+class InstallationGuideTests(SimpleTestCase):
+    """TW-438: Öffentliche Installationsanleitung bleibt vollständig, gültig und neutral."""
+
+    def setUp(self):
+        self.source = INSTALL_GUIDE.read_text(encoding="utf-8")
+
+    def test_guide_covers_all_profiles_and_templates(self):
+        for fragment in (
+            "`entwicklung`",
+            "`heimserver`",
+            "`organisation`",
+            "deploy/config.example.yaml",
+            "deploy/compose.env.example",
+            "docker/docker-compose.yml",
+            "KIKOKON_CONFIG_FILE",
+            "requirements.lock",
+            "/api/v1/health",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.source)
+
+    def test_relative_links_point_to_existing_files(self):
+        links = [link for link in MARKDOWN_LINK.findall(self.source) if "://" not in link]
+        self.assertTrue(links)
+        for link in links:
+            with self.subTest(link=link):
+                self.assertTrue((INSTALL_GUIDE.parent / link).resolve().exists())
+
+    def test_readme_links_guide(self):
+        self.assertIn("docs/installation.md", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_guide_uses_only_neutral_hosts_and_addresses(self):
+        lowered = OFFICIAL_IMAGE_NAMESPACE.sub("", self.source.lower())
+        for fragment in FORBIDDEN_FRAGMENTS:
+            with self.subTest(fragment=fragment):
+                self.assertNotIn(fragment, lowered)
+        self.assertEqual(find_private(self.source), [])
+        for host in HOST_PATTERN.findall(self.source):
+            with self.subTest(host=host):
+                self.assertTrue(_is_allowed_host(host), host)
+        for match in IPV4_PATTERN.finditer(self.source):
+            with self.subTest(address=match.group(0)):
+                self.assertIn(match.group(1), ALLOWED_IPS)
+
+
+COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.yml"
+PORTAINER_FILE = REPO_ROOT / "docker-compose.portainer.yml"
+ENTRYPOINT = REPO_ROOT / "backend" / "entrypoint.sh"
+
+
+def _env_template_values() -> dict[str, str]:
+    values = {}
+    for line in COMPOSE_ENV_TEMPLATE.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+class DatabaseChoiceComposeTests(SimpleTestCase):
+    """TW-497: SQLite bleibt Standard, PostgreSQL ist über das Compose-Profil ``postgres`` zuschaltbar."""
+
+    def setUp(self):
+        self.source = COMPOSE_FILE.read_text(encoding="utf-8")
+        self.compose = yaml.safe_load(self.source)
+        self.services = self.compose["services"]
+        self.postgres = self.services["postgres"]
+
+    def test_only_postgres_is_behind_a_profile(self):
+        # Ohne Profil starten genau die bisherigen Dienste.
+        self.assertEqual(self.postgres["profiles"], ["postgres"])
+        unprofiled = {name for name, service in self.services.items() if "profiles" not in service}
+        self.assertEqual(unprofiled, {"backend", "frontend", "watchtower"})
+
+    def test_postgres_image_is_pinned_by_digest(self):
+        self.assertRegex(self.postgres["image"], r"^postgres:16@sha256:[0-9a-f]{64}$")
+
+    def test_postgres_has_own_neutral_volume_and_no_published_port(self):
+        self.assertIn("kikokon_pgdata:/var/lib/postgresql/data", self.postgres["volumes"])
+        self.assertEqual(
+            self.compose["volumes"]["kikokon_pgdata"]["name"], "${KIKOKON_PGDATA_VOLUME:-kikokon_pgdata}"
+        )
+        self.assertNotIn("ports", self.postgres)
+        self.assertNotIn("labels", self.postgres)  # keine automatischen Updates durch Watchtower
+
+    def test_postgres_password_is_required_without_default(self):
+        env = self.postgres["environment"]
+        self.assertIn("POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}", env)
+        self.assertNotRegex(self.source, r"POSTGRES_PASSWORD:-[^}]")
+        # Pflichtprüfung beim Start statt ${...:?}: Compose prüft :? auch in inaktiven Profilen.
+        guard = " ".join(self.postgres["entrypoint"])
+        self.assertIn('[ -n "$$POSTGRES_PASSWORD" ] ||', guard)
+        self.assertIn("exit 1", guard)
+        self.assertTrue(guard.endswith("exec docker-entrypoint.sh postgres"))
+        self.assertNotRegex(self.source, r"\$\{POSTGRES_PASSWORD:\?")
+
+    def test_postgres_healthcheck_and_backend_waits_optionally(self):
+        self.assertIn("pg_isready -U kikokon -d kikokon", self.postgres["healthcheck"]["test"][1])
+        backend = self.services["backend"]
+        self.assertEqual(
+            backend["depends_on"]["postgres"], {"condition": "service_healthy", "required": False}
+        )
+        self.assertIn("DATABASE_URL=${DATABASE_URL:-}", backend["environment"])
+
+    def test_env_template_documents_database_variables_as_empty_placeholders(self):
+        values = _env_template_values()
+        for key in ("COMPOSE_PROFILES", "POSTGRES_PASSWORD", "DATABASE_URL", "KIKOKON_PGDATA_VOLUME"):
+            with self.subTest(key=key):
+                self.assertEqual(values.get(key), "")
+        source = COMPOSE_ENV_TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn("postgresql://kikokon:<postgres-passwort>@postgres:5432/kikokon", source)
+
+    def test_portainer_stack_stays_without_postgres(self):
+        portainer = yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))
+        self.assertNotIn("postgres", portainer["services"])
+        self.assertNotIn("postgres", PORTAINER_FILE.read_text(encoding="utf-8").lower())
+
+
+class EntrypointDatabaseBackupTests(SimpleTestCase):
+    """TW-497: Das SQLite-Backup vor Migrationen läuft nur bei SQLite."""
+
+    def setUp(self):
+        self.source = ENTRYPOINT.read_text(encoding="utf-8")
+
+    def test_engine_is_read_from_django_settings_with_sqlite_fallback(self):
+        self.assertIn("settings.DATABASES['default']['ENGINE']", self.source)
+        self.assertIn('|| DB_ENGINE=""', self.source)
+
+    def test_sqlite_backup_and_restore_are_skipped_for_postgresql(self):
+        pg_branch = self.source.index('if [ "$DB_ENGINE" = "django.db.backends.postgresql" ]; then')
+        sqlite_branch = self.source.index('elif [ -f "$DB_FILE" ]; then')
+        self.assertLess(pg_branch, sqlite_branch)
+        self.assertLess(sqlite_branch, self.source.index('cp "$DB_FILE" "$BACKUP_TARGET"'))
+        self.assertIn('cp -f "$BACKUP_TARGET" "$DB_FILE"', self.source)
+        self.assertIn("pg_dump", self.source)
+
+
+class InstallationGuideDatabaseTests(SimpleTestCase):
+    """TW-497: Anleitung beschreibt Wahl, Sicherung und Umzug beider Datenbanken."""
+
+    def setUp(self):
+        self.source = INSTALL_GUIDE.read_text(encoding="utf-8")
+
+    def _section(self, heading: str) -> str:
+        start = self.source.index(heading)
+        end = self.source.find("\n## ", start)
+        following = self.source.find("\n### ", start + len(heading))
+        ends = [pos for pos in (end, following) if pos != -1]
+        return self.source[start: min(ends) if ends else len(self.source)]
+
+    def test_database_choice_section(self):
+        section = self._section("### 3.3 Datenbank wählen")
+        for fragment in (
+            "| **SQLite** (Standard) | **PostgreSQL** |",
+            "COMPOSE_PROFILES=postgres",
+            "POSTGRES_PASSWORD=<postgres-passwort>",
+            "DATABASE_URL=postgresql://kikokon:<postgres-passwort>@postgres:5432/kikokon",
+            "--profile postgres",
+            "token_urlsafe",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, section)
+
+    def test_backup_section_covers_both_databases(self):
+        section = self._section("### 3.7 Datenbank sichern")
+        for fragment in ("db.sqlite3", "docker exec kikokon-postgres pg_dump", "pg_restore", "Transaktion"):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, section)
+
+    def test_migration_section_has_backup_export_import_and_checks(self):
+        section = self._section("### 3.8 Umzug von SQLite nach PostgreSQL")
+        steps = [
+            "docker cp kikokon-backend:/app/data",
+            "manage.py dumpdata",
+            "--exclude contenttypes --exclude auth.permission --exclude sessions",
+            "up -d --wait postgres",
+            "manage.py migrate --noinput",
+            "manage.py loaddata /app/data/umzug-sqlite.json",
+            "diff zaehlung-sqlite.txt zaehlung-postgres.txt",
+            "/api/v1/health",
+            "rm /app/data/umzug-sqlite.json",
+        ]
+        positions = [section.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions), "Reihenfolge der Umzugsschritte")
+        self.assertIn("--natural-foreign --natural-primary", section)
+        self.assertIn("Rückweg", section)
+        # Der Entrypoint wertet keine Argumente aus; Verwaltungsbefehle brauchen --entrypoint python.
+        for line in section.splitlines():
+            if "$KIKOKON_COMPOSE run" in line:
+                with self.subTest(line=line):
+                    self.assertIn("--entrypoint python backend manage.py", line)
+
+    def test_sections_are_numbered_consecutively(self):
+        numbers = re.findall(r"(?m)^### 3\.(\d+) ", self.source)
+        self.assertEqual([int(n) for n in numbers], list(range(1, len(numbers) + 1)))
+        for ref in re.findall(r"Abschnitt (3\.\d+)", self.source):
+            with self.subTest(ref=ref):
+                self.assertIn(f"### {ref} ", self.source)
+
+
+class RustWorkerComposeTests(SimpleTestCase):
+    def test_worker_binding_and_credentials_come_from_environment(self):
+        directory = REPO_ROOT / "deploy" / "worker"
+        compose = yaml.safe_load((directory / "docker-compose.example.yml").read_text())
+        worker = compose["services"]["worker"]
+        self.assertEqual(worker["ports"], [
+            "${WORKER_PUBLISH_IP:?}:${WORKER_PUBLISH_PORT:?}:${WORKER_LISTEN_PORT:?}",
+        ])
+        self.assertIn("KIKOKON_WORKER_BIND=${WORKER_LISTEN_IP:?}:${WORKER_LISTEN_PORT:?}", worker["environment"])
+        self.assertIn("KIKOKON_WORKER_REPO_ROOTS=${KIKOKON_WORKER_REPO_ROOTS:?}", worker["environment"])
+        self.assertIn("KIKOKON_WORKER_TOKEN=${KIKOKON_WORKER_TOKEN:?}", worker["environment"])
+        self.assertIn("MODELL_SCHLUESSEL", worker["environment"])
+
+        example = dict(
+            line.split("=", 1) for line in (directory / "compose.env.example").read_text().splitlines()
+            if line and not line.startswith("#")
+        )
+        self.assertTrue(ipaddress.ip_address(example["WORKER_PUBLISH_IP"]).is_loopback)
+        self.assertNotEqual(example["WORKER_PUBLISH_PORT"], "8099")
+        self.assertEqual(example["KIKOKON_WORKER_TOKEN"], "")
+        self.assertNotIn("MODELL_SCHLUESSEL", example)
+
+
+class FirstRunSecurityComposeTests(SimpleTestCase):
+    """TW-565: Öffentliches Compose ohne Port 8000, Standard-Bindung 127.0.0.1:80, Portainer & Zugang."""
+
+    def test_public_compose_hides_backend_port_and_binds_frontend_to_loopback_by_default(self):
+        compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+        services = compose["services"]
+        self.assertNotIn("ports", services["backend"])
+        self.assertEqual(services["frontend"]["ports"], ["${KIKOKON_BIND_HOST:-127.0.0.1}:80:80"])
+
+    def test_compose_env_template_documents_bind_host_default_loopback(self):
+        values = _env_template_values()
+        self.assertEqual(values.get("KIKOKON_BIND_HOST"), "127.0.0.1")
+
+    def test_portainer_compose_remains_valid_and_functional(self):
+        portainer = yaml.safe_load(PORTAINER_FILE.read_text(encoding="utf-8"))
+        services = portainer["services"]
+        self.assertEqual(services["backend"]["network_mode"], "host")
+        self.assertIn("3080:80", services["frontend"]["ports"])
+        self.assertIn("127.0.0.1:8085:8080", services["watchtower"]["ports"])
+
+    def test_entrypoint_ensures_one_time_setup_code_after_migrations(self):
+        source = ENTRYPOINT.read_text(encoding="utf-8")
+        migrate_pos = source.index("python manage.py migrate --noinput")
+        setup_pos = source.index("python manage.py write_protection --ensure-setup-code")
+        gunicorn_pos = source.index("exec gunicorn")
+        self.assertLess(migrate_pos, setup_pos)
+        self.assertLess(setup_pos, gunicorn_pos)
+
+    def test_installation_guide_documents_bind_host_and_first_run_setup(self):
+        guide = INSTALL_GUIDE.read_text(encoding="utf-8")
+        self.assertIn("KIKOKON_BIND_HOST", guide)
+        self.assertIn("127.0.0.1", guide)
+        self.assertIn("Einrichtungscode", guide)
+        self.assertNotIn("curl http://localhost:8000/api/v1/health", guide)
+
+    def test_installation_guide_covers_proxy_scripts_and_lost_access(self):
+        """Die Anleitung braucht keine eigene Umstiegsseite für alte Versionen."""
+        self.assertFalse((REPO_ROOT / "docs" / "installation" / "umstieg-0.2.1.md").exists())
+        for name in ("installation.md", "installation.en.md"):
+            source = (REPO_ROOT / "docs" / name).read_text(encoding="utf-8")
+            for required in (
+                "/api/v1/health/ready",
+                "/api/v1/health/operations",
+                "/api/v1/auth/status",
+                "CSRF_TRUSTED_ORIGINS",
+                "SESSION_COOKIE_SECURE",
+                "CSRF_COOKIE_SECURE",
+                "SECURE_PROXY_SSL_HEADER_ENABLED",
+                "Authorization: Bearer",
+                "Content-Type: application/json",
+                "write_protection --unlock",
+                "changepassword",
+                "KIKOKON_WRITE_PROTECTION=off",
+            ):
+                with self.subTest(name=name, required=required):
+                    self.assertIn(required, source)
+
+    def test_development_stack_is_local_and_has_no_known_key(self):
+        compose = yaml.safe_load((REPO_ROOT / "docker" / "docker-compose.dev.yml").read_text(encoding="utf-8"))
+        ports = [port for service in compose["services"].values() for port in service.get("ports", [])]
+        self.assertEqual(len(ports), 2)
+        for port in ports:
+            self.assertTrue(port.startswith("127.0.0.1:"), port)
+        environment = compose["services"]["backend-dev"]["environment"]
+        self.assertFalse([value for value in environment if value.startswith("DJANGO_SECRET_KEY=")])
+        self.assertIn("DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1", environment)
+        self.assertIn("dev-key-for-local-pc", KNOWN_INSECURE_SECRET_KEYS)

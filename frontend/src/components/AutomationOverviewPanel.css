@@ -1,0 +1,72 @@
+.automation-overview {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.automation-workers {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+.automation-workers > section,
+.automation-overview .p-dropdown,
+.automation-overview .p-inputtext,
+.automation-overview .p-button {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.automation-overview .p-button-label {
+  white-space: normal;
+}
+
+/* TW-778: "anywhere" macht Tabellenspalten schmaler als ein Wort. Ab 576 px bleiben Wörter deshalb ganz,
+   nur sehr lange Namen brechen an der Höchstbreite um. Was dann nicht passt, scrollt in der Tabelle. */
+@media (min-width: 576px) {
+  .automation-overview .p-datatable {
+    font-size: 0.875rem; /* damit die Knöpfe bei 1440 px ohne Scrollen sichtbar sind */
+    overflow-wrap: break-word;
+  }
+
+  .automation-overview .p-datatable-tbody > tr > td > .flex-column {
+    max-width: 20rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .automation-workers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .automation-overview .p-dropdown,
+  .automation-overview .p-icon-field {
+    width: 100%;
+  }
+
+  .automation-overview .p-dropdown-label,
+  .automation-overview .p-datatable-tbody > tr > td > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .automation-overview .p-tag-value {
+    white-space: normal;
+  }
+
+  .automation-overview .p-datatable-table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  .automation-overview .p-datatable .p-datatable-tbody > tr > td {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    white-space: normal;
+  }
+
+  .automation-overview .p-paginator {
+    flex-wrap: wrap;
+  }
+}

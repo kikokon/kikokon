@@ -1,0 +1,81 @@
+name: Anmeldung
+
+# Prüft die Anmeldung mit echtem Keycloak, oauth2-proxy, nginx und Backend (TW-798). Nur wenn sich daran etwas ändert:
+# Die einfachen Fälle mit Headern laufen als Backend-Tests in jeder CI.
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'tests/login/**'
+      - 'docker/**'
+      - 'openshift/**'
+      - 'backend/config/*auth*.py'
+      - 'backend/config/portal_*.py'
+      - 'backend/config/actor.py'
+      - 'backend/config/legacy_names.py'
+      - 'backend/config/proxy_accounts.py'
+      - 'backend/config/profiles.py'
+      - 'backend/config/settings.py'
+      - 'backend/config/middleware.py'
+      - 'backend/config/write_*.py'
+      - 'backend/apps/system_settings/auth_router.py'
+      - 'backend/apps/system_settings/installations.py'
+      - 'backend/entrypoint.sh'
+      - 'backend/requirements*.lock'
+      - 'scripts/ci_docker_tools.sh'
+      - '.forgejo/workflows/login-tests.yml'
+  workflow_dispatch:
+
+# Ein neuer Push wartet, statt den Lauf abzubrechen: Sonst blieben dessen Container auf dem Runner stehen.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+# Ziel für die Meldung gescheiterter Jobs (scripts/ci_report_failure.py), eine Variable des Repositorys. Fehlt sie, entfällt nur die Meldung.
+env:
+  KIKOKON_API_URL: ${{ vars.KIKOKON_API_URL }}
+
+jobs:
+  login-tests:
+    name: Anmeldung mit Keycloak
+    # Pull-Requests aus Forks laufen nie auf den eigenen Runnern (wie in ci-cd.yml)
+    if: ${{ !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
+    # Eigenes Label: nur ein Runner mit Docker, auf dessen Rechner kein KIKokon läuft. Sonst bricht der Test zum Schutz ab.
+    runs-on: login-test
+    timeout-minutes: 40
+    env:
+      PROJEKT: kikokon-logintest-lauf-${{ github.run_id }}
+    steps:
+      - name: Checkout Code
+        timeout-minutes: 3
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Docker CLI, Compose, Buildx und Python vorbereiten
+        timeout-minutes: 10
+        run: |
+          bash scripts/ci_docker_tools.sh
+          bash scripts/ci_docker_tools.sh --compose
+          command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3; }
+
+      - name: Images bauen, Anmeldung prüfen, aufräumen
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          . scripts/ci_log.sh
+          python3 -u tests/login/pruefen.py --projekt "$PROJEKT"
+
+      - name: Reste entfernen, falls der Lauf abgebrochen wurde
+        timeout-minutes: 5
+        if: always()
+        run: python3 tests/login/pruefen.py --aufraeumen --projekt "$PROJEKT"
+
+      - name: Fehler an KIKokon melden
+        timeout-minutes: 5
+        if: failure()
+        continue-on-error: true
+        env:
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/ci_report_failure.py --job "Anmeldung mit Keycloak"

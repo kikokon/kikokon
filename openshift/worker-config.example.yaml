@@ -1,0 +1,118 @@
+# KIKokon – Vorlage für Einstellungen, Zugangsdaten und Netzregeln eines Workers auf OpenShift
+#
+# Diese Datei enthält ausschließlich Platzhalter. Je Worker eine eigene Kopie anlegen:
+#   1. Außerhalb des Git-Repositories kopieren, z. B. nach ~/kikokon-betrieb/openshift/worker-config-1.yaml
+#      (im Repo ist openshift/worker-config-*.yaml zusätzlich per .gitignore gesperrt).
+#   2. Jeden Wert in spitzen Klammern <...> und jede example.org-Adresse durch eigene Werte ersetzen.
+#   3. ${WORKER} stehen lassen. `oc process` setzt dort die Kennung ein: openshift/README.md, Abschnitt „Worker“.
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: kikokon-worker-config
+parameters:
+  - name: WORKER
+    description: Kennung des Workers, z. B. 1 oder team-a. Kleinbuchstaben, Ziffern und Bindestrich, Buchstabe oder Ziffer am Anfang und Ende, höchstens 30 Zeichen
+    required: true
+objects:
+  # Nur das Backend erreicht den Worker. Der Worker erreicht nur DNS, Git-Server und Modell-Gateway.
+  # Regeln kennen nur Adressen, keine Hostnamen: Ändert sich eine IP-Adresse, muss sie hier nachgezogen werden.
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kikokon
+          app.kubernetes.io/component: worker
+          app.kubernetes.io/instance: kikokon-worker-${WORKER}
+      policyTypes:
+        - Ingress
+        - Egress
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: kikokon
+                  app.kubernetes.io/component: backend
+          ports:
+            - port: 8099
+              protocol: TCP
+      egress:
+        # DNS von OpenShift: Der Service nimmt Port 53 an, seine Pods lauschen auf 5353.
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: openshift-dns
+          ports:
+            - {port: 53, protocol: UDP}
+            - {port: 53, protocol: TCP}
+            - {port: 5353, protocol: UDP}
+            - {port: 5353, protocol: TCP}
+        # Git-Server. Bei mehreren Adressen je einen ipBlock ergänzen. Läuft er im selben Cluster, statt ipBlock seine Pods
+        # angeben wie beim Modell-Gateway unten.
+        - to:
+            - ipBlock:
+                cidr: "<ip-des-git-servers>/32"
+          ports:
+            - {port: 443, protocol: TCP}
+        # Modell-Gateway. Läuft es im selben Cluster, statt ipBlock seine Pods angeben (Port des Pods, nicht des Service):
+        #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <namespace>}}
+        #     podSelector: {matchLabels: {app: <gateway>}}
+        - to:
+            - ipBlock:
+                cidr: "<ip-des-modell-gateways>/32"
+          ports:
+            - {port: 443, protocol: TCP}
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    data:
+      # Freigegebene Git-Server, nur https:// und ohne Pfad, mehrere durch Leerzeichen getrennt
+      KIKOKON_WORKER_GIT_HOSTS: "https://git.example.org"
+      # Ordner für Klone auf dem Datenträger. Derselbe Wert steht als WORKER_REPOS_BASE_DIR in kikokon-config
+      # und als Repo-Wurzel beim Worker in KIKokon.
+      KIKOKON_WORKER_REPO_ROOTS: "/work/repos"
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: kikokon-worker-${WORKER}-providers
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    data:
+      # Modell-Gateway der Organisation. api_key_env nennt nur den Namen des Schlüssels aus dem Secret unten.
+      providers.json: |
+        {"providers": [{
+          "id": "gateway",
+          "base_url": "https://litellm.example.org/v1",
+          "api_key_env": "MODELL_SCHLUESSEL",
+          "models": ["<standard-modell>"]
+        }]}
+  - apiVersion: v1
+    kind: Secret
+    metadata:
+      name: kikokon-worker-${WORKER}
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: kikokon-worker-${WORKER}
+    type: Opaque
+    stringData:
+      # Je Worker ein eigener Zufallswert: openssl rand -hex 32. Denselben Wert beim Worker in KIKokon eintragen.
+      KIKOKON_WORKER_TOKEN: "<worker-token>"
+      # Konto, das nur in die nötigen Repositories schreiben darf
+      KIKOKON_WORKER_GIT_USER: "<git-konto>"
+      KIKOKON_WORKER_GIT_TOKEN: "<git-token>"
+      # Weitere Schlüssel nur aufnehmen, wenn providers.json sie als api_key_env nennt. Andere Werte könnten Jobs lesen.
+      MODELL_SCHLUESSEL: "<schluessel-des-modell-gateways>"

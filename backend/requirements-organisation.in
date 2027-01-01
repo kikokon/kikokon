@@ -1,0 +1,6 @@
+# Seit TW-497 enthält requirements.txt den PostgreSQL-Treiber; dieses Lockfile ist damit inhaltsgleich
+# mit requirements.lock und bleibt nur für bestehende Build-Aufrufe
+# (--build-arg BACKEND_REQUIREMENTS=requirements-organisation.lock) erhalten.
+# TW-525: Kein "-c requirements.lock" in dieser Datei (GitHubs Abhängigkeitsgraph wertet sie ohne
+# Nachbardateien aus); der Constraint wird beim Compile-Aufruf per --constraint übergeben (README.de.md).
+-r requirements.txt

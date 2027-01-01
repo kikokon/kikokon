@@ -6,9 +6,11 @@ KIKokon wird in einem privaten Repository entwickelt. Das öffentliche Repositor
 
 ## Wer was baut
 
-- Im öffentlichen Repository prüft pr-check.yml Pull-Requests, auch aus Forks:
+- Im öffentlichen Repository prüft [pr-check.yml](../../.github/workflows/pr-check.yml) Pull-Requests, auch aus Forks:
   Sign-off, Backend und Frontend, ohne Zugriff auf Geheimnisse.
-- `.github/workflows/release-images.yml` baut die öffentlichen Images bei jedem Versions-Tag.
+- `.github/workflows/release-images.yml` baut die öffentlichen Images bei jedem Versions-Tag: Backend, Frontend und das
+  schlanke Worker-Image. Jedes hat einen eigenen Job, ein Fehler hält die anderen nicht auf. Ein neues Paket ist auf ghcr.io
+  zuerst privat und muss dort einmal von Hand öffentlich gestellt werden. Das Worker-Image mit Claude Code wird nie veröffentlicht.
 - Gemergt wird im privaten Repository. Wie fremde Pull-Requests dorthin kommen, steht unter
   [Beiträge übernehmen](beitraege-uebernehmen.md).
 

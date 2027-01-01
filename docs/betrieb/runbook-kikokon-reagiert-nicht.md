@@ -1,7 +1,7 @@
 # KIKokon reagiert nicht – was tun
 
 Für den Betrieb. Vorwissen über KIKokon ist nicht nötig, ein Zugang zur Konsole des Docker-Rechners oder zu Portainer schon.
-Einrichtung und Einstellungen: deploy/waechter.
+Einrichtung und Einstellungen: [deploy/waechter](https://github.com/kikokon/kikokon/blob/main/deploy/waechter/README.md).
 
 ## Zuerst prüfen
 
@@ -371,15 +371,41 @@ gzip /var/log/kikokon/doctor-$(date +%F).jsonl
 kikokon doctor check
 ```
 
+<a id="programm-aktualisieren"></a>
+## Programm kikokon ist veraltet
+
+Der Hinweis `programm` in `kikokon doctor check` ist keine Störung. Das Programm auf dem Docker-Rechner weicht von dem im
+Wächter-Container ab, der meist automatisch aktualisiert wird. Bei einer laufenden Störung zuerst diese beheben.
+
+```bash
+sudo sh -c 'set -a; . /etc/kikokon/doctor.env; kikokon doctor update --dry-run'   # nur anzeigen
+sudo sh -c 'set -a; . /etc/kikokon/doctor.env; kikokon doctor update'
+```
+
+Ist das Programm im Wächter das ältere, zuerst den Wächter aktualisieren. Startet das neue Programm auf dem Rechner nicht, bleibt
+das alte. Ist Docker über das Netz angebunden, lehnt `update` ab und nennt den Weg von Hand. Läuft
+Docker oder Podman ohne root, `update` ohne `sudo` als dessen Benutzer aufrufen, mit dem Programm in seinem eigenen Ordner
+(`~/.local/bin/kikokon`). Zurück zum bisherigen Programm:
+
+```bash
+sudo mv -f /usr/local/bin/kikokon.alt /usr/local/bin/kikokon
+```
+
+„Nicht vergleichbar“: Der Wächter-Container fehlt, steht oder heißt anders (`KIKOKON_WAECHTER_CONTAINER`), oder der Zugriff auf
+Docker fehlt oder dauert zu lange (`KIKOKON_TIMEOUT_SECONDS`). Ohne Wächter kann der Hinweis stehen bleiben.
+
 <a id="konfiguration"></a>
 ## „Nicht konfiguriert“
 
 Die genannte Variable ist nicht gesetzt. Auf dem Docker-Rechner zuerst `/etc/kikokon/doctor.env` laden (siehe oben), sonst die
-Einstellungen ergänzen.
+[Einstellungen](https://github.com/kikokon/kikokon/blob/main/deploy/waechter/README.md#einstellungen) ergänzen.
 
 Bei `secrets_key` den Schlüssel im Backend prüfen. Im Profil `organisation` muss die Datei aus
 `KIKOKON_SECRETS_KEY_FILE` lesbar sein. Den vorhandenen Schlüssel verwenden, damit verschlüsselte Einstellungen
 weiter lesbar bleiben. `check` zeigt nur an, ob ein Schlüssel vorhanden ist.
+
+Bei „Worker-Token passt nicht“ oder „Token passt nicht: 1“ läuft der Worker, lehnt KIKokon aber ab. In den Einstellungen unter Worker-Verwaltung das
+Token eintragen, das am Worker hinterlegt ist.
 
 <a id="alarme"></a>
 ## Alarme
@@ -392,10 +418,37 @@ weiter lesbar bleiben. `check` zeigt nur an, ob ein Schlüssel vorhanden ist.
 | `KIKokonContainerLaeuftNicht` | ein erwarteter Container steht seit 2 Minuten | [Container](#container) |
 | `KIKokonContainerInstabil` | mindestens 4 Wechsel in 30 Minuten | [Container](#container) |
 | `KIKokonProtokollVolumeVoll` | über 85 % belegt | [Speicherplatz](#speicherplatz) |
-| `KIKokonWorkerOffline` | der Worker ist seit 15 Minuten offline | [Backend](#backend), [Worker-Starts sperren](#worker) |
+| `KIKokonWorkerOffline` | der einzige Worker ist seit 15 Minuten offline | [Backend](#backend), [Worker-Starts sperren](#worker) |
+| `KIKokonWorkerFehlen` | bei mehreren Workern fehlt seit 15 Minuten mindestens einer; schlafende und absichtlich ausgeschaltete zählen nicht | [Worker und Warteschlange](#worker-warteschlange) |
 | `KIKokonKILaufZuLang` | der älteste laufende KI-Lauf dauert länger als 2 Stunden | [Hängende Läufe](#runs) |
+| `KIKokonWorkerNichtErreichbar` | der genannte Worker ist seit 10 Minuten durchgehend unerreichbar und hat währenddessen wartende oder offene Jobs | [Worker und Warteschlange](#worker-warteschlange) |
+| `KIKokonDauerhafterWorkerAusgefallen` | der genannte Worker läuft laut Einstellung dauerhaft und ist seit 5 Minuten durchgehend unerreichbar, auch ohne Jobs | [Worker und Warteschlange](#worker-warteschlange) |
+| `KIKokonWarteschlangeZuLang` | die Zahl aller wartenden Jobs überschreitet den Grenzwert | [Worker und Warteschlange](#worker-warteschlange) |
+| `KIKokonWarteschlangeZuAlt` | der älteste wartende Job überschreitet die zulässige Wartezeit | [Worker und Warteschlange](#worker-warteschlange) |
 | `KIKokonQuelleFehlt` | der Wächter bekommt von einer eingerichteten Quelle keine Werte | [Alarm bleibt aus](#alarm-bleibt-aus) |
 | `KIKokonWaechterFehlt` | der Wächter selbst antwortet nicht | [Alarm bleibt aus](#alarm-bleibt-aus) |
+
+<a id="worker-warteschlange"></a>
+## Worker und Warteschlange prüfen
+
+1. In der Übersicht der Automatikläufe die wartenden Jobs und ihre Zuordnung prüfen. Die beiden
+   Warteschlangenalarme zählen auch Jobs ohne Worker. Bei solchen Jobs prüfen, ob ein Worker
+   für das Projekt freigegeben ist und die benötigte Fähigkeit anbietet.
+2. Beim genannten Worker im Dashboard „KI-Läufe“ die offenen Jobs, freien Plätze und Weckversuche
+   prüfen. Ein Worker ohne Arbeit darf schlafen. Bei offener Arbeit prüfen, ob der Rechner aufwacht
+   und der Worker-Dienst erreichbar ist. Vor einem Eingriff klären, ob der Job noch läuft.
+3. Bei `KIKokonDauerhafterWorkerAusgefallen` ist der Ausfall selbst der Fehler. Prüfen, ob der Worker-Dienst
+   oder Pod läuft, das Backend ihn im Netz erreicht, seine Adresse freigegeben und sein Token lesbar ist.
+   KIKokon weckt solche Worker nicht. Darf der Worker doch schlafen, in der Worker-Verwaltung
+   **Läuft dauerhaft** ausschalten. Soll er für eine Weile weg sein, dort **Ausschalten** wählen, dann
+   bleibt der Alarm aus.
+4. Meldet `kikokon doctor check` „Worker erreichbar: 1 von 2, …, fehlend: 1“ oder kommt `KIKokonWorkerFehlen`, zeigt die
+   Worker-Verwaltung in den Einstellungen, welcher Worker nicht antwortet. Die Meldung nennt absichtlich nur Zahlen.
+   Schlafende Worker ohne Arbeit und absichtlich ausgeschaltete stehen unter „schlafend oder aus“ und sind keine Störung.
+   Wartet ein Lauf und kein passender Worker antwortet, zählen alle passenden als fehlend: Es genügt, einen davon zu starten.
+   Ein Worker, der gerade für neue Arbeit aufwacht, kann kurz als fehlend zählen: nach einigen Minuten erneut prüfen.
+5. Fehlen die Werte, in Prometheus den Abruf von `/api/v1/metrics` im Job `kikokon-ki` prüfen.
+   Für die Warteschlangenalarme zusätzlich die Grenzwerte in `worker.rules.yml` prüfen.
 
 <a id="alarm-bleibt-aus"></a>
 ## Alarm bleibt aus

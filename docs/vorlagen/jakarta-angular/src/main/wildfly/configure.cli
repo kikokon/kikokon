@@ -1,0 +1,14 @@
+# Läuft beim Image-Build (embed-server). Zugangsdaten stehen nie im Image:
+# WildFly löst APP_DB_URL, APP_DB_USER und APP_DB_PASSWORD erst beim Start aus der Stage-Umgebung auf.
+embed-server --std-out=echo --server-config=standalone.xml
+
+# ROOT.war übernimmt "/"; die Willkommensseite von WildFly würde sonst kollidieren.
+/subsystem=undertow/server=default-server/host=default-host/location=\/:remove
+
+/subsystem=datasources/jdbc-driver=oracle:add(driver-name=oracle, driver-module-name=com.oracle.ojdbc, driver-class-name=oracle.jdbc.OracleDriver, driver-xa-datasource-class-name=oracle.jdbc.xa.client.OracleXADataSource)
+
+# min-pool-size=0: kein Verbindungsaufbau beim Start, das Image startet auch ohne Datenbank.
+# Platzhalter für APP_DB_USER/APP_DB_PASSWORD, weil WildFly leere Werte ablehnt (AppDS und ROOT.war fielen sonst aus).
+data-source add --name=AppDS --jndi-name=java:jboss/datasources/AppDS --driver-name=oracle --connection-url="${env.APP_DB_URL:jdbc:oracle:thin:@//db-nicht-konfiguriert:1521/FREEPDB1}" --user-name="${env.APP_DB_USER:nicht-konfiguriert}" --password="${env.APP_DB_PASSWORD:nicht-konfiguriert}" --min-pool-size=0 --max-pool-size=10 --validate-on-match=true --valid-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.oracle.OracleValidConnectionChecker --exception-sorter-class-name=org.jboss.jca.adapters.jdbc.extensions.oracle.OracleExceptionSorter --stale-connection-checker-class-name=org.jboss.jca.adapters.jdbc.extensions.oracle.OracleStaleConnectionChecker
+
+stop-embedded-server

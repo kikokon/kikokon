@@ -1,0 +1,9 @@
+# Als worker.rules.yml übernehmen und die Beispielwerte anpassen.
+# Je Grenzwert genau eine Zeitreihe für alle beobachteten Backends.
+groups:
+  - name: kikokon-worker-grenzwerte
+    rules:
+      - record: kikokon_queue_length_limit
+        expr: vector(10)
+      - record: kikokon_queue_oldest_age_limit_seconds
+        expr: vector(900)

@@ -1,0 +1,153 @@
+# Alarmregeln für KIKokon. Grenzwerte der Warteschlange siehe worker.rules.yml.example.
+# Fehlt eine Quelle, fehlen auch ihre Werte: Eine nicht eingerichtete Quelle löst deshalb nie einen Alarm aus.
+# Für OpenShift siehe README.md (PrometheusRule).
+
+groups:
+  - name: kikokon
+    rules:
+      - alert: KIKokonBackendAntwortetNicht
+        expr: kikokon_health_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Das Backend von KIKokon antwortet seit 2 Minuten nicht.
+          runbook: runbook-kikokon-reagiert-nicht.md#backend
+
+      - alert: KIKokonDatenbankAntwortetNicht
+        expr: kikokon_database_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Die Datenbank von KIKokon antwortet seit 2 Minuten nicht.
+          runbook: runbook-kikokon-reagiert-nicht.md#datenbank
+
+      - alert: KIKokonOberflaecheAntwortetNicht
+        expr: kikokon_ui_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Die Oberfläche von KIKokon antwortet seit 2 Minuten nicht.
+          runbook: runbook-kikokon-reagiert-nicht.md#oberflaeche
+
+      - alert: KIKokonContainerLaeuftNicht
+        expr: kikokon_container_running{expected="true"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Der Container {{ $labels.container }} läuft seit 2 Minuten nicht."
+          runbook: runbook-kikokon-reagiert-nicht.md#container
+
+      # Eine Neustartschleife läuft zwischendurch immer kurz. Ein Update ergibt höchstens 2 Wechsel.
+      - alert: KIKokonContainerInstabil
+        expr: changes(kikokon_container_running{expected="true"}[30m]) >= 4
+        labels:
+          severity: warning
+        annotations:
+          summary: "Der Container {{ $labels.container }} startet immer wieder neu."
+          runbook: runbook-kikokon-reagiert-nicht.md#container
+
+      - alert: KIKokonProtokollVolumeVoll
+        expr: 1 - kikokon_log_volume_free_bytes / kikokon_log_volume_size_bytes > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Das Dateisystem mit dem Protokoll von kikokon doctor ist zu mehr als 85 % belegt.
+          runbook: runbook-kikokon-reagiert-nicht.md#speicherplatz
+
+      # Kurze Unterbrechungen beim Neustart des Workers abwarten. Bei deaktiviertem oder unbekanntem Worker fehlt der Online-Wert.
+      # Der Wert gilt nur für den ersten Worker. Ab zwei Workern meldet KIKokonWorkerFehlen.
+      - alert: KIKokonWorkerOffline
+        expr: |
+          kikokon_worker_online == 0
+          and ignoring(source) kikokon_source_available{source="health"} == 1
+          unless kikokon_workers_configured > 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Der Worker ist seit 15 Minuten offline.
+          runbook: runbook-kikokon-reagiert-nicht.md#backend
+
+      # Schlafende und absichtlich ausgeschaltete Worker zählen nicht. Ältere Backends liefern die Zahlen nicht.
+      - alert: KIKokonWorkerFehlen
+        expr: |
+          kikokon_workers_configured - kikokon_workers_reachable - kikokon_workers_sleeping > 0
+          and kikokon_workers_configured > 1
+          and ignoring(source) kikokon_source_available{source="health"} == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Nicht erreichbare Worker seit 15 Minuten: {{ $value }}."
+          runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+      # Das Alter enthält bereits die Laufzeit. Beim ersten Messwert über zwei Stunden (7200 Sekunden) melden.
+      - alert: KIKokonKILaufZuLang
+        expr: kikokon_oldest_run_age_seconds > 7200 and ignoring(source) kikokon_source_available{source="health"} == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: Ein KI-Lauf dauert länger als 2 Stunden.
+          runbook: runbook-kikokon-reagiert-nicht.md#runs
+
+      # Dem Worker nach dem Jobstart Zeit zum Aufwachen geben.
+      - alert: KIKokonWorkerNichtErreichbar
+        expr: |
+          kikokon_worker_up == 0
+          and (kikokon_worker_queue_length > 0 or kikokon_worker_jobs_running > 0)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker {{ $labels.worker }} ist trotz offener Arbeit nicht erreichbar."
+          runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+      # Nur Worker mit dem Schalter „Läuft dauerhaft“, auch ohne Arbeit. Neustart und Update abwarten.
+      - alert: KIKokonDauerhafterWorkerAusgefallen
+        expr: kikokon_worker_up == 0 and kikokon_worker_always_on == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Der dauerhaft laufende Worker {{ $labels.worker }} ist seit 5 Minuten nicht erreichbar."
+          runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+      # Die Gesamtwerte enthalten auch Jobs, die noch keinem Worker zugeteilt sind.
+      - alert: KIKokonWarteschlangeZuLang
+        expr: kikokon_queue_length > on() group_left kikokon_queue_length_limit
+        labels:
+          severity: warning
+        annotations:
+          summary: "In der Warteschlange warten {{ $value }} Jobs."
+          runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+      - alert: KIKokonWarteschlangeZuAlt
+        expr: kikokon_queue_oldest_age_seconds > on() group_left kikokon_queue_oldest_age_limit_seconds
+        labels:
+          severity: warning
+        annotations:
+          summary: "Der älteste Job wartet seit {{ $value }} Sekunden."
+          runbook: runbook-kikokon-reagiert-nicht.md#worker-warteschlange
+
+      - alert: KIKokonQuelleFehlt
+        expr: kikokon_source_configured == 1 and kikokon_source_available == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Der Wächter bekommt seit 10 Minuten keine Werte von der Quelle {{ $labels.source }}."
+          runbook: runbook-kikokon-reagiert-nicht.md#alarm-bleibt-aus
+
+      - alert: KIKokonWaechterFehlt
+        expr: up{job="kikokon-waechter"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Der Wächter antwortet seit 5 Minuten nicht, KIKokon wird nicht überwacht.
+          runbook: runbook-kikokon-reagiert-nicht.md#alarm-bleibt-aus

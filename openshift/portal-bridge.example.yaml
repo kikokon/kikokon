@@ -1,0 +1,213 @@
+# KIKokon – Vorlage für die Brücke zu einem Portal im PVP-R-Profil (TW-830)
+#
+# Nur nötig, wenn ein Portal die Anmeldung übernimmt und X-PVP-Kopfzeilen sendet. Schritte und Bedeutung aller Werte:
+# docs/installation/organisation.md, Abschnitt 8. Vorher den Anmelde-Proxy nach openshift/README.md einrichten.
+#   1. Außerhalb des Git-Repositories kopieren, <...> und example.org durch eigene Werte ersetzen.
+#   2. Secret und ConfigMap mit den Zertifikaten anlegen:
+#      oc create secret tls kikokon-portal-tls --cert=<zertifikat-der-bruecke> --key=<schluessel-der-bruecke>
+#      oc create configmap kikokon-portal-ca --from-file=ca.crt=<ca-der-portal-zertifikate>
+#   3. Anwenden und danach die bisherige Route löschen: oc delete route kikokon
+#
+# Mit festen Adressen statt Client-Zertifikat siehe Abschnitt 8, „Feste Adressen auf OpenShift“.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kikokon-portal-bridge
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: portal-bridge
+data:
+  KIKOKON_PORTAL_UPSTREAM: "http://kikokon-frontend:8080"
+  KIKOKON_PORTAL_SECRET_FILE: "/var/run/secrets/kikokon-proxy/proxy-secret"
+  KIKOKON_PORTAL_TLS_CERT_FILE: "/var/run/secrets/kikokon-portal/tls.crt"
+  KIKOKON_PORTAL_TLS_KEY_FILE: "/var/run/secrets/kikokon-portal/tls.key"
+  KIKOKON_PORTAL_CLIENT_CA_FILE: "/var/run/kikokon-portal-ca/ca.crt"
+  # Vollständiger Name im Zertifikat des Portals, mehrere durch Semikolon getrennt
+  KIKOKON_PORTAL_CLIENT_NAMES: "CN=portal.example.org,O=Beispiel,C=AT"
+  KIKOKON_PORTAL_LOGOUT_PATH: "/pvp/LOGOUT"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kikokon-portal-bridge
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: portal-bridge
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: portal-bridge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: portal-bridge
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: portal-bridge
+          image: ${KIKOKON_IMAGE_REGISTRY}/kikokon-frontend:${KIKOKON_IMAGE_TAG}
+          imagePullPolicy: Always
+          command: ["/portal-bridge.sh"]
+          envFrom:
+            - configMapRef:
+                name: kikokon-portal-bridge
+          env:
+            # Derselbe Unterpfad wie im Frontend, aus config-secrets.yaml
+            - name: KIKOKON_BASE_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: kikokon-config
+                  key: KIKOKON_BASE_PATH
+                  optional: true
+          ports:
+            - containerPort: 8443
+              protocol: TCP
+          # Ohne Portal-Zertifikat ist keine HTTP-Prüfung möglich, deshalb nur der Port
+          livenessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            initialDelaySeconds: 3
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "32Mi"
+            limits:
+              cpu: "500m"
+              memory: "128Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: work
+              mountPath: /tmp
+            - name: proxy-secret
+              mountPath: /var/run/secrets/kikokon-proxy
+              readOnly: true
+            - name: portal-tls
+              mountPath: /var/run/secrets/kikokon-portal
+              readOnly: true
+            - name: portal-ca
+              mountPath: /var/run/kikokon-portal-ca
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: proxy-secret
+          secret:
+            secretName: kikokon-proxy-secret
+        - name: portal-tls
+          secret:
+            secretName: kikokon-portal-tls
+        - name: portal-ca
+          configMap:
+            name: kikokon-portal-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kikokon-portal-bridge
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: portal-bridge
+spec:
+  ports:
+    - port: 8443
+      targetPort: 8443
+      protocol: TCP
+      name: https
+  selector:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: portal-bridge
+---
+# passthrough: Der Router reicht die Verbindung unverändert weiter, nur so sieht die Brücke das Zertifikat des Portals.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: kikokon-portal
+  labels:
+    app.kubernetes.io/name: kikokon
+  annotations:
+    haproxy.router.openshift.io/timeout: 180s
+spec:
+  # Zieladresse, unter der das Portal die Brücke aufruft, nicht die Adresse im Browser
+  host: kikokon.example.org
+  to:
+    kind: Service
+    name: kikokon-portal-bridge
+    weight: 100
+  port:
+    targetPort: https
+  tls:
+    termination: passthrough
+---
+# Das Frontend nimmt nur noch Verbindungen der Brücke und des Wächters an.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kikokon-frontend-only-bridge
+  labels:
+    app.kubernetes.io/name: kikokon
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: frontend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kikokon
+              app.kubernetes.io/component: portal-bridge
+        # Wächter aus waechter.example.yaml, er ruft nur die Startseite ab
+        - podSelector:
+            matchLabels:
+              app: kikokon-waechter
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+# Das Backend nimmt nur Verbindungen des Frontends und eingetragener Dienste an.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kikokon-backend-only-known-services
+  labels:
+    app.kubernetes.io/name: kikokon
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: backend
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kikokon
+              app.kubernetes.io/component: frontend
+        - podSelector:
+            matchLabels:
+              app: kikokon-waechter
+        # Weitere Dienste einzeln eintragen, z. B. KEDA für das Skalieren der Worker, Prometheus oder eine CI mit API-Token:
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: openshift-keda
+      ports:
+        - port: 8000
+          protocol: TCP

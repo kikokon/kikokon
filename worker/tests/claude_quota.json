@@ -1,0 +1,59 @@
+{
+  "reported_at": 1798620000,
+  "cases": [
+    {
+      "name": "erschöpftes 5-Stunden-Fenster ohne Prozentwert, Kontoangaben entfallen",
+      "events": [
+        {"type": "rate_limit_event", "accountId": "konto-geheim", "rate_limit_info": {"status": "rejected", "resetsAt": 1798630380, "rateLimitType": "five_hour", "utilization": 0.97, "email": "po-test@example.org"}}
+      ],
+      "quota": [{"cli": "claude", "windows": [
+        {"window_minutes": 300, "status": "exhausted", "used_percent": null, "resets_at": 1798630380, "reported_at": 1798620000}
+      ]}]
+    },
+    {
+      "name": "je Fenster gilt die letzte Meldung",
+      "events": [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1799217180, "rateLimitType": "seven_day"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1798630380, "rateLimitType": "five_hour"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1798630380, "rateLimitType": "five_hour"}}
+      ],
+      "quota": [{"cli": "claude", "windows": [
+        {"window_minutes": 300, "status": "ok", "used_percent": null, "resets_at": 1798630380, "reported_at": 1798620000},
+        {"window_minutes": 10080, "status": "ok", "used_percent": null, "resets_at": 1799217180, "reported_at": 1798620000}
+      ]}]
+    },
+    {
+      "name": "Unbekanntes und Unplausibles gilt als nicht gemeldet",
+      "events": [
+        {"type": "rate_limit_event"},
+        {"type": "rate_limit_event", "rate_limit_info": "rejected"},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "neu", "resetsAt": 1798630380, "rateLimitType": "five_hour"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1798630380, "rateLimitType": "neu"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": "1798630380", "rateLimitType": "five_hour"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": true, "rateLimitType": "five_hour"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}}
+      ],
+      "quota": []
+    },
+    {
+      "name": "vergangene Rücksetzzeit",
+      "events": [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1798620000, "rateLimitType": "five_hour"}}
+      ],
+      "quota": []
+    },
+    {
+      "name": "Rücksetzzeit weit hinter dem Ende des Fensters",
+      "events": [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1798641601, "rateLimitType": "five_hour"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 9223372036854775807, "rateLimitType": "seven_day"}}
+      ],
+      "quota": []
+    },
+    {
+      "name": "Lauf ohne Meldung",
+      "events": [{"type": "result", "is_error": false, "result": "Fertig."}],
+      "quota": []
+    }
+  ]
+}

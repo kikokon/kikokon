@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  # TW-491: Name des Daten-PVC bleibt unverändert (bestehende Daten; keine Umbenennung ohne Datenübernahme).
+  name: threadweaver-data-pvc
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: backend-storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kikokon-backend
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: backend
+spec:
+  # Genau ein Pod: SQLite verträgt keine zwei Schreiber. Mehrere Pods sind auch mit PostgreSQL nicht geprüft.
+  replicas: 1
+  # Länger als die 10 Minuten der startupProbe, damit auch das Laden des Images hineinpasst.
+  progressDeadlineSeconds: 900
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kikokon
+      app.kubernetes.io/component: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kikokon
+        app.kubernetes.io/component: backend
+    spec:
+      containers:
+        - name: backend
+          image: ${KIKOKON_IMAGE_REGISTRY}/kikokon-backend:${KIKOKON_IMAGE_TAG}
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: kikokon-config
+            - secretRef:
+                name: kikokon-secrets
+            # Nur für das automatische Skalieren der Worker (scaling-secret.example.yaml). Darf fehlen.
+            - secretRef:
+                name: kikokon-scaling
+                optional: true
+          # Ohne Host-Header schickt das kubelet die Pod-Adresse, die Django mit HTTP 400 ablehnt.
+          # Der Wert muss in DJANGO_ALLOWED_HOSTS stehen (config-secrets.example.yaml); beide nur gemeinsam ändern.
+          # Der erste Start legt die Datenbank an und darf bis zu 10 Minuten dauern.
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: kikokon-backend
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: kikokon-backend
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health/ready
+              port: 8000
+              httpHeaders:
+                - name: Host
+                  value: kikokon-backend
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1536Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: storage-data
+              mountPath: /app/data
+            - name: secrets-box-key
+              mountPath: /var/run/secrets/kikokon
+              readOnly: true
+            - name: proxy-secret
+              mountPath: /var/run/secrets/kikokon-proxy
+              readOnly: true
+      volumes:
+        - name: storage-data
+          persistentVolumeClaim:
+            claimName: threadweaver-data-pvc
+        - name: secrets-box-key
+          secret:
+            secretName: kikokon-box-key
+            defaultMode: 0400
+        # Geheimnis des Anmelde-Proxys. Ohne Proxy darf das Secret fehlen.
+        - name: proxy-secret
+          secret:
+            secretName: kikokon-proxy-secret
+            defaultMode: 0400
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kikokon-backend
+  labels:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: backend
+spec:
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: kikokon
+    app.kubernetes.io/component: backend

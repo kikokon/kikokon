@@ -1,0 +1,38 @@
+# Beispiel-Bündel für den Import von Design Guides und Umsetzungsvorlagen (TW-429)
+#
+# Verwendung:
+#   python manage.py import_design_guides docs/vorlagen/design-guides.example.yaml
+#   oder per API: POST /api/v1/projects/design-guides/import-file
+#
+# Alle Adressen und Bezeichnungen in dieser Datei sind neutrale Platzhalter (example.org).
+
+design_guides:
+  - name: "Beispiel-Designsystem"
+    description: "Neutrales Beispiel-Designsystem mit Basisfarben, Typografie und Abstandsregeln für Web-Anwendungen."
+    penpot_ref: "https://design.example.org/example-system"
+    tokens_version: "1.0.0"
+    tokens_filename: "example-tokens.json"
+    tokens_json:
+      color:
+        primary:
+          $value: "#1d4ed8"
+        surface:
+          $value: "#ffffff"
+        text:
+          $value: "#1f2937"
+      radius:
+        md:
+          $value: "6px"
+
+implementation_templates:
+  - name: "Beispiel-Vorlage (Web-UI)"
+    description: "Neutrale Umsetzungsvorlage für Web-Oberflächen auf Basis des Beispiel-Designsystems."
+    design_guide: "Beispiel-Designsystem"
+    dummy_profile: "WEB_MOCK"
+    technology: "react-primereact"
+    git_url: "https://git.example.org/example-org/ui-vorlage.git"
+    template_path: "docs/design"
+    skill_id: "none"
+    component_library: "PrimeReact"
+    pinned_commit: ""
+    status: "DRAFT"

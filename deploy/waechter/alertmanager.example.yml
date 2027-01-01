@@ -1,0 +1,37 @@
+# Vorlage: als alertmanager.yml nach KIKOKON_ALERTMANAGER_DIR kopieren und einen Empfänger einrichten.
+# Zugangsdaten stehen nur in Dateien daneben, nie hier. Sie müssen für den Benutzer im Container (65534) lesbar sein.
+
+route:
+  receiver: ntfy
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  # ntfy versteht Alarme direkt, eine Brücke ist nicht nötig (Vorlage "alertmanager" in ntfy).
+  - name: ntfy
+    webhook_configs:
+      # Inhalt der Datei: https://ntfy.example.org/THEMA?template=alertmanager
+      - url_file: /etc/alertmanager/ntfy-url
+        # Für geschützte Themen: Datei nur mit dem Zugriffstoken anlegen und die drei Zeilen einschalten
+        # http_config:
+        #   authorization:
+        #     credentials_file: /etc/alertmanager/ntfy-token
+
+  # Alternative per E-Mail: oben receiver: mail eintragen
+  - name: mail
+    email_configs:
+      - to: betrieb@example.org
+        from: kikokon@example.org
+        smarthost: smtp.example.org:587
+        auth_username: kikokon@example.org
+        auth_password_file: /etc/alertmanager/smtp-passwort
+        send_resolved: true
+
+# Antwortet das Backend nicht, sind Folgealarme zur selben Ursache überflüssig.
+inhibit_rules:
+  - source_matchers: [alertname = KIKokonContainerLaeuftNicht, container = kikokon-backend]
+    target_matchers: [alertname = KIKokonBackendAntwortetNicht]
+  - source_matchers: [alertname = KIKokonContainerLaeuftNicht, container = kikokon-frontend]
+    target_matchers: [alertname = KIKokonOberflaecheAntwortetNicht]

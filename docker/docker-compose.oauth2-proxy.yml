@@ -1,0 +1,78 @@
+# Ergänzung mit oauth2-proxy als Anmelde-Proxy (TW-795), immer zusammen mit docker-compose.login-proxy.yml:
+#   docker compose --env-file .env -f docker/docker-compose.yml -f docker/docker-compose.login-proxy.yml \
+#     -f docker/docker-compose.oauth2-proxy.yml up -d
+# Im Profil organisation zusätzlich -f docker/docker-compose.organisation.yml, sonst startet das Backend nicht.
+# Schritte für Keycloak, Entra ID und Portale mit OIDC: docs/installation/organisation.md, Abschnitt 10.
+services:
+  login-proxy:
+    # Version und oauth2-proxy.yaml nur gemeinsam wechseln, danach docker/oauth2-proxy-probe.sh ausführen
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    container_name: kikokon-login-proxy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--alpha-config=/etc/oauth2-proxy.yaml"]
+    environment:
+      # Anmeldedienst
+      KIKOKON_LOGIN_UPSTREAM: http://frontend:80
+      KIKOKON_LOGIN_ISSUER: ${KIKOKON_LOGIN_ISSUER:?Bitte KIKOKON_LOGIN_ISSUER setzen}
+      KIKOKON_LOGIN_CLIENT_ID: ${KIKOKON_LOGIN_CLIENT_ID:?Bitte KIKOKON_LOGIN_CLIENT_ID setzen}
+      KIKOKON_LOGIN_CLIENT_SECRET_FILE: /run/secrets/kikokon_login_client_secret
+      KIKOKON_LOGIN_PROXY_SECRET_FILE: /run/secrets/kikokon_proxy_secret
+      # Abweichende Angaben im id_token. Leer: Standard aus oauth2-proxy.yaml
+      KIKOKON_LOGIN_SCOPE: ${KIKOKON_LOGIN_SCOPE:-}
+      KIKOKON_LOGIN_CLAIM_USER: ${KIKOKON_LOGIN_CLAIM_USER:-}
+      KIKOKON_LOGIN_CLAIM_SUBJECT: ${KIKOKON_LOGIN_CLAIM_SUBJECT:-}
+      KIKOKON_LOGIN_CLAIM_GROUPS: ${KIKOKON_LOGIN_CLAIM_GROUPS:-}
+      KIKOKON_LOGIN_CLAIM_EMAIL: ${KIKOKON_LOGIN_CLAIM_EMAIL:-}
+      KIKOKON_LOGIN_CLAIM_NAME: ${KIKOKON_LOGIN_CLAIM_NAME:-}
+      KIKOKON_LOGIN_CLAIM_LAST_NAME: ${KIKOKON_LOGIN_CLAIM_LAST_NAME:-}
+      KIKOKON_LOGIN_CLAIM_PARTICIPANT: ${KIKOKON_LOGIN_CLAIM_PARTICIPANT:-}
+      # Adresse im Browser, darauf endet auch die Rücksprungadresse beim Anmeldedienst.
+      # KIKOKON_BASE_PATH ist der Unterpfad (Abschnitt 11), hier immer ohne Schrägstrich am Ende
+      OAUTH2_PROXY_REDIRECT_URL: ${KIKOKON_LOGIN_PUBLIC_URL:?Bitte KIKOKON_LOGIN_PUBLIC_URL setzen}${KIKOKON_BASE_PATH:-}/oauth2/callback
+      OAUTH2_PROXY_PROXY_PREFIX: ${KIKOKON_BASE_PATH:-}/oauth2
+      OAUTH2_PROXY_COOKIE_PATH: ${KIKOKON_BASE_PATH:-}/
+      # Der Browser sendet das Cookie einer Installation an der Wurzel auch an den Unterpfad. Deshalb heißt es hier anders,
+      # sonst gälte dort deren Sitzung, spätestens nach „Abmelden“.
+      OAUTH2_PROXY_COOKIE_NAME: _oauth2_proxy${KIKOKON_BASE_PATH:+_pfad}
+      OAUTH2_PROXY_COOKIE_SECRET_FILE: /run/secrets/kikokon_login_cookie_secret
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      # Nach 8 Stunden ohne Aktivität neu anmelden, die Höchstdauer legt der Anmeldedienst fest. Alle 5 Minuten holt oauth2-proxy neue Angaben, damit eine entzogene Gruppe bald wirkt.
+      # REFRESH nie abschalten: Nur dabei merkt oauth2-proxy, dass eine Anmeldung abgelaufen ist.
+      OAUTH2_PROXY_COOKIE_EXPIRE: 8h
+      OAUTH2_PROXY_COOKIE_REFRESH: 5m
+      # Wer hineindarf, entscheidet KIKokon über die Gruppen, nicht die Domäne der E-Mail
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # Nur dorthin darf „Abmelden“ weiterleiten, siehe Abschnitt 10. Leer: Die Sitzung beim Anmeldedienst bleibt bestehen.
+      OAUTH2_PROXY_WHITELIST_DOMAINS: ${KIKOKON_LOGIN_LOGOUT_DOMAIN:-}
+      # In Ausdrücken steht der Unterpfad zwischen \Q und \E: Er gilt wörtlich, ein Punkt ist also nur ein Punkt.
+      # Abgelaufene Anmeldung: 401 statt Umleitung, damit Eingaben in der Oberfläche erhalten bleiben
+      OAUTH2_PROXY_API_ROUTES: '^\Q${KIKOKON_BASE_PATH:-}\E/api/'
+      # Aufrufe ohne Browser. Jeder verlangt im Backend weiter seinen eigenen Nachweis (X-Webhook-Secret), Health enthält nur Angaben zur Installation.
+      OAUTH2_PROXY_SKIP_AUTH_ROUTES: 'GET=^\Q${KIKOKON_BASE_PATH:-}\E/api/v1/health$$,POST=^\Q${KIKOKON_BASE_PATH:-}\E/api/v1/cicd/(forgejo-webhook|job-failure|webhook)$$,POST=^\Q${KIKOKON_BASE_PATH:-}\E/api/v1/compliance/security-alerts/(ci-audit|resolve-missing)$$,POST=^\Q${KIKOKON_BASE_PATH:-}\E/api/v1/projects/sbom-(metrics|upload)$$,POST=^\Q${KIKOKON_BASE_PATH:-}\E/api/v1/servicedesk/webhook/[a-z0-9_-]+$$'
+      # Der Anmeldecode darf nicht ins Log, Personen nur, wo es nötig ist. Beim Ablauf einer Anmeldung schreibt oauth2-proxy
+      # trotzdem Kennung, E-Mail und Gruppen, das lässt sich nicht abschalten. Deshalb das Log nur kurz aufbewahren.
+      OAUTH2_PROXY_AUTH_LOGGING_FORMAT: "{{.Client}} - {{.RequestID}} - [{{.Timestamp}}] [{{.Status}}]"
+      OAUTH2_PROXY_REQUEST_LOGGING: "false"
+      OAUTH2_PROXY_SILENCE_PING_LOGGING: "true"
+    volumes:
+      - ./oauth2-proxy.yaml:/etc/oauth2-proxy.yaml:ro
+    secrets:
+      - kikokon_proxy_secret
+      - kikokon_login_client_secret
+      - kikokon_login_cookie_secret
+    ports:
+      # Davor gehört der eigene Webserver mit HTTPS
+      - "${KIKOKON_LOGIN_BIND_HOST:-127.0.0.1}:4180:4180"
+    depends_on:
+      - frontend
+
+secrets:
+  kikokon_login_client_secret:
+    file: ${KIKOKON_LOGIN_CLIENT_SECRET_SOURCE:?Bitte KIKOKON_LOGIN_CLIENT_SECRET_SOURCE setzen}
+  kikokon_login_cookie_secret:
+    file: ${KIKOKON_LOGIN_COOKIE_SECRET_SOURCE:?Bitte KIKOKON_LOGIN_COOKIE_SECRET_SOURCE setzen}

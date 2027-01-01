@@ -1,0 +1,19 @@
+{
+  "result": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "result": "Fertig.",
+    "modelUsage": {
+      "modell-a": {"inputTokens": 3208, "outputTokens": 6977, "cacheReadInputTokens": 429633, "cacheCreationInputTokens": 67285},
+      "modell-b": {"inputTokens": 3, "outputTokens": 24, "cacheReadInputTokens": 20012, "cacheCreationInputTokens": 0}
+    }
+  },
+  "expected": {
+    "input_tokens": 3211,
+    "output_tokens": 7001,
+    "cache_read_tokens": 449645,
+    "cache_write_tokens": 67285,
+    "total_tokens": 527142
+  }
+}

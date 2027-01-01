@@ -1,0 +1,45 @@
+plugins {
+    id 'war'
+}
+
+repositories {
+    mavenCentral()
+}
+
+def target = new groovy.json.JsonSlurper().parse(file('.kikokon/eap.json'))
+def tomcat = target.server == 'tomcat'
+def jakarta = !tomcat && !target.version.startsWith('7.4')
+def namespace = jakarta ? 'jakarta' : 'javax'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(target.java as int)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    if (target.java != 8) {
+        options.release = target.java as int
+    }
+    options.encoding = 'UTF-8'
+}
+
+sourceSets.main.java.setSrcDirs(["src/$namespace/java"])
+dependencies {
+    if (jakarta) {
+        compileOnly 'jakarta.platform:jakarta.jakartaee-api:10.0.0'
+        implementation 'org.primefaces:primefaces:13.0.10:jakarta'
+    } else {
+        compileOnly 'javax:javaee-api:8.0.1'
+        implementation 'org.primefaces:primefaces:13.0.10'
+    }
+    if (tomcat) {
+        runtimeOnly 'org.glassfish:javax.faces:2.3.9'
+        runtimeOnly 'org.jboss.weld.servlet:weld-servlet-shaded:3.1.9.Final'
+    }
+}
+
+tasks.named('war') {
+    archiveFileName = 'ROOT.war'
+    from("src/$namespace/webapp")
+}
