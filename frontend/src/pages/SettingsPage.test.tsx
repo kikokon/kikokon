@@ -182,6 +182,7 @@ const workers = ['A', 'B'].map((name, index) => ({
   hold_reasons: [] as { code: string; text: string; blocks_off: boolean }[],
   wol_mac: '', wol_broadcast: null, project_ids: [], access_refusal: '', token_rejected: false,
   token_set: true, token_set_at: '2026-12-01T10:00:00Z',
+  agents: index === 0 ? [{ label: 'Claude Code CLI', installed: true }, { label: 'Codex CLI', installed: false }] : [],
   capabilities: index === 0 ? ['jobs'] : [], cached_models: { cli: [{ id: 'test', label: `Modell ${name}` }] },
 }));
 
@@ -238,6 +239,12 @@ describe('Worker-Verwaltung (TW-628)', () => {
     apiMock.listWorkers.mockResolvedValueOnce([{ ...workers[0], token_rejected: true }, workers[1]]);
     renderArea('anwendung/worker');
     expect(await screen.findAllByText(/Token passt nicht/)).toHaveLength(1);
+  });
+
+  it('zeigt je Worker die gemeldeten Agenten (TW-819)', async () => {
+    renderArea('anwendung/worker');
+    expect(await screen.findByText('Agenten · Claude Code CLI · Nicht installiert: Codex CLI')).toBeInTheDocument();
+    expect(screen.getByText('Agenten · Noch nicht gemeldet')).toBeInTheDocument();
   });
 
   it('leert einen Worker erst nach Bestätigung und kehrt ohne Rückfrage zurück (TW-766)', async () => {

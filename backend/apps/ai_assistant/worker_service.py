@@ -15,6 +15,7 @@ import requests
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from ninja.errors import HttpError
 from requests.exceptions import Timeout
@@ -35,6 +36,7 @@ from apps.system_settings.models import SystemSettings, _setting_or_env
 from config.cli_adapters import (
     BUILTIN_DEFAULT_ADAPTERS,
     CLI_ADAPTER_IDS,
+    installed_agents,
     missing_capability_error,
     normalize_adapter,
     run_label,
@@ -532,6 +534,7 @@ def worker_auth_headers(extra: Optional[Dict[str, str]] = None, *, base_url: str
 
 
 CLI_WORKER_DISABLED_MESSAGE = "CLI-Worker ist im aktuellen Betriebsprofil deaktiviert."
+WAKE_PAUSED_MESSAGE = "Worker nicht erreichbar. Der letzte Weckversuch ist noch nicht lange her."
 WOL_DISABLED_MESSAGE = "Wake-on-LAN ist im aktuellen Betriebsprofil deaktiviert."
 # Eine Grenze für alle Abfragen, sonst gilt ein langsamer Worker je nach Aufrufer als erreichbar oder nicht.
 ALWAYS_ON_STATUS_TIMEOUT = 5
@@ -740,6 +743,8 @@ class WorkerService:
             unchanged: dict[str, Any] = {} if token_enc is None else {"token_enc": token_enc}
             if fields.get("reachable") and "token_rejected" not in fields:
                 unchanged["token_rejected"] = False  # Nur eine Statusantwort hebt die Ablehnung auf.
+            if fields.get("reachable") or fields.get("token_rejected"):
+                fields["wake_since"] = None  # Er antwortet wieder. Der nächste Ausfall zählt neu.
             with worker_state_write():
                 changed = Worker.objects.filter(
                     pk=self.worker_id, address=self.base_url, **unchanged,
@@ -754,7 +759,18 @@ class WorkerService:
     def _status_headers(self) -> dict[str, str]:
         return self.auth_headers({QUOTA_INTERVAL_HEADER: str(SystemSettings.codex_quota_interval())})
 
-    def _request(
+    def _request(self, method: Callable[..., requests.Response], path: str, **kwargs: Any) -> tuple[int, Any]:
+        """Einziger Weg zum Worker. Was dort etwas beginnen kann, braucht die Erlaubnis der Wartung (TW-826)."""
+        from . import maintenance
+
+        if method is requests.get or maintenance.is_harmless(path):
+            return self._send(method, path, **kwargs)
+        with maintenance.work(
+            f"Aufruf am Worker ({path})", worker_id=self.worker_id, timeout_sec=int(kwargs.get("timeout") or 0),
+        ):
+            return self._send(method, path, **kwargs)
+
+    def _send(
         self, method: Callable[..., requests.Response], path: str, *, headers: dict[str, str] | None = None, **kwargs: Any,
     ) -> tuple[int, Any]:
         if headers is None:
@@ -1004,6 +1020,7 @@ class WorkerService:
             fields["capabilities"] = (
                 [item for item in capabilities if isinstance(item, str)] if isinstance(capabilities, list) else []
             )
+            fields["agents"] = installed_agents(data)
             fields["busy_until_next_status"] = False
             fields["access_state"] = worker_access.access_state(data)
             if "models" in data or "model" not in fields["capabilities"]:
@@ -1269,8 +1286,37 @@ class WorkerService:
         return {"success": False, "is_awake": False, "agent_reachable": False,
                 "message": TOKEN_REJECTED_MESSAGE, "status": status}
 
-    def wake(self, wait_for_online: bool = True, max_wait_sec: int = 18) -> Dict[str, Any]:
-        """Weckt den Worker per Wake-on-LAN auf und wartet optional, bis der Worker-Agent antwortet."""
+    def claim_wake(self) -> bool:
+        """Belegt den nächsten automatischen Weckversuch. Nur ein Aufrufer je Worker und Weckabstand bekommt ihn.
+
+        Die Bedingung prüft die Datenbank, deshalb gilt sie auch zwischen mehreren Threads und Prozessen.
+        """
+        if self.worker_id is None:
+            return True
+        now, interval = timezone.now(), SystemSettings.worker_wake_interval()
+        try:
+            with transaction.atomic():
+                claimed = Worker.objects.filter(
+                    # Dieselbe Bedingung wie Worker.wake_paused
+                    Q(last_wake_at__isnull=True) | Q(last_wake_at__lte=now - interval) | Q(last_wake_at__gt=now + interval),
+                    pk=self.worker_id,
+                ).exclude(operating_state=Worker.OperatingState.OFF).update(
+                    last_wake_at=now, wake_since=Coalesce("wake_since", now),
+                )
+        except DatabaseError:
+            # Ohne gespeicherten Zeitpunkt weckte der nächste Aufrufer gleich noch einmal.
+            logger.warning("Weckversuch konnte nicht gespeichert werden.")
+            return False
+        return bool(claimed)
+
+    def wake(
+        self, wait_for_online: bool = True, max_wait_sec: int = 18, *, limited: bool = False,
+    ) -> Dict[str, Any]:
+        """Weckt den Worker per Wake-on-LAN auf und wartet optional, bis der Worker-Agent antwortet.
+
+        `limited` gilt für automatische Aufrufe: Innerhalb des Weckabstands wartet der Aufruf nur auf einen
+        bereits geweckten Worker. `wake_attempted` im Ergebnis sagt, ob dieser Aufruf geweckt hat.
+        """
         if self.is_off:
             self._request_start()
             return {"success": False, "is_awake": False, "agent_reachable": False,
@@ -1313,9 +1359,16 @@ class WorkerService:
         if current.get("token_rejected"):  # Er läuft schon, Wecken hilft nicht.
             return self._token_failure(current)
 
-        self._count_event("wake_attempts")
+        attempted = True
+        if limited:
+            attempted = self.claim_wake()
+        else:
+            now = timezone.now()
+            self._update_worker(last_wake_at=now, wake_since=Coalesce("wake_since", now))
         try:
-            self.send_magic_packet()
+            if attempted:
+                self._count_event("wake_attempts")
+                self.send_magic_packet()
         except ValueError as exc:
             return {
                 "success": False,
@@ -1330,8 +1383,9 @@ class WorkerService:
                 "success": True,
                 "is_awake": False,
                 "agent_reachable": False,
-                "message": "Wake-on-LAN Magic Packet gesendet.",
+                "message": "Wake-on-LAN Magic Packet gesendet." if attempted else WAKE_PAUSED_MESSAGE,
                 "status": current,
+                "wake_attempted": attempted,
             }
 
         deadline = time.time() + max_wait_sec
@@ -1346,11 +1400,12 @@ class WorkerService:
                     "agent_reachable": True,
                     "message": "Worker erfolgreich aus dem S3-Ruhezustand geweckt!",
                     "status": st,
+                    "wake_attempted": attempted,
                 }
             if st.get("token_rejected"):
                 return self._token_failure(st)
             # Nach der Hälfte der Zeit noch einmal ein Magic Packet nachsenden
-            if int(deadline - time.time()) == max_wait_sec // 2:
+            if attempted and int(deadline - time.time()) == max_wait_sec // 2:
                 try:
                     self.send_magic_packet()
                 except ValueError:
@@ -1368,8 +1423,11 @@ class WorkerService:
                 "Worker erfolgreich geweckt."
                 if reachable
                 else "Wake-on-LAN Signal gesendet, aber Worker antwortet noch nicht."
+                if attempted
+                else WAKE_PAUSED_MESSAGE
             ),
             "status": final_st,
+            "wake_attempted": attempted,
         }
 
     @classmethod
@@ -1415,10 +1473,10 @@ class WorkerService:
                     "message": self.off_message if self.is_off
                     else ALWAYS_ON_UNREACHABLE if self.always_on
                     else "Worker nicht erreichbar. Kein Weckweg eingerichtet."}
-        wake = self.wake(wait_for_online=True, max_wait_sec=max_wait_sec)
+        wake = self.wake(wait_for_online=True, max_wait_sec=max_wait_sec, limited=True)
         if self.worker_id and self.is_agent_reachable(wake) and "capabilities" not in (wake.get("status") or {}):
             wake["status"] = self.get_status()
-        return {**self._resolve_wake_result(wake, status), "wake_attempted": True}
+        return {"wake_attempted": True, **self._resolve_wake_result(wake, status)}
 
     def sleep(self) -> Dict[str, Any]:
         """Versetzt den Worker sofort (mit 2s Verzögerung) in den ACPI S3 Deep Sleep."""
@@ -1520,33 +1578,83 @@ class WorkerService:
             on_job_started=on_job_started, on_busy=on_busy, on_progress=on_progress, project=project,
             execution_run=execution_run, context_files=context_files, about_task=about_task,
         )
-        if execution_run is not None or not self.worker_id or not self.cli_enabled:
+        from . import maintenance
+
+        if execution_run is not None or not self.cli_enabled:
             return self._run_cli(**options)
+        if not self.worker_id:
+            try:
+                with maintenance.work("KI-Aufruf ohne Warteschlange", timeout_sec=timeout_sec):
+                    return self._run_cli(**options)
+            except maintenance.MaintenanceActive as exc:
+                return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
+                        "error": str(exc)}
+        from .sandbox_service import worker_for_worktree
         from .worker_queue import claim_direct_run
         from .worker_selection import WorkerClosed
 
         context_project = project or getattr(task or thread or ticket, "project", None)
+        movable = self._may_move(task or about_task, cwd, context_project)
+        bound = worker_for_worktree(task or about_task) if self.explicit_worker is None else None
+        if bound is not None:
+            # Die Bindung des Tasks gilt auch, wenn der Aufrufer keinen Worker nennt.
+            try:
+                if cwd and movable:
+                    options["cwd"] = worker_repo_path(bound, task or about_task, project=context_project)
+                client = WorkerService(bound)
+            except (WorkerRepoError, WorkerConfigurationError) as exc:
+                return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
+                        "error": str(exc)}
+            return client.execute_cli(**options, on_worker=on_worker)
+        # Ein vorbereiteter Arbeitsordner hält den Aufruf auf seinem Worker, auch bei der ersten Auswahl.
         try:
-            direct = claim_direct_run(self, timeout_sec=timeout_sec, cli=cli, task=task, project=context_project)
-        except (WorkerClosed, WorkerConfigurationError, HttpError) as exc:
+            client = self if movable or self.explicit_worker is not None else WorkerService(self.worker)
+        except WorkerConfigurationError as exc:
             return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
                     "error": str(exc)}
-        result: Dict[str, Any] = {}
+        tried = set()
+        while True:
+            try:
+                direct = claim_direct_run(
+                    client, timeout_sec=timeout_sec, cli=cli, task=task, about_task=about_task, project=context_project,
+                    purpose=purpose, needs={"context_files"} if context_files else set(),
+                )
+            except (WorkerClosed, WorkerConfigurationError, HttpError) as exc:
+                return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
+                        "error": str(exc)}
+            result: Dict[str, Any] = {}
+            try:
+                if on_worker:
+                    on_worker(direct.client.worker_id)
+                if cwd and direct.client.worker_id != self.worker_id:
+                    # Der Repo-Pfad des Aufrufers gehört zum ersten Worker.
+                    options["cwd"] = worker_repo_path(direct.client.worker, task or about_task, project=context_project)
+                with maintenance.covered(direct.record):
+                    result = direct.client._run_cli(**options)
+            except (WorkerRepoError, WorkerConfigurationError) as exc:
+                return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
+                        "error": str(exc)}
+            finally:
+                # Ohne bestätigten Abschluss kann der Job weiterlaufen. Der Vermerk endet dann mit dem Zeitlimit.
+                if not result.get("unconfirmed"):
+                    direct.release()
+            # Fehlt der Agent inzwischen, kennt die Auswahl das jetzt und nimmt den nächsten passenden Worker.
+            missing = result.pop("agent_missing", False)
+            if not missing or direct.client.worker_id in tried or not movable:
+                return result
+            tried.add(direct.client.worker_id)
+            client = WorkerService()
+
+    def _may_move(self, task, cwd: Optional[str], project) -> bool:
+        """Ein gebundener Task und ein vorbereiteter Arbeitsordner bleiben auf ihrem Worker."""
+        from .sandbox_service import worker_for_worktree
+
+        if self.explicit_worker is not None and worker_for_worktree(task) is not None:
+            return False
         try:
-            if on_worker:
-                on_worker(direct.client.worker_id)
-            if cwd and direct.client is not self:
-                # Der Repo-Pfad des Aufrufers gehört zum ersten Worker.
-                options["cwd"] = worker_repo_path(direct.client.worker, task or about_task, project=context_project)
-            result = direct.client._run_cli(**options)
-            return result
-        except (WorkerRepoError, WorkerConfigurationError) as exc:
-            return {"success": False, "cli": cli, "model": cli_model_name(cli), "output": "", "duration_ms": 0,
-                    "error": str(exc)}
-        finally:
-            # Ohne bestätigten Abschluss kann der Job weiterlaufen. Der Vermerk endet dann mit dem Zeitlimit.
-            if not result.get("unconfirmed"):
-                direct.release()
+            return not cwd or str(_worker_path(cwd)) == worker_repo_path(self.worker, task, project=project)
+        except WorkerRepoError:
+            return False
 
     def _run_cli(
         self, *, cli: str, prompt: str, timeout_sec: int, auto_wake: bool, task, purpose: str, cwd: Optional[str],
@@ -1629,12 +1737,15 @@ class WorkerService:
                     "error": ALWAYS_ON_UNREACHABLE if self.always_on
                     else "Worker schläft (S3) und auto_wake ist deaktiviert.",
                 }
-            wake_res = self._resolve_wake_result(self.wake(wait_for_online=True, max_wait_sec=18), status)
+            wake_res = self._resolve_wake_result(
+                self.wake(wait_for_online=True, max_wait_sec=18, limited=bool(queued)), status,
+            )
             if not wake_res["is_awake"]:
                 if queued:
                     from .worker_queue import defer_busy
 
-                    defer_busy(execution_run.pk, reason="Worker nicht erreichbar.", offline=True, wake_attempted=True)
+                    defer_busy(execution_run.pk, reason="Worker nicht erreichbar.", offline=True,
+                               wake_attempted=wake_res.get("wake_attempted", True))
                     return {"busy": True}
                 return {
                     "success": False,
@@ -1656,7 +1767,23 @@ class WorkerService:
                 raise ValueError
             if reason := worker_access.refusal(worker_access.access_state(status)):
                 return refused(reason)
+            if self.worker_id:
+                from .sandbox_service import worker_for_worktree
+                from .worker_selection import reported_missing
+
+                bound = worker_for_worktree(task or about_task) == self.worker
+                if reason := reported_missing(self.worker, status, cli, bound=bound):
+                    if queued:
+                        # Auch ein Abgleich, der mit Git begann, wartet ab hier auf den Agenten.
+                        type(execution_run.queue_entry).objects.filter(run=execution_run).update(
+                            required_agent=normalize_adapter(cli),
+                        )
+                    return {**refused(reason), "agent_missing": True}
             capabilities = status.get("capabilities") or []
+            if cwd and context_files and "context_files" not in capabilities:
+                # Ohne die verlangten Dateien wäre die Antwort wertlos. Ein anderer Worker kann passen.
+                return {**refused("Der Worker kann dem Modell keine Dateien mitgeben. Bitte den Worker aktualisieren."),
+                        "agent_missing": True}
             read_only = is_check_task(task)
             # TW-571: Adapter wie OpenCode laufen nur, wenn der Worker sie als Fähigkeit meldet.
             error = missing_capability_error(cli, capabilities)
@@ -2058,7 +2185,10 @@ class WorkerService:
         deadline = time.monotonic() + timeout_sec + JOB_RESULT_GRACE_SECONDS
         unreachable_since: Optional[float] = None
         woke = False
+        from . import maintenance
+
         while True:
+            maintenance.keep()
             try:
                 status, view = self.get_job(job_id)
                 if status == 401:
@@ -2067,6 +2197,8 @@ class WorkerService:
                         "error": "Der Worker hat das Token abgelehnt (HTTP 401).",
                     }
                 view = self.job_view(job_id, status, view)
+                if unreachable_since is not None:
+                    self._update_worker(reachable=True)  # Der Ausfall ist vorbei, der nächste zählt neu.
                 unreachable_since = None
                 if view.get("state") == "DONE":
                     return view
@@ -2083,7 +2215,8 @@ class WorkerService:
                 now = time.monotonic()
                 if unreachable_since is None:
                     unreachable_since = now
-                if now - unreachable_since > 30 and not woke and not self.always_on and not problem:
+                if (now - unreachable_since > 30 and not woke and not self.always_on and not problem
+                        and self.claim_wake()):
                     woke = True
                     self._count_event("wake_attempts")
                     try:
@@ -2193,11 +2326,14 @@ class WorkerService:
                 return {"success": False, "error": str(exc)}
         else:
             direct = None
+        from . import maintenance
+
         try:
-            return (direct.client if direct else self)._render_design_html(
-                html=html, width=width, height=height, grayscale=grayscale, device_scale_factor=device_scale_factor,
-                full_page=full_page, auto_wake=auto_wake,
-            )
+            with maintenance.covered(direct.record if direct else None):
+                return (direct.client if direct else self)._render_design_html(
+                    html=html, width=width, height=height, grayscale=grayscale, device_scale_factor=device_scale_factor,
+                    full_page=full_page, auto_wake=auto_wake,
+                )
         finally:
             if direct:
                 direct.release()

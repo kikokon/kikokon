@@ -71,6 +71,12 @@ def installed_key(name: Any) -> str:
     return f"{adapter.value}_installed" if adapter else ""
 
 
+def installed_agents(status: dict[str, Any]) -> dict[str, bool]:
+    """Je Adapter, ob der Worker ihn als installiert meldet. Was er nicht nennt, fehlt hier und gilt als unbekannt."""
+    reported = {adapter.value: status.get(f"{adapter.value}_installed") for adapter in CLI_ADAPTERS}
+    return {name: value for name, value in reported.items() if isinstance(value, bool)}
+
+
 def missing_capability_error(name: Any, capabilities: Any) -> str | None:
     """Verständliche Meldung, wenn der Worker die nötige Fähigkeit des Adapters nicht meldet."""
     adapter = get_adapter(name)

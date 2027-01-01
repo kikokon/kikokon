@@ -18,7 +18,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from config.actor import TOKEN_MARKER
-from apps.ai_assistant import automation
+from apps.ai_assistant import automation, maintenance
 from apps.ai_assistant.models import (
     AgentExecutionRun, AutomationRun, ConceptAutomationRun, ReleaseAutomationRun, RetiredWorktree,
     Worker,
@@ -417,7 +417,8 @@ def queue_view(scope=Scope()) -> Dict[str, Any]:
     holder = None
     waiting = []
     position = 0
-    blocked = worker_start_block_reason() if pending else None
+    in_maintenance = maintenance.wait_reason() if pending else ""
+    blocked = (worker_start_block_reason() or in_maintenance) if pending else None
     for run in pending:
         queued = getattr(run, "queue_entry", None)
         task = run.task
@@ -463,7 +464,7 @@ def queue_view(scope=Scope()) -> Dict[str, Any]:
         limit_minutes = (now - max(run.arrival, held_at or run.arrival)).total_seconds() // 60
         item.update({
             "position": position, "wait_minutes": minutes, "wait_reason": reason, "arrived_at": run.arrival,
-            "near_limit": limit_minutes >= warn_after and not bound and not run.resume_context.get("capability_wait"),
+            "near_limit": not in_maintenance and limit_minutes >= warn_after and not bound and not run.resume_context.get("capability_wait"),
             "can_restart": bool(bound and queued.worker
                                 and (queued.worker.reachable is False or queued.worker.is_off
                                      or queued.worker.access_refusal)

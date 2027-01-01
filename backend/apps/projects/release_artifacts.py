@@ -19,6 +19,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import AgentExecutionRun
 from apps.tasks.models import Task, TaskLink
 
@@ -203,6 +204,7 @@ def start(release: ProjectRelease, actor: str = "", overwrite: bool = False) -> 
         actor=actor or "Release-Historie",
         skill="none",
         title=f"Änderungsbericht & Prozessdiagramm: Release {release.version or release.title}"[:255],
+        project_id=release.project_id,
         read_only_refinement=True,
     )
     release.history_generation = {
@@ -279,7 +281,7 @@ def view(release: ProjectRelease) -> Dict[str, Any]:
             state = _apply(release, state, run.summary, run.model_name)
         elif run.status == "FAILED":
             state = _finish(release, state, status="FAILED", error=_one_line(run.summary, 500) or "Der KI-Lauf ist fehlgeschlagen.")
-        elif not started or timezone.now() - started > limit:
+        elif not started or timezone.now() - maintenance.effective_since(started) > limit:
             state = _finish(
                 release, state, status="FAILED",
                 error="Der KI-Lauf wurde unterbrochen (Server-Neustart?). Bitte erneut erzeugen.",

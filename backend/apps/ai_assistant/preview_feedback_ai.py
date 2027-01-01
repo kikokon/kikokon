@@ -59,7 +59,7 @@ def suggestion_candidates(feedback: PreviewFeedback, limit: int = MAX_SUGGESTION
         .annotate(_rank=open_dummy_pr)
         .order_by("_rank", "-task_number", "-created_at")
         .only(
-            "id", "task_number", "title", "description", "ui_phase", "status",
+            "id", "project_id", "task_number", "title", "description", "ui_phase", "status",
             "forgejo_pr_number", "forgejo_pr_merged", "touch_surface",
         )[:limit]
     )
@@ -183,6 +183,7 @@ def start_feedback_ai_suggestion(feedback: PreviewFeedback, *, force: bool = Fal
         actor="Vorschau-Feedback",
         skill="none",
         title=f"KI-Vorschlag Vorschau-Feedback #{feedback.pk}",
+        project_id=candidates[0].project_id,
         post_process="preview_feedback_suggestion",
         read_only_refinement=True,
     )

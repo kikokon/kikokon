@@ -16,6 +16,7 @@ from django.utils import timezone
 
 from config.upload_validation import UploadValidationError, validate_upload
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.worker_service import WorkerService
 from apps.ai_assistant.models import AgentExecutionRun
 from apps.ai_assistant.models_mockup import DesignMockup, DesignMockupPin
@@ -480,6 +481,7 @@ def start_mockup_generation(
         actor=actor or "Entwurfsbild",
         skill="none",
         title=f"Entwurfsbild erzeugen: {mockup.title[:100]} ({mockup.width}×{mockup.height})"[:255],
+        project_id=getattr(mockup.task, "project_id", None),
         post_process="design_mockup_generate",
         read_only_refinement=True,
     )
@@ -531,7 +533,7 @@ def reconcile_design_mockup(mockup: DesignMockup) -> DesignMockup:
         apply_mockup_generation_result(run, {"success": False, "error": run.summary, "model": run.model_name})
         mockup.refresh_from_db()
         return mockup
-    if timezone.now() - mockup.updated_at > timedelta(seconds=GENERATE_TIMEOUT_SEC) + QUEUE_GRACE:
+    if timezone.now() - maintenance.effective_since(mockup.updated_at) > timedelta(seconds=GENERATE_TIMEOUT_SEC) + QUEUE_GRACE:
         mockup.render_status = DesignMockup.RenderStatus.FAILED
         mockup.render_error = "Zeitüberschreitung bei der Entwurfsbild-Erzeugung."
         mockup.save(update_fields=["render_status", "render_error", "updated_at"])

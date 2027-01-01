@@ -197,6 +197,13 @@ const STATE_ACTIONS: { state: WorkerOperatingState; label: string; from: WorkerO
   { state: 'ACTIVE', label: 'Normalbetrieb', from: ['DRAINING', 'OFF'] },
 ];
 
+const agentsText = ({ agents = [] }: ManagedWorker) => {
+  const names = (installed: boolean) => agents.filter((agent) => agent.installed === installed)
+    .map((agent) => agent.label).join(', ');
+  const missing = names(false);
+  return [names(true), missing && `Nicht installiert: ${missing}`].filter(Boolean).join(' · ') || 'Noch nicht gemeldet';
+};
+
 function HoldReasons({ worker }: { worker: ManagedWorker }) {
   if (!worker.hold_reasons.length) return <small>Wird gerade nicht gebraucht</small>;
   return (
@@ -373,6 +380,7 @@ export function WorkerManagement() {
                     text="Token passt nicht. Der Worker antwortet, führt aber nichts aus. Bitte hier das Token des Workers eintragen." />
                 )}
                 <HoldReasons worker={worker} />
+                <small>Agenten · {agentsText(worker)}</small>
                 <small>Fähigkeiten · {worker.capabilities.join(', ') || 'Keine gemeldet'}</small>
                 {Object.entries(worker.cached_models).map(([cli, models]) => (
                   <small key={cli}>Modelle ({cli}) · {models.map((model) => model.label).join(', ')}</small>

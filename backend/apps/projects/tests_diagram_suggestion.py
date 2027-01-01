@@ -87,6 +87,8 @@ class DiagramSuggestionTests(TestCase):
 
     def test_finished_run_becomes_a_checked_suggestion_but_not_the_diagram(self, bg):
         self._start()
+        run = AgentExecutionRun.objects.get()
+        self.assertEqual(run.queue_entry.project_id, self.project.id, "Sonst gilt die Projektzuordnung der Worker nicht.")
         self._finish_run()
         body = self.client.get(self.url).json()
         self.assertEqual(body["status"], "DONE")

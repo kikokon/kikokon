@@ -97,6 +97,8 @@ Der Wächter liefert ausschließlich die Werte der ersten Tabelle.
   sonst 0. Bei abgeschalteten CLI-Workern und bei absichtlich ausgeschalteten Workern ist der Wert 0. Er trägt nur das Label `worker`.
 - `kikokon_worker_queue_length` zählt zugeteilte wartende Jobs und `kikokon_worker_jobs_running` offene Jobs je Worker.
 - `kikokon_queue_length` und `kikokon_queue_oldest_age_seconds` erfassen die gesamte Warteschlange inklusive unzugeteilter Jobs.
+- `kikokon_maintenance_active` ist 1, solange die Wartung an ist. Dann wartet alles mit Absicht: Die vier Messwerte zur
+  Länge und zum Alter der Warteschlange stehen auf 0 und lösen keinen Alarm aus.
 - `kikokon_queue_length_limit` und `kikokon_queue_oldest_age_limit_seconds` sind die Grenzwerte aus
   `worker.rules.yml.example`. Die [Betriebsanleitung](../../deploy/waechter/README.md#worker-und-warteschlange-überwachen)
   beschreibt die Einrichtung.

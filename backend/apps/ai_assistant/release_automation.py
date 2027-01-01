@@ -34,7 +34,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from apps.ai_assistant import automation
+from apps.ai_assistant import automation, maintenance
 from apps.ai_assistant.automation import NEXT, STOP, WAIT, AutomationError
 from apps.ai_assistant.models import (
     AgentExecutionRun,
@@ -297,6 +297,7 @@ def _label(task: Optional[Task]) -> str:
     return (task.task_key or task.title[:40]) if task else "Task"
 
 
+@maintenance.automation_step
 def step(run: ReleaseAutomationRun) -> str:
     """Ein Schritt: laufenden Task-Lauf beobachten oder den nächsten Task starten."""
     if run.state != "ACTIVE":
@@ -1026,7 +1027,7 @@ def _gate_step(run: ReleaseAutomationRun) -> Optional[str]:
         return _gate_halt(run, "BUILD_FAILED", task, reason)
     if result == "UNVERIFIABLE":
         return _gate_halt(run, "BUILD_UNVERIFIABLE", task, reason)
-    since = parse_datetime(gate.get("waiting_since") or "") or timezone.now()
+    since = maintenance.effective_since(parse_datetime(gate.get("waiting_since") or "") or timezone.now())
     limit = _gate_wait_limit()
     if timezone.now() - since > limit:
         minutes = int(limit.total_seconds() // 60)
@@ -1483,6 +1484,7 @@ def serialize(run: ReleaseAutomationRun) -> Dict[str, Any]:
         "halt_code": run.halt_code,
         "halt_reason": run.halt_reason,
         "halt_ref": automation.halt_ref(run),
+        "wait_reason": maintenance.run_wait_reason(run, child.execution_run if child else None),
         "halt_actions": [{"id": a, "label": ACTION_LABELS.get(a, a)} for a in (run.halt_actions or [])],
         "progress": dict(run.progress or {}),
         "skipped_task_ids": list((run.context or {}).get("skipped") or []),

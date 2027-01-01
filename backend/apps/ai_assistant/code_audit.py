@@ -16,6 +16,7 @@ from ninja.errors import HttpError
 from config.cli_adapters import CLI_ADAPTER_ALIASES, CLI_ADAPTER_IDS
 from config.legacy_names import canonical_profile_id
 
+from . import maintenance
 from .audit_verdict import NOT_ASSESSABLE, evaluate, not_assessable, verdict_label
 from .models import AgentExecutionRun
 
@@ -140,9 +141,18 @@ def start(*, target_name: str, code: str, files: list[str], description: str, ta
             raise HttpError(400, "Für Dateien aus dem Repo braucht der Audit ein Projekt mit Repository.")
         if not is_cli_worker_enabled():
             raise HttpError(403, CLI_WORKER_DISABLED_MESSAGE)
+    with maintenance.work("Sicherheits-Audit"):
+        run = _create(target_name, code, files, task, project, actor)
+        router.run_in_background(
+            _run, run.pk, code, description, task.pk if task else None, project.pk if project else None, cli, identity,
+        )
+    return run
+
+
+def _create(target_name, code, files, task, project, actor) -> AgentExecutionRun:
     now = timezone.now()
     # Der Task steht nur im Auftrag: Automatiklauf, Prüfaufgaben und Merge-Freigabe werten Läufe am Task aus.
-    run = AgentExecutionRun.objects.create(
+    return AgentExecutionRun.objects.create(
         task=None, title=f"Sicherheits-Audit: {target_name}"[:255], model_name="", skill_used="verification-audit",
         status="PENDING", phase="LAEUFT", started_at=now, poll_heartbeat_at=now, triggered_by=actor,
         summary="Der Audit läuft…", resume_context={"timeout_sec": START_TIMEOUT_SEC},
@@ -155,12 +165,9 @@ def start(*, target_name: str, code: str, files: list[str], description: str, ta
             "detail": f"Dateien: {', '.join(files)}" if files else "Eingefügter Code", "timestamp": now.isoformat(),
         }],
     )
-    router.run_in_background(
-        _run, run.pk, code, description, task.pk if task else None, project.pk if project else None, cli, identity,
-    )
-    return run
 
 
+@maintenance.continues_run
 def _run(run_id, code, description, task_id, project_id, cli, identity) -> None:
     from apps.projects.models import Project
     from apps.tasks.models import Task
@@ -218,11 +225,14 @@ def _execute(run, code, description, task, project, cli, identity, stop) -> None
     target, files = run.audit["target_name"], run.audit["files"]
     provider = canonical_profile_id(os.getenv("AI_PROVIDER", "auto").lower())
     litellm, gemini, claude = LiteLLMService(), GeminiAuditService(), ClaudeAuditService()
+    wanted = cli or (provider.removeprefix("worker-") if provider in WORKER_PROVIDERS else "default" if files else "")
     bound = worker_for_worktree(task)
     selected = bound
     if bound is None:
         try:
-            selected = worker_queue.worker_for_new_run(project, ai=True)
+            selected = worker_queue.worker_for_new_run(
+                project, ai=True, cli=wanted, purpose="CODE_REVIEW", needs={"context_files"} if files else set(),
+            )
         except worker_selection.WorkerClosed:
             pass  # Ohne annehmenden Worker bleiben Cloud-Anbieter oder die Meldung des ersten Workers.
     worker = WorkerService(selected)
@@ -235,8 +245,7 @@ def _execute(run, code, description, task, project, cli, identity, stop) -> None
         files or cli in (*CLI_ADAPTER_IDS, *CLI_ADAPTER_ALIASES) or canonical_profile_id(cli) in profiles
         or provider in WORKER_PROVIDERS
     ):
-        choice = cli or (provider.removeprefix("worker-") if provider in WORKER_PROVIDERS else "default" if files else "claude")
-        _run_on_worker(run, worker, choice, request, project, stop)
+        _run_on_worker(run, worker, wanted, request, project, stop)
     elif (provider == "litellm" or litellm.is_configured()) and provider not in ("gemini", "claude", "ollama"):
         _finish(run.pk, litellm.audit_changes(**request, user_id=identity or "system-auditor"))
     elif gemini.is_configured() and provider != "claude":

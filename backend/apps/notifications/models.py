@@ -113,7 +113,7 @@ class NotificationEvent(models.Model):
         ('fertig', 'Fertig'),
     ]
     GROUP_CHOICES = [(g, g) for g in GROUPS]
-    LAUF_CHOICES = [('task', 'Task'), ('release', 'Release'), ('konzept', 'Konzept')]
+    LAUF_CHOICES = [('task', 'Task'), ('release', 'Release'), ('konzept', 'Konzept'), ('wartung', 'Wartung')]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     art = models.CharField(max_length=12, choices=ART_CHOICES)

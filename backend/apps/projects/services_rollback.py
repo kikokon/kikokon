@@ -267,6 +267,9 @@ def perform(rel: ProjectRelease, actor: str = "", acknowledge: bool = False) -> 
             rollback={"at": now.isoformat(), "from_commit": check["running_commit"], "by": actor[:150],
                       "tag": check["tag"], "level": check["level"]},
         )
+    from apps.ai_assistant import maintenance
+
+    maintenance.note_promote(maintenance.Maintenance.Promote.NONE)  # Nach einem Rückweg prüft erst ein Mensch.
     rel.refresh_from_db()
     return check, (
         f"Prod geht zurück auf Release {rel.version} (Commit {check['target_commit'][:7]}). {outcome.get('message', '')} "

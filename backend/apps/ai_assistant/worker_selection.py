@@ -4,8 +4,9 @@ from collections import Counter
 from django.core.exceptions import ValidationError
 from django.db.models import Q
 
-from config.cli_adapters import get_adapter
+from config.cli_adapters import get_adapter, installed_agents
 
+from . import worker_access
 from .check_tasks import is_check_task
 from .models import AgentExecutionRun, Worker, WorkerQueueEntry
 from .worker_service import TOKEN_REJECTED_MESSAGE, WorkerService
@@ -30,6 +31,14 @@ class WorkerClosed(ValueError):
     def __init__(self, workers, problem=""):
         super().__init__(closed_message(workers, problem))
         self.workers = workers
+
+
+class NoSuitableWorker(WorkerClosed):
+    """Agent oder Projektzuordnung schließen alle Worker aus. Einen Worker zu starten, hilft nicht."""
+
+    def __init__(self, message):
+        ValueError.__init__(self, message)
+        self.workers = []
 
 
 def first_config_problem(workers):
@@ -147,21 +156,108 @@ def special_worker(capability, *, bound=None, client=None, wake=True, timeout=1.
     raise MissingSpecialCapability(f"Kein Worker meldet die Fähigkeit {capability}.")
 
 
-def required_capability(cli, task):
+def required_capability(cli, task, purpose="CUSTOM"):
     if cli == "verify":
         return "verify"
-    _, adapter, _ = WorkerService.resolve_cli_profile(cli)
+    _, adapter, _ = WorkerService.resolve_cli_profile(cli, purpose)
     spec = get_adapter(adapter or cli)
     if spec and spec.required_capability:
         return spec.required_capability
     return "read_only" if is_check_task(task) else ""
 
 
+def required_agent(cli, purpose="CUSTOM"):
+    """CLI-Adapter hinter Profil, Alias oder Route. Leer für Prüfläufe, Gateways und unbekannte Profile."""
+    if cli == "verify":
+        return ""
+    _, adapter, error = WorkerService.resolve_cli_profile(cli, purpose)
+    spec = None if error else get_adapter(adapter)
+    return spec.value if spec else ""
+
+
+def lacks_agent(worker, agent, workers=None):
+    """Meldet der Worker, dass der Agent fehlt? Ohne Angabe gilt er als vorhanden, ebenso bei nur einem Worker."""
+    spec = get_adapter(agent)
+    if spec is None or (len(workers) if workers is not None else Worker.objects.count()) < 2:
+        return False
+    if worker.agents.get(spec.value) is False:
+        return True
+    return bool(
+        spec.required_capability and worker.status_checked_at and spec.required_capability not in worker.capabilities
+    )
+
+
+AGENT_REMEDY = "ein anderes Worker-Profil wählen."
+
+
+def agent_missing_message(agent, workers, *, bound=False, assigned=False):
+    label = get_adapter(agent).label
+    names = ", ".join(worker.name for worker in workers)
+    if bound:
+        return f"Der gebundene Worker {names} hat {label} nicht. Bitte {label} dort installieren oder {AGENT_REMEDY}"
+    if assigned:
+        return (f"Das Projekt ist nur {names} zugeordnet, und dort fehlt {label}. Bitte {label} dort installieren, dem "
+                f"Projekt einen weiteren Worker zuordnen oder {AGENT_REMEDY}")
+    return f"Kein Worker hat {label}. Bitte {label} auf einem Worker installieren oder {AGENT_REMEDY}"
+
+
+def reported_missing(worker, status, agent, *, bound=False):
+    """Grund, wenn der Worker den Agenten gerade als fehlend meldet. Wie lacks_agent nur bei mehreren Workern."""
+    spec = get_adapter(agent)
+    if (spec is None or worker is None or installed_agents(status).get(spec.value) is not False
+            or Worker.objects.count() < 2):
+        return ""
+    if bound:
+        return agent_missing_message(spec.value, [worker], bound=True)
+    return f"Worker {worker.name} hat {spec.label} nicht. Bitte {spec.label} dort installieren oder {AGENT_REMEDY}"
+
+
+def check_before_preparation(client, *, agent, required, wake, bound=False):
+    """(Grund, ob ein anderer Worker passen kann) am aktuellen Status, bevor ein Worktree entsteht.
+
+    Danach gehört der Lauf zu diesem Worker und könnte nicht mehr zu einem anderen wechseln.
+    """
+    several = bool(client.worker_id and (agent or required)) and Worker.objects.count() > 1
+    if not several and not worker_access.enforced():
+        return "", False
+    refused, status = worker_access.status_before_preparation(client, wake=wake)
+    if refused or not several or not status:
+        return refused, False
+    reason = reported_missing(client.worker, status, agent, bound=bound)
+    if not reason and (missing := set(required).difference(status.get("capabilities") or [])):
+        reason = f"Worker {client.worker.name} fehlt die Fähigkeit {', '.join(sorted(missing))}."
+    return reason, bool(reason)
+
+
+def missing_agent(entry, workers):
+    """Grund, wenn nach Bindung und Projektzuordnung kein Worker den Agenten samt nötiger Fähigkeit hat, sonst leer."""
+    if not entry.required_agent:
+        return ""
+    assigned = assigned_workers(entry.project_id, workers)
+    allowed = [
+        worker for worker in workers
+        if (worker.pk == entry.worker_id if entry.worker_id else not assigned or worker.pk in assigned)
+    ]
+    having = [worker for worker in allowed if not lacks_agent(worker, entry.required_agent, workers)]
+    if len(having) == len(allowed):
+        return ""
+    if having:
+        # Haben zwei Worker je nur eine Hälfte, endet das Warten sonst nie.
+        required = required_capabilities(entry)
+        if any(worker.status_checked_at is None or required.issubset(worker.capabilities) for worker in having):
+            return ""
+        label = get_adapter(entry.required_agent).label
+        return (f"Kein Worker hat {label} und zugleich die Fähigkeit {', '.join(sorted(required))}. Bitte {label} auf einem "
+                f"Worker mit dieser Fähigkeit installieren oder {AGENT_REMEDY}")
+    return agent_missing_message(entry.required_agent, allowed, bound=bool(entry.worker_id), assigned=bool(assigned))
+
+
+def required_for(capability, task):
+    return ({capability} if capability else set()) | ({"read_only"} if is_check_task(task) else set())
+
+
 def required_capabilities(entry):
-    required = {entry.required_capability} if entry.required_capability else set()
-    if is_check_task(entry.run.task):
-        required.add("read_only")
-    return required
+    return required_for(entry.required_capability, entry.run.task)
 
 
 OCCUPIED = (
@@ -234,7 +330,7 @@ def held_reason(entry, workers):
 
 
 def compatible_workers(entry, workers):
-    """Worker, die der Lauf nach Bindung, Projektzuordnung und Fähigkeiten nutzen darf."""
+    """Worker, die der Lauf nach Bindung, Projektzuordnung, Fähigkeiten und Agent nutzen darf."""
     assigned = assigned_workers(entry.project_id, workers)
     required = required_capabilities(entry)
     result = []
@@ -249,13 +345,15 @@ def compatible_workers(entry, workers):
                    and (worker.reachable is False or entry.worker_bound or worker.config_problem))
         if not unknown and not required.issubset(worker.capabilities):
             continue
+        if lacks_agent(worker, entry.required_agent, workers):
+            continue
         result.append(worker)
     return result
 
 
 def selection(entry, workers, slots, *, wake_pause=False):
     """Liefert den Worker oder den Wartegrund. Projektzuordnungen gelten auch bei Ausfällen."""
-    if reason := held_reason(entry, workers):
+    if reason := held_reason(entry, workers) or missing_agent(entry, workers):
         return None, reason
     assigned = assigned_workers(entry.project_id, workers)
     sleeping = []
@@ -271,11 +369,14 @@ def selection(entry, workers, slots, *, wake_pause=False):
         elif worker.token_rejected:  # Er läuft schon, Wecken hilft nicht.
             token_rejected = token_rejected or worker
             continue
-        if not has_free_slot(worker, slots, entry, wake_pause=wake_pause, allow_unknown=len(workers) == 1):
+        # Der Weckabstand zählt ab dem Versuch. Nur ohne dessen Zeitpunkt gilt ersatzweise das Zurückstellen des Laufs.
+        paused = wake_pause and worker.last_wake_at is None
+        if not has_free_slot(worker, slots, entry, wake_pause=paused, allow_unknown=len(workers) == 1):
             continue
         if worker.reachable is not False:
             return worker, ""
-        sleeping.append(worker)
+        if not worker.wake_paused:
+            sleeping.append(worker)
     if not reachable:
         for worker in sleeping:
             try:

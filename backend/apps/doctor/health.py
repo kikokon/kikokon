@@ -134,7 +134,7 @@ def _worker_states() -> tuple:
     """
     workers = list(
         Worker.objects.only("always_on", "operating_state", "reachable", "capabilities", "status_checked_at",
-                            "access_state", "token_rejected", "name", "address", "token_enc")
+                            "access_state", "token_rejected", "agents", "name", "address", "token_enc")
         .prefetch_related(Prefetch("projects", Project.objects.only("pk")))
     )
     if not workers:

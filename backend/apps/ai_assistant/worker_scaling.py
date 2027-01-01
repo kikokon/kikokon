@@ -15,7 +15,6 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 from ninja import Router, Schema
 from ninja.errors import HttpError
 
@@ -122,19 +121,34 @@ def _wake_failed(workers, now) -> set:
     Das Ergebnis dient nur der Anzeige: Der Worker behält seinen Platz, damit kein laufender Job verloren geht.
     """
     since = now - DEMAND_FOR
+    by_id = {worker.pk: worker for worker in workers}
+
+    def tried(entry):
+        # Je Weckabstand weckt nur ein Aufrufer für alle wartenden Läufe (TW-743).
+        worker = by_id.get(entry.run.worker_id)
+        if worker and worker.wake_since and worker.wake_since > since:
+            return False  # Auch nach langem Warten braucht der Worker ab dem ersten Versuch Zeit zum Starten.
+        shared = worker and worker.last_wake_at and worker.last_wake_at >= entry.arrived_at
+        return bool(entry.run.resume_context.get("wake_attempted") or shared)
+
+    def job_woken(run):
+        # Nicht der Zeitpunkt am Lauf: Er kann aus einem früheren Ausfall stammen.
+        worker = by_id.get(run.worker_id)
+        return worker.wake_since if worker else None
+
     waiting = {
         entry.run.worker_id
         for entry in WorkerQueueEntry.objects.filter(
             state=WorkerQueueEntry.State.WAITING, run__status="PENDING", run__worker_job_id="",
             run__worker__reachable=False, arrived_at__lte=since,
-        ).select_related("run").only("held_at", "run__worker_id", "run__resume_context")
-        if entry.run.resume_context.get("wake_attempted") and (entry.held_at is None or entry.held_at <= since)
+        ).select_related("run").only("held_at", "arrived_at", "run__worker_id", "run__resume_context")
+        if tried(entry) and (entry.held_at is None or entry.held_at <= since)
     }
     running = {
         run.worker_id
         for run in AgentExecutionRun.objects.filter(status="PENDING", worker__reachable=False)
-        .exclude(worker_job_id="").only("worker_id", "resume_context")
-        if (woken := parse_datetime((run.resume_context or {}).get(worker_queue.JOB_WAKE_SINCE) or "")) and woken <= since
+        .exclude(worker_job_id="").only("worker_id")
+        if (woken := job_woken(run)) and woken <= since
     }
     return {
         worker.pk for worker in workers
@@ -286,7 +300,7 @@ def _plan(config) -> Plan:
         if not usable:
             unusable[worker_selection.refusal_for(refused[0], entry) if refused
                      else worker_selection.closed_message(suitable) if suitable
-                     else "Kein Worker hat die nötige Fähigkeit."] += 1
+                     else worker_selection.missing_agent(entry, workers) or "Kein Worker hat die nötige Fähigkeit."] += 1
             continue
         wake_pause = worker_queue.retry_constraints(entry.run, now, checked, slots)
         reachable = any(worker.pk in usable and worker.accepts_run() and worker.reachable for worker in suitable)

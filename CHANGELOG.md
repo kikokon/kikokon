@@ -11,6 +11,8 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Added
 
+- TW-883: A new [guide](docs/installation/raspberry-pi-portainer.en.md) covers the installation on a Raspberry Pi with Portainer CE,
+  without a registry: build the images, create the stack, log in, update, back up and restore.
 - TW-877: KIKokon and the worker can be installed with Podman alone, without root, Docker or Compose. One
   [guide](docs/installation/podman.en.md) covers macOS, Windows and Linux, and `deploy/podman/kikokon.sh` builds, starts, backs up and
   restores. It can also set up a local Forgejo. Tested on Linux, not yet on macOS and Windows. The Dockerfiles now name the registry of their base images, because Podman
@@ -18,6 +20,11 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Security
 
+- TW-876: The compose templates no longer accept every host name. By default they allow IP addresses, names without a dot, local
+  endings such as `.local` and the addresses in `CSRF_TRUSTED_ORIGINS`. **If you open KIKokon under another domain**, set
+  `DJANGO_ALLOWED_HOSTS=lan,kikokon.example.org` with your own name before you update, otherwise it answers with HTTP 400. A value you
+  already set there now applies with every template. Log lines for failed logins and browser messages contain no control characters,
+  and browser messages are limited to 120 per minute and process (`KIKOKON_CLIENT_LOG_PER_MINUTE`).
 - TW-875: The development server (`npm run dev`, `start-pc-dev`) now tells the backend who is calling. Before, other devices on the same network counted as local and could create the first admin account without the setup code. The development Compose file listens only on the local machine and no longer ships a fixed `DJANGO_SECRET_KEY`. Its sessions end once with the update. Production setups are not affected.
 - TW-869: Failed logins and wrong setup codes no longer make the server wait. Instead, KIKokon limits attempts across all server
   processes and answers 429 with the remaining seconds. A browser that has signed in before keeps its own counter, so an attacker cannot
@@ -25,6 +32,24 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Fixed
 
+- TW-870: The secret scan now also runs on macOS. It detects operating system and architecture, downloads the matching gitleaks build and
+  checks its checksum. Unknown systems, a Bash older than 4.4 and a scanner that does not start are refused with a clear message, so the
+  scan never reports success without having scanned.
+- TW-743: Runs waiting for the same sleeping worker now share one wake attempt per interval instead of one each, and checks of open jobs
+  follow the same limit. A worker that was switched off on purpose is no longer woken by these checks. A run whose worktree preparation times
+  out three times in a row on a reachable worker ends as failed with a clear reason instead of being retried forever. Both limits can be
+  changed in the worker settings.
+- TW-807: A check run in the worktree is no longer treated as interrupted when its preparation (waking the worker, reading the worktree) or
+  the start request takes longer than a minute. The preparation may take at most three minutes; after that the run fails with a clear reason.
+  A run whose backend really stopped is still detected as before.
+- TW-744: For repositories without CI, "Erneut prüfen und fortsetzen" now starts exactly one new check run after a failed one. A check run that
+  is still waiting for its worker ends as failed after 180 minutes (new setting), and a check run for a newer commit replaces it. A check run
+  that has started is never stopped, and a merge still needs a passed check run for exactly that commit.
+- TW-819: With several workers, an AI run only goes to a worker that has the chosen agent installed. It waits for that worker or wakes it,
+  even if another one is free. If no allowed worker has the agent, the run says which agent is missing and what to do, and fails after the
+  maximum waiting time instead of waiting forever. A project that is assigned to certain workers now uses only those for every AI call,
+  including calls without a repository such as planning and grooming; before, some of them went to the first worker. Automatic scaling follows the same rule, and the worker management shows the agents of
+  each worker. With a single worker, or with workers that do not report their agents, nothing changes.
 - TW-873: The privacy scan now checks file type changes with `--changed`, including symlinks replaced by regular files.
 - TW-872: Codex audits now recognize a final verdict after a separate introduction. Earlier verdicts still invalidate the audit.
 - TW-808: Tasks use the repository path of the main application first again, then the path of the project. If both are set and differ, the project card shows a hint. A task whose worktree still lies in the project's repository stays there until it is cleaned up. A missing path no longer demands a confirmation when merging, and a missing "Repo-Wurzel" on the worker is named in the message.
@@ -98,6 +123,10 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ### Added
 
+- TW-826: Maintenance for all of KIKokon. A product owner or admin switches it on with a reason, next to the emergency stop or in the
+  promote dialog. Nothing new starts, running work finishes, and queued work keeps its place. A notice on every page shows what is still
+  open and when KIKokon is ready for the promote. Merges and worktree cleanup pause, promote and rollback still work. Maintenance only ends
+  by hand, with a reminder after a configurable number of hours. `kikokon doctor automation pause` now sets the same lock.
 - TW-848: When a filter or portal in front of KIKokon blocks a request, the message now says so and gives the time, instead of a generic error. This covers
   any 403 that KIKokon did not send, block pages with HTTP 200 and foreign error pages. What you typed stays in the form, a 403 from KIKokon still shows its own text, and a 502
   while the backend restarts is handled as before. The organisation guide has a checklist for whoever runs the portal (filter, time limit, upload size, methods, session).

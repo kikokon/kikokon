@@ -71,6 +71,8 @@ web UI to other devices on your network.
 
 **Podman instead of Docker:** [Installing KIKokon with Podman](docs/installation/podman.en.md), without root and without Compose.
 
+**Raspberry Pi with Portainer:** [Installing KIKokon on the Raspberry Pi with Portainer](docs/installation/raspberry-pi-portainer.en.md), without a registry.
+
 **Next steps:** [docs/installation.en.md](docs/installation.en.md) covers Raspberry Pi, Portainer, PostgreSQL, updates and
 backups (German: [docs/installation.md](docs/installation.md)).
 

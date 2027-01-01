@@ -313,6 +313,8 @@ export function ReleaseAutomationPanel({ releaseId, onChanged }: Props) {
             <Message severity="info" text="Anhalten gewünscht: Der Lauf hält nach dem laufenden Task an." />
           )}
 
+          {run.state === 'ACTIVE' && run.wait_reason && <Message severity="info" className="justify-content-start" text={run.wait_reason} />}
+
           {run.state === 'HALTED' && (
             <div className="p-2 border-round bg-orange-50 border-1 border-orange-200" role="status">
               <div className="font-semibold mb-1">Halt</div>

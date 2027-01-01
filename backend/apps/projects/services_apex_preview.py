@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 from django.db.models import F, Q
 from django.utils import timezone
 
+from apps.ai_assistant import maintenance
 from apps.tasks.models import Task
 from apps.tasks.services_forgejo import ForgejoSyncError, parse_forgejo_repo
 
@@ -185,6 +186,14 @@ def tick():
 
 
 def run(preview_id):
+    try:
+        with maintenance.work("APEX-Vorschau", timeout_sec=int(CLAIM_FOR.total_seconds())):
+            _run(preview_id)
+    except maintenance.MaintenanceActive:
+        return  # Der Auftrag bleibt fällig und beginnt nach der Wartung.
+
+
+def _run(preview_id):
     claim = timezone.now() + CLAIM_FOR
     if not _due().filter(pk=preview_id).update(status="running", next_attempt_at=claim):
         return

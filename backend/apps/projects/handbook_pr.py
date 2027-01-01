@@ -9,6 +9,7 @@ from django.core.management import CommandError, call_command
 from django.utils import timezone
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.worker_queue import worker_for_new_run
 from apps.ai_assistant.worker_selection import WorkerClosed
 from apps.ai_assistant.worker_service import WorkerRepoError, WorkerService, worker_repo_path
@@ -49,6 +50,7 @@ def _worker_call(worker, path, payload):
     return result
 
 
+@maintenance.guarded("Handbuch veröffentlichen")
 def propose_handbook(project):
     git_url, repo_path = resolve_repo(project=project)
     token = settings.FORGEJO_API_TOKEN.strip()

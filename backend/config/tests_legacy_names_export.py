@@ -76,6 +76,10 @@ FILE_ALLOWED: tuple[tuple[str, str, str], ...] = (
      "Bestandsdaten: historische Image-Tags (Rollback vor DRAFT-31) und Repo-Metadaten"),
     ("backend/apps/servicedesk/router.py", r"LEGACY_ANALYSIS_MARKER = \"Antigravity CLI", "Bestandsdaten: Marker laufender Analysen aus der Zeit vor TW-492"),
     ("backend/apps/projects/inventory_import.py", r"\"imac\"", "Fremdmarke: Apple-Gerätename in fremden Inventarlisten"),
+    ("docs/installation/raspberry-pi-portainer.md", r"\bkikokon_threadweaver-(?:data|docs)\b",
+     "TW-491: Volumes bleiben dauerhaft, hier mit dem Stack-Namen, den Docker voranstellt"),
+    ("docs/installation/raspberry-pi-portainer.en.md", r"\bkikokon_threadweaver-(?:data|docs)\b",
+     "TW-491: Volumes bleiben dauerhaft, hier mit dem Stack-Namen, den Docker voranstellt"),
 )
 
 
@@ -171,6 +175,19 @@ class LegacyNamesExportTreeTests(SimpleTestCase):
             for pattern in allowed:
                 rest = pattern.sub("", rest)
             self.assertRegex(rest, LEGACY_NAME, line)
+
+    def test_portainer_guide_may_only_name_the_two_existing_volumes(self):
+        def rest(rel: str, line: str) -> str:
+            for pattern in _allowed_patterns(rel):
+                line = pattern.sub("", line)
+            return line
+
+        volumes = "docker volume rm kikokon_threadweaver-data kikokon_threadweaver-docs"
+        for guide in ("docs/installation/raspberry-pi-portainer.md", "docs/installation/raspberry-pi-portainer.en.md"):
+            self.assertNotRegex(rest(guide, volumes), LEGACY_NAME)
+            for line in ("kikokon_threadweaver-cache", "kikokon_threadweaver_data", "ThreadWeaver"):
+                self.assertRegex(rest(guide, line), LEGACY_NAME, line)
+        self.assertRegex(rest("docs/installation.md", volumes), LEGACY_NAME)
 
     def test_documented_fallbacks_are_allowed(self):
         allowed = _allowed_patterns("backend/apps/beispiel.py")

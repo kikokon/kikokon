@@ -17,6 +17,7 @@ from django.utils import timezone
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import BrainstormSession
 from config.auth import ROLES_ALL_WRITE, allow_roles
 from config.actor import actor_name
@@ -240,6 +241,7 @@ def _execute_turn(session_id, token: str, prompt: str, cli: str, cwd: Optional[s
 def _start_turn(session_id: UUID, text: str, cli: str, use_repo_context: bool, docs, image_names, append_user: bool) -> BrainstormSession:
     from apps.ai_assistant.worker_service import WorkerService
 
+    maintenance.require_off()
     with transaction.atomic():
         session = get_object_or_404(
             BrainstormSession.objects.select_for_update().select_related("project", "thread"), id=session_id

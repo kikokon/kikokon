@@ -13,6 +13,7 @@ from django.utils import timezone
 from ninja import Router
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.followups import FOLLOWUP_TAG, is_followup
 from apps.ai_assistant.models import AgentExecutionRun, AgentQuestion, AutomationRun, Worker, WorkerQueueEntry
 from apps.ai_assistant.worker_service import is_cli_worker_enabled
@@ -37,6 +38,7 @@ METRICS = {
     "kikokon_automation_halted": "Haltende Automatikläufe (je Task) nach Haltegrund",
     "kikokon_agent_runs": "Beendete KI-Läufe nach Ergebnis und Zeitraum (Zeitpunkt der Anlage)",
     "kikokon_agent_runs_open": "Wartende und laufende KI-Läufe",
+    "kikokon_maintenance_active": "1, solange die Wartung an ist",
     "kikokon_worker_up": "Zuletzt als erreichbar gemeldeter Worker",
     "kikokon_worker_always_on": "Dauerhaft laufender Worker, dessen Ausfall gemeldet wird",
     "kikokon_worker_jobs_running": "Offene Jobs mit Startzeit oder Worker-Job-ID",
@@ -52,7 +54,10 @@ METRICS = {
 
 
 def _worker_metrics(now):
-    waiting = (
+    # In der Wartung wartet alles mit Absicht. Das ist kein Stau und darf keinen Alarm auslösen (TW-826).
+    in_maintenance = maintenance.is_active()
+    yield "kikokon_maintenance_active", {}, int(in_maintenance)
+    waiting = () if in_maintenance else (
         WorkerQueueEntry.objects.filter(state=WorkerQueueEntry.State.WAITING, run__status="PENDING")
         .order_by().values("worker_id").annotate(length=Count("pk"), oldest=Min("arrived_at"))
     )

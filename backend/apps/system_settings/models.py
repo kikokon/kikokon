@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import timedelta
 from django.conf import settings as django_settings
 from django.db import models
 
@@ -110,6 +111,10 @@ class SystemSettings(models.Model):
     login_window_seconds = models.PositiveIntegerField(default=15, db_default=15)
     # So viele Byte genannter Dateien gibt der Worker einem lesenden Lauf im Repo höchstens mit (TW-828)
     repo_context_max_bytes = models.PositiveIntegerField(default=60_000, db_default=60_000)
+    # Abstand zwischen zwei automatischen Weckversuchen desselben Workers, gemeinsam für alle Läufe
+    worker_wake_interval_seconds = models.PositiveIntegerField(default=60, db_default=60)
+    # So viele Zeitüberschreitungen der Worktree-Vorbereitung in Folge beenden einen Lauf
+    worktree_prepare_max_timeouts = models.PositiveIntegerField(default=3, db_default=3)
     # Überschneidungsprüfung: vor „In Arbeit“ prüfen, ob andere laufende Tasks denselben Code ändern
     overlap_check_enabled = models.BooleanField(default=True)
     # Darf der PO trotz Überschneidung „bewusst parallel“ (mit Begründung) starten?
@@ -139,7 +144,10 @@ class SystemSettings(models.Model):
     automation_require_test_evidence = models.BooleanField(default=True)
     automation_halt_all_incidents = models.BooleanField(default=False)
     # Betriebszustand der Konsole, bleibt beim Zurücksetzen der Admin-Einstellungen erhalten.
+    # Zugleich der Schalter der Wartung für ganz KIKokon (TW-826), siehe apps.ai_assistant.maintenance.
     automation_paused = models.BooleanField(default=False)
+    # Erinnerung, wenn die Wartung so viele Stunden an ist (0 = keine). Sie endet trotzdem nur von Hand.
+    maintenance_reminder_hours = models.PositiveSmallIntegerField(default=4, db_default=4)
     worker_disconnected = models.BooleanField(default=False)
     # TW-511: Skill für Automatikläufe, wenn am Task keiner gesetzt ist ("none" = ohne Skill)
     automation_default_skill = models.CharField(max_length=50, default='test-driven-development')
@@ -149,6 +157,8 @@ class SystemSettings(models.Model):
     merge_require_verify_evidence = models.BooleanField(default=True)
     # Zeitlimit eines Prüflaufs in Minuten
     verify_run_timeout_minutes = models.PositiveIntegerField(default=20)
+    # So lange darf ein Prüflauf auf seinen Worker warten, dann endet er als fehlgeschlagen
+    verify_run_wait_minutes = models.PositiveIntegerField(default=180, db_default=180)
     # TW-177: Lebenszeichen an APEX-Stages (Always Free stoppt eine DB nach 7 Tagen Leerlauf). 0 = aus.
     apex_keepalive_days = models.PositiveSmallIntegerField(default=6)
     # Zeitlimit einer Brainstorming-Runde im AI Studio in Minuten
@@ -311,6 +321,9 @@ class SystemSettings(models.Model):
             'login_pair_limit': 5,
             'login_window_seconds': 15,
             'repo_context_max_bytes': 60_000,
+            'worker_wake_interval_seconds': 60,
+            'worktree_prepare_max_timeouts': 3,
+            'maintenance_reminder_hours': 4,
             'overlap_check_enabled': True,
             'overlap_allow_parallel': True,
             'overlap_doc_file_patterns': '*.md',
@@ -330,6 +343,7 @@ class SystemSettings(models.Model):
             'release_auto_merge_enabled': has_capability('auto_merge_enabled'),
             'merge_require_verify_evidence': True,
             'verify_run_timeout_minutes': 20,
+            'verify_run_wait_minutes': 180,
             'apex_keepalive_days': 6,
             'brainstorm_timeout_minutes': 10,
             'speech_input_enabled': False,
@@ -401,6 +415,11 @@ class SystemSettings(models.Model):
     @classmethod
     def worker_is_disconnected(cls) -> bool:
         return cls.objects.filter(pk=1, worker_disconnected=True).exists()
+
+    @classmethod
+    def worker_wake_interval(cls) -> timedelta:
+        seconds = cls.objects.filter(pk=1).values_list("worker_wake_interval_seconds", flat=True).first()
+        return timedelta(seconds=60 if seconds is None else seconds)
 
     @classmethod
     def codex_quota_interval(cls) -> int:

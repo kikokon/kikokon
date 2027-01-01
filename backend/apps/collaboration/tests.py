@@ -40,7 +40,7 @@ class CollaborationServiceTest(TestCase):
             "id": "worker-codex", "name": "Codex CLI", "kind": "CLI", "adapter": "codex",
             "enabled": True, "purposes": ["CUSTOM"],
         }
-        with patch("apps.system_settings.models.SystemSettings.get_solo", return_value=SimpleNamespace(ai_worker_profiles=[profile])), \
+        with patch("apps.system_settings.models.SystemSettings.get_solo", return_value=SimpleNamespace(ai_worker_profiles=[profile], automation_paused=False)), \
              patch("apps.collaboration.services._spawn_ai_response_async") as spawn:
             comment, mentions = post_comment("@codex bitte prüfen", author=self.user1, author_name="Morgan")
 
@@ -332,7 +332,7 @@ class TriggerAiResponseTests(TestCase):
             "id": "worker-codex", "name": "Codex CLI", "kind": "CLI", "adapter": "codex",
             "enabled": True, "purposes": ["CUSTOM"],
         }
-        with patch("apps.system_settings.models.SystemSettings.get_solo", return_value=SimpleNamespace(ai_worker_profiles=[profile])), \
+        with patch("apps.system_settings.models.SystemSettings.get_solo", return_value=SimpleNamespace(ai_worker_profiles=[profile], automation_paused=False)), \
              patch("apps.ai_assistant.litellm_service.LiteLLMService.is_configured", return_value=False), \
              patch("apps.ai_assistant.gemini_service.GeminiAuditService.is_configured", return_value=False), \
              patch("apps.ai_assistant.worker_service.WorkerService.execute_cli", return_value={"success": True, "output": "Codex Antwort"}) as execute_cli:

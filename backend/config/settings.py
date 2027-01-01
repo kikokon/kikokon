@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from django.core.exceptions import ImproperlyConfigured
 
 from apps.projects.container_fields import normalize_registry_url
+from config.hosts import split_lan
 from config.database_url import database_config
 from config.profiles import (
     KNOWN_INSECURE_SECRET_KEYS,
@@ -92,7 +93,10 @@ else:
         except OSError:
             pass
 
-ALLOWED_HOSTS = _config.get_list('DJANGO_ALLOWED_HOSTS')
+ALLOWED_HOSTS, LAN_HOSTS = split_lan(_config.get_list('DJANGO_ALLOWED_HOSTS'), CSRF_TRUSTED_ORIGINS)
+
+# Meldungen des Browsers ans Log je Minute und Prozess (TW-876)
+KIKOKON_CLIENT_LOG_PER_MINUTE = _config.get_int('KIKOKON_CLIENT_LOG_PER_MINUTE', 120)
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -118,6 +122,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'config.hosts.LanHostMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'config.middleware.SecureCookiesMiddleware',
     'django.middleware.security.SecurityMiddleware',

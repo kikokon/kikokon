@@ -47,6 +47,7 @@ export const canDeployOrPromote = isPoOrAdminRole;
 export const canMergeRelease = isPoOrAdminRole;
 export const canMergePullRequest = isPoOrAdminRole;
 export const canRollback = isPoOrAdminRole;
+export const canSwitchMaintenance = isPoOrAdminRole;
 export const canManageApexDb = isPoOrAdminRole;
 
 // ADMIN + ARCHITECT + PRODUCT_OWNER (Anwendungskatalog pflegen)

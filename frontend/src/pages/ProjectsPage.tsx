@@ -23,6 +23,7 @@ import { api } from '../api/client';
 import { Application, Project, ProjectAiUsage, ProjectStage, ProjectIn, ProjectStageIn, StageType, ProjectThread, Task, ThreadPhase } from '../types';
 import { useUser } from '../context/UserContext';
 import { canCreateApplication, canDeleteProject, canDeleteStage, canDeleteThread, canDeployOrPromote, canManageWorkerCommands, isPoOrAdminRole } from '../utils/permissions';
+import { MaintenanceButton } from '../components/Maintenance';
 import { ThreadDocsModal } from '../components/ThreadDocsModal';
 import { currentThread } from '../utils/currentThread';
 import { AcceptanceProtocolModal } from '../components/AcceptanceProtocolModal';
@@ -1593,6 +1594,7 @@ export const ProjectsPage: React.FC = () => {
                   tooltip="Stoppt oder reaktiviert alle automatischen KI-Läufe für dieses gesamte Projekt"
                   onClick={() => handleToggleProjectPause(project.id)}
                 />
+                {project.is_self && <MaintenanceButton />}
                 <Button
                   label="Lastenheft (KI)"
                   icon="pi pi-file-import"

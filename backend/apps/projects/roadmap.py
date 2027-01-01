@@ -24,6 +24,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from apps.ai_assistant import maintenance
 from apps.projects.models import Application, ProjectApplication, ProjectRelease, ProjectStage
 from apps.tasks.models import Task
 
@@ -487,6 +488,7 @@ def start_suggestion(obj, actor: str = "") -> Dict[str, Any]:
         actor=actor or "Roadmap",
         skill="none",
         title=f"Öffentlicher Text: {_label(obj)}"[:255],
+        project_id=obj.project_id,
         read_only_refinement=True,
     )
     obj.public_suggestion = {
@@ -527,7 +529,7 @@ def suggestion_view(obj) -> Dict[str, Any]:
                 state = _finish(obj, state, status="FAILED", error=str(exc), model=run.model_name)
         elif run.status == "FAILED":
             state = _finish(obj, state, status="FAILED", error=_one_line(run.summary, 500) or "Der KI-Lauf ist fehlgeschlagen.")
-        elif not started or timezone.now() - started > limit:
+        elif not started or timezone.now() - maintenance.effective_since(started) > limit:
             state = _finish(
                 obj, state, status="FAILED",
                 error="Der KI-Lauf wurde unterbrochen (Server-Neustart?). Bitte den Vorschlag erneut anfordern.",

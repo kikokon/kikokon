@@ -1,3 +1,4 @@
+from apps.ai_assistant import maintenance
 from apps.system_settings.fallback_user import fallback_display_name
 import logging
 import os
@@ -23,7 +24,9 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.db.models import Count, Q
 from django.db.models.deletion import ProtectedError
-from .services_release_deploy import deploy_release, execute_stage_deploy, release_stage_target_block_reason
+from .services_release_deploy import (
+    deploy_release, execute_stage_deploy, note_self_promote, release_stage_target_block_reason,
+)
 from .models import Project, ProjectStage, ProjectThread, ProjectRelease
 from .models_applications import repo_path_hint
 from . import release_artifacts
@@ -1203,6 +1206,7 @@ def generate_thread_documentation(request, project_id: UUID, thread_id: UUID):
             "training_markdown": thread.training_markdown,
         }
 
+    maintenance.require_off()
     thread.docs_generation_status = "RUNNING"
     thread.docs_generation_error = ""
     thread.save(update_fields=["docs_generation_status", "docs_generation_error", "updated_at"])
@@ -1234,6 +1238,7 @@ def generate_thread_documentation(request, project_id: UUID, thread_id: UUID):
     }
 
 
+@maintenance.guarded("Thread-Doku erzeugen")
 def _execute_thread_docs_generation(project_id: UUID, thread_id: UUID, username: str) -> dict:
     """Führt die KI-Doku-, Runbook- und Schulungsgenerierung synchron aus."""
     import re
@@ -2201,6 +2206,9 @@ def execute_release_deploy(
     if blocked := release_stage_target_block_reason(rel, stage):
         raise HttpError(400, blocked)
     result = deploy_release(rel, stage, mark_tasks_done, close_tasks=close_tasks)
+    # Ein noch offener Versuch ist kein Fehlschlag. Seine Bestätigung meldet sich selbst.
+    if stage.role == "PROD" and not rel.stage_deployments.filter(stage=stage, status="PENDING").exists():
+        note_self_promote(rel.project, rel.application, result.success, rel.prod_commit_sha)
     if not result.success or stage.role != "PROD":
         return result
 

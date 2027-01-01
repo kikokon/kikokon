@@ -5,9 +5,9 @@
 services:
   backend:
     environment:
-      # Zieladresse, unter der Proxy oder Portal KIKokon aufrufen. Das Profil organisation verlangt einen eigenen Wert statt *.
+      # Zieladresse, unter der Proxy oder Portal KIKokon aufrufen. Das Profil organisation verlangt einen eigenen Wert statt lan.
       # localhost braucht die Zustandsprüfung aus docker-compose.yml
-      - DJANGO_ALLOWED_HOSTS=localhost,${DJANGO_ALLOWED_HOSTS:-*}
+      - DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,${DJANGO_ALLOWED_HOSTS:-lan}
       # Adresse oder Netz, aus dem das Frontend das Backend aufruft, mit eigenem Wert
       - KIKOKON_TRUSTED_PROXIES=${KIKOKON_TRUSTED_PROXIES:?Bitte KIKOKON_TRUSTED_PROXIES setzen}
       - KIKOKON_PROXY_SECRET_FILE=/run/secrets/kikokon_proxy_secret

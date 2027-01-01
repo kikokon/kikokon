@@ -4,6 +4,7 @@ import json
 import time
 from typing import Dict, Any, Optional
 from config.outbound_http import credentialed_request
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.audit_verdict import ANSWER_FORMAT, evaluate, not_assessable
 from apps.ai_assistant.models import PromptLog
 from apps.ai_assistant.services import check_ai_execution_guard
@@ -27,6 +28,7 @@ class GeminiAuditService:
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
+    @maintenance.guarded("KI-Aufruf (Gemini)")
     def audit_changes(
         self,
         target_name: str,

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from django.db import close_old_connections, transaction
 from django.db.models import Q
+from django.utils import timezone
 
+from apps.ai_assistant.models_maintenance import PostponedPreview
 from apps.projects.models import ProjectStage
 from apps.projects.models_applications import ProjectApplication, task_application
 from apps.tasks.models import Task
@@ -16,6 +19,9 @@ from config.legacy_names import is_self_image_reference
 logger = logging.getLogger(__name__)
 
 VALID_DUMMY_MODES = tuple(choice for choice, _ in ProjectStage.DummyMode.choices)
+# So lange gehört das Nachholen einer Vorschau-Stage einem Thread. Länger als jeder Aufruf am Worker.
+CATCH_UP_CLAIM = timedelta(minutes=15)
+CATCH_UP_ATTEMPTS = 5
 
 
 def effective_dummy_mode(stage: ProjectStage) -> str:
@@ -207,7 +213,54 @@ def execute_stage_deploy(stage: ProjectStage):
 
 
 def refresh_preview_stages_for_stages(stages: List[ProjectStage]) -> List[Dict[str, Any]]:
-    """Stößt das Deployment für gegebene Vorschau-Stages (dummy_mode='all') fehlertolerant an."""
+    """Stößt das Deployment für gegebene Vorschau-Stages (dummy_mode='all') fehlertolerant an.
+
+    Das geschieht ohne einen Menschen und ruht deshalb in der Wartung. Dann wird es vermerkt, und
+    catch_up_previews holt es danach nach.
+    """
+    from apps.ai_assistant import maintenance
+
+    try:
+        with maintenance.work("Vorschau-Stage aktualisieren"):
+            return _refresh_preview_stages(stages)
+    except maintenance.MaintenanceActive:
+        for stage in stages:
+            # Ohne claimed_until: Ein gerade laufendes Nachholen kennt diesen neuen Stand noch nicht.
+            PostponedPreview.objects.update_or_create(stage_id=stage.pk, defaults={"claimed_until": None, "attempts": 0})
+        logger.info("Vorschau-Stages werden nach dem Ende der Wartung aktualisiert.")
+        return []
+
+
+def _postponed_previews():
+    return PostponedPreview.objects.filter(Q(claimed_until__isnull=True) | Q(claimed_until__lte=timezone.now()))
+
+
+def catch_up_previews() -> None:
+    """Aktualisiert nach der Wartung jede Vorschau-Stage, die in ihr zurückgestellt wurde, einmal."""
+    if _postponed_previews().exists():
+        run_in_background(_catch_up_previews)
+
+
+def _catch_up_previews() -> None:
+    for postponed in list(_postponed_previews()):
+        claim = timezone.now() + CATCH_UP_CLAIM
+        if not _postponed_previews().filter(pk=postponed.pk).update(claimed_until=claim):
+            continue
+        stage = ProjectStage.objects.filter(pk=postponed.stage_id).select_related("project", "application").first()
+        results = refresh_preview_stages_for_stages([stage]) if stage is not None else []
+        own = PostponedPreview.objects.filter(pk=postponed.pk, claimed_until=claim)
+        if any(not result["success"] for result in results):
+            # Der Auftrag bleibt. Nach Ablauf der Frist versucht es der nächste Takt erneut, aber nicht endlos.
+            attempts = postponed.attempts + 1
+            if attempts < CATCH_UP_ATTEMPTS:
+                own.update(attempts=attempts)
+                continue
+            logger.warning("Vorschau-Stage '%s' nach %s Versuchen nicht aktualisiert.", stage.name, attempts)
+        # Erst jetzt erledigt. Nach einem Abbruch läuft die Frist ab, und der nächste Takt holt die Stage nach.
+        own.delete()
+
+
+def _refresh_preview_stages(stages: List[ProjectStage]) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     for stage in stages:
         if not is_preview_stage(stage):

@@ -204,6 +204,7 @@ export function AutomationRunPanel({ task, onTaskChanged, onOpenPullRequest, ref
               {run.ci_waiting}
             </div>
           )}
+          {run.state === 'ACTIVE' && run.wait_reason && <Message severity="info" className="justify-content-start" text={run.wait_reason} />}
 
           {run.state === 'HALTED' && (
             <div

@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from . import services_planning as planning
 from .models import Project
 from .models_planning import ReleasePlanningSession
@@ -117,6 +118,7 @@ def post_planning_message(request, project_id: UUID, session_id: UUID, payload: 
     """Nachricht an die KI. Die Antwort (Rückfragen oder Vorschlag) kommt asynchron; `job` zeigt den Stand."""
     from . import services_planning_ai as planning_ai
 
+    maintenance.require_off()
     actor = actor_name(request)
     try:
         session = planning_ai.start_turn(_session(project_id, session_id), payload.content, actor=actor)

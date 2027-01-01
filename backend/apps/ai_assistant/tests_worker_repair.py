@@ -89,6 +89,7 @@ class WorkerRepairTests(TestCase):
                 router._resume_run_async(run.pk)
             run.refresh_from_db()
             self.assertEqual(len(run.steps), before + 2)
+            Worker.objects.update(last_wake_at=None)  # Der Weckabstand ist vorbei.
             router._resume_run_async(run.pk)
         run.refresh_from_db()
         self.assertEqual(sum("Weck" in step["title"] for step in run.steps), 2)
@@ -338,6 +339,7 @@ class WorkerRepairTests(TestCase):
             with patch.object(timezone, "now", return_value=started):
                 verify_runs._execute(verify.pk)
         VerifyRun.objects.filter(pk=verify.pk).update(heartbeat_at=self.stale)
+        AgentExecutionRun.objects.filter(pk=verify.execution_run_id).update(started_at=self.stale)
         with patch.object(WorkerService, "get_job", return_value=(404, {})) as get_job:
             with patch.object(timezone, "now", return_value=started + timedelta(seconds=179)):
                 verify_runs.reconcile(VerifyRun.objects.get(pk=verify.pk))
@@ -883,7 +885,7 @@ class WorkerRepairTests(TestCase):
     def test_wake_uses_existing_path_and_records_attempt(self):
         run = self.orphan()
         with patch.object(WorkerService, "can_wake", return_value=True), \
-                patch.object(WorkerService, "wake", return_value={"success": False}) as wake:
+                patch.object(WorkerService, "wake", return_value={"success": False, "wake_attempted": True}) as wake:
             self.repair(run, requests.Timeout())
         wake.assert_called_once_with(wait_for_online=False)
         self.assertTrue(any("Weck" in step["title"] for step in run.steps))

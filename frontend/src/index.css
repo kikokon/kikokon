@@ -25,3 +25,10 @@ body {
   background: #cbd5e1;
   border-round: 3px;
 }
+
+/* Wartung für ganz KIKokon (TW-826): Hinweis über jeder Seite */
+.tw-maintenance-banner {
+  background: var(--yellow-100);
+  color: var(--text-color);
+  border-bottom: 1px solid var(--yellow-400);
+}

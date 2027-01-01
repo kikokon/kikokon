@@ -431,6 +431,31 @@ class BlockedPlaceTests(ScalingTestCase):
         run.save()
         self.assertNotIn("blockiert", self.warnings(), "Ein schlafender Worker ist kein Ausfall.")
 
+    def test_a_wake_shared_with_other_runs_counts_for_every_waiting_run(self):
+        """TW-743: Je Weckabstand weckt nur einer. Der wartende Lauf selbst hat dann keinen eigenen Versuch."""
+        now = timezone.now()
+        run = self.failed_wake(last_wake_at=now - timedelta(minutes=1), wake_since=now - timedelta(minutes=1))
+        for context in ({}, {"wake_attempted": True}):
+            AgentExecutionRun.objects.filter(pk=run.pk).update(resume_context=context)
+            self.assertNotIn("blockiert", self.warnings(), "Der erste Versuch ist erst eine Minute her.")
+        AgentExecutionRun.objects.filter(pk=run.pk).update(resume_context={})
+        Worker.objects.filter(pk=self.a.pk).update(wake_since=now - timedelta(minutes=20))
+        self.assertIn("trotz Wecken nicht", self.warnings())
+        Worker.objects.filter(pk=self.a.pk).update(last_wake_at=timezone.now() - timedelta(hours=2))
+        self.assertNotIn("blockiert", self.warnings(), "Dieser Versuch lag vor dem Lauf.")
+
+    def test_an_open_job_from_an_earlier_outage_does_not_shorten_the_time_to_start(self):
+        now = timezone.now()
+        run = self.failed_wake(last_wake_at=now, wake_since=now - timedelta(minutes=1))
+        WorkerQueueEntry.objects.filter(run=run).update(state=ASSIGNED, worker=self.a)
+        AgentExecutionRun.objects.filter(pk=run.pk).update(
+            worker_job_id=run.pk.hex,
+            resume_context={worker_queue.JOB_WAKE_SINCE: (now - timedelta(hours=1)).isoformat()},
+        )
+        self.assertNotIn("trotz Wecken nicht", self.warnings())
+        Worker.objects.filter(pk=self.a.pk).update(wake_since=now - timedelta(minutes=20))
+        self.assertIn("trotz Wecken nicht", self.warnings())
+
     def test_failed_wake_is_named_only_after_the_time_to_start(self):
         run = self.failed_wake()
         now = timezone.now()

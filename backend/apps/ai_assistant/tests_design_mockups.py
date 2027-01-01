@@ -317,6 +317,7 @@ class DesignMockupApiAndGalleryTests(TestCase):
         self.assertIsNotNone(run_id)
 
         run = AgentExecutionRun.objects.get(id=run_id)
+        self.assertEqual(run.queue_entry.project_id, self.task.project_id, "Sonst gilt die Projektzuordnung der Worker nicht.")
         _finish_worker_run(
             run.id,
             {

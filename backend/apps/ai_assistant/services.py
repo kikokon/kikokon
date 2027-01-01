@@ -3,6 +3,7 @@ import time
 import requests
 from typing import Dict, Any, Optional, Tuple
 from django.conf import settings
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import PromptLog
 from apps.tasks.services import validate_yaml_content
 from apps.ai_assistant.skills_registry import build_augmented_system_prompt
@@ -62,6 +63,7 @@ class OllamaService:
                 "default_model": self.default_model,
             }
 
+    @maintenance.guarded("KI-Aufruf (Ollama)")
     def execute_prompt(
         self,
         user_prompt: str,

@@ -13,9 +13,10 @@ from apps.projects import secret_box
 from apps.projects.models import Project
 from apps.tasks.plan_order import FINISHED_STATUSES
 from config.auth import ROLE_ADMIN, allow_roles
+from config.cli_adapters import CLI_ADAPTERS
 from config.profiles import organisation_hint
 
-from . import worker_access, worker_bindings
+from . import maintenance, worker_access, worker_bindings
 from .models import TaskWorkerBinding, Worker, WorkerQueueEntry
 from .schemas import WorkerOut
 from .worker_queue import WorkerStillInUse, lock_queue, queue_transaction, set_operating_state
@@ -47,7 +48,8 @@ def _run_setup(setup_id, started_at):
         if setup is None or timezone.now() >= started_at + SETUP_TIMEOUT:
             return
         try:
-            WorkerService(setup.worker).setup_project_repo(setup.project)
+            with maintenance.work("Repo wird angelegt", worker_id=setup.worker_id, still_open=pending.exists):
+                WorkerService(setup.worker).setup_project_repo(setup.project)
             status, message = "DONE", "Repo auf Worker bereit."
         except (WorkerRepoError, WorkerConfigurationError) as exc:
             status, message = "FAILED", str(exc)
@@ -72,6 +74,7 @@ def start_repo_setup(request, worker_id: int, project_id: UUID):
     from .router import run_in_background
 
     lock_queue()
+    maintenance.require_off()
     worker = _worker(worker_id)
     if worker.is_off:
         raise HttpError(409, f"Der Worker {worker.closed_note()}.")
@@ -100,6 +103,11 @@ class HoldReasonOut(Schema):
     blocks_off: bool
 
 
+class WorkerAgentOut(Schema):
+    label: str
+    installed: bool
+
+
 class WorkerSettingsOut(WorkerOut):
     repo_setups: dict[str, RepoSetupOut]
 
@@ -112,6 +120,16 @@ class WorkerSettingsOut(WorkerOut):
     @staticmethod
     def resolve_hold_reasons(obj):
         return worker_bindings.hold_reasons(obj)
+
+    # Nur Agenten, zu denen sich der Worker geäußert hat (TW-819).
+    agents: list[WorkerAgentOut]
+
+    @staticmethod
+    def resolve_agents(obj):
+        return [
+            {"label": adapter.label, "installed": obj.agents[adapter.value]}
+            for adapter in CLI_ADAPTERS if adapter.value in obj.agents
+        ]
 
     capabilities: list[str]
     cached_models: dict[str, list[dict[str, str]]]
@@ -232,6 +250,7 @@ def _save(worker: Worker, data: WorkerSettingsIn):
         worker.reachable = None
         worker.status_checked_at = None
         worker.capabilities = []
+        worker.agents = {}
         worker.cached_models = {}
         worker.quota = {}
         worker.busy_until_next_status = False

@@ -117,6 +117,10 @@ class PreviewFeedbackAiAndActionsTests(TestCase):
         self.assertEqual(fb.status, PreviewFeedback.Status.AMBIGUOUS)
         self.assertEqual(fb.ai_suggestion_status, PreviewFeedback.AiSuggestionStatus.RUNNING)
         self.assertIsNotNone(fb.ai_run_id)
+        self.assertEqual(
+            fb.ai_run.queue_entry.project_id, self.story_checkout.project_id,
+            "Sonst gilt die Projektzuordnung der Worker nicht.",
+        )
 
         # Prompt an den Worker enthält Seite, Text sowie touch_surface der offenen Dummy-PRs der Anwendung (nicht fremder Apps)
         mock_bg.assert_called_once()

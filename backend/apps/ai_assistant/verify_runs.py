@@ -8,15 +8,17 @@ import logging
 import re
 import shlex
 import threading
+import time
 import uuid
 from contextlib import suppress
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
-from django.db import DatabaseError, close_old_connections, transaction
+from django.db import DatabaseError, close_old_connections, connections, transaction
 from django.utils import timezone
+from ninja.errors import HttpError
 
-from apps.ai_assistant import worker_queue
+from apps.ai_assistant import maintenance, worker_queue
 from apps.ai_assistant.models import AgentExecutionRun, VerifyRun, Worker
 from apps.ai_assistant.models_workers import WorkerConfigurationError
 from apps.ai_assistant.sandbox_service import worker_for_worktree
@@ -28,13 +30,18 @@ MAX_COMMAND_CHARS = 500
 MAX_OUTPUT_CHARS = 20000
 # Ohne Lebenszeichen des treibenden Threads (Backend-Neustart) fragt die nächste Abfrage den Worker selbst
 HEARTBEAT_STALE_SECONDS = 45
+HEARTBEAT_SECONDS = 15
 ORPHAN_GRACE_SECONDS = 180
+# Wecken, Status und Worktree. Mit dem vollen Zeitlimit danach bleibt der Lauf innerhalb von ORPHAN_GRACE_SECONDS.
+PREPARATION_LIMIT_SECONDS = 180
+OLDER_RUN_ACTIVE = "Für einen älteren Stand dieses Tasks läuft noch ein Prüflauf. Bitte kurz warten."
 
 
 class VerifyError(Exception):
-    def __init__(self, message: str, status: int = 409):
+    def __init__(self, message: str, status: int = 409, *, timed_out: bool = False):
         super().__init__(message)
         self.status = status
+        self.timed_out = timed_out
 
 
 def _settings():
@@ -55,6 +62,14 @@ def timeout_seconds() -> int:
         return max(2, min(int(_settings().verify_run_timeout_minutes or 20), 120)) * 60
     except Exception:
         return 1200
+
+
+def wait_minutes() -> int:
+    """So lange darf ein Prüflauf auf seinen Worker warten, bevor er als fehlgeschlagen endet."""
+    try:
+        return max(5, min(int(_settings().verify_run_wait_minutes or 180), 1440))
+    except Exception:
+        return 180
 
 
 def application_repo(task) -> bool:
@@ -353,6 +368,36 @@ def _finish(run: VerifyRun, state: str, error: str, output: str, *, unchanged: b
     return run
 
 
+@worker_queue.queue_transaction
+def _end_waiting(run: VerifyRun, error: str) -> bool:
+    """Beendet einen Prüflauf, der noch nicht begonnen hat. False: Er läuft inzwischen und bleibt unberührt."""
+    worker_queue.lock_queue()
+    ended = AgentExecutionRun.objects.filter(
+        pk=run.execution_run_id, status="PENDING", started_at__isnull=True, worker_job_id="",
+    ).update(status="FAILED", phase="", summary=error)
+    if ended:
+        _fail(run, error)
+    return bool(ended)
+
+
+def end_overdue_wait(run: VerifyRun, now) -> bool:
+    entry = getattr(run.execution_run, "queue_entry", None)
+    minutes = wait_minutes()
+    if entry is not None and maintenance.effective_since(entry.arrived_at) <= now - timedelta(minutes=minutes):
+        return _end_waiting(
+            run, f"Der Prüflauf wartete {minutes} Minuten ohne Start. {run.execution_run.summary}".strip(),
+        )
+    return False
+
+
+def end_overdue_waits(now) -> None:
+    """Der Server-Watchdog beendet zu lange wartende Prüfläufe auch dann, wenn niemand ihren Stand abfragt."""
+    for run in VerifyRun.objects.filter(
+        state="RUNNING", execution_run__status="PENDING", execution_run__started_at__isnull=True,
+    ).select_related("execution_run__queue_entry", "task"):
+        end_overdue_wait(run, now)
+
+
 def _record_comment(run: VerifyRun) -> None:
     """Der Nachweis steht auch am Task, damit er ohne den Dialog nachlesbar ist."""
     try:
@@ -362,11 +407,12 @@ def _record_comment(run: VerifyRun) -> None:
         commands = "\n".join(f"- `{c}`" for c in run.commands.splitlines() if c)
         # Ältere wartende Prüfläufe enthalten bis zur Worktree-Abfrage nur "commands".
         context = describe_context(run.verification_context) if "application" in run.verification_context else commands
-        Comment.objects.create(
-            task=run.task,
-            author_name="KIKokon",
-            content=f"Prüflauf im Worktree für Stand `{run.head_sha[:10]}`: {verdict}.\n{context}",
-        )
+        with transaction.atomic():  # Ein Fehler hier darf eine umgebende Transaktion nicht verderben.
+            Comment.objects.create(
+                task=run.task,
+                author_name="KIKokon",
+                content=f"Prüflauf im Worktree für Stand `{run.head_sha[:10]}`: {verdict}.\n{context}",
+            )
     except Exception:
         logger.exception("Kommentar zum Prüflauf nicht gespeichert")
 
@@ -412,7 +458,117 @@ def conclude(run: VerifyRun, view: Dict[str, Any], *, unchanged: bool = False) -
     return _finish(run, "PASSED", "", output, unchanged=unchanged)
 
 
+def _preparation_error(limit: int) -> str:
+    return f"Die Vorbereitung des Prüflaufs dauerte länger als {limit} Sekunden und wurde beendet."
+
+
+def end_overdue_preparation(execution: AgentExecutionRun) -> bool:
+    """Beendet einen Versuch über der Obergrenze, statt ihn zurückzustellen. Aufruf nur unter der Sperre der Warteschlange.
+
+    Nach dem Zurückstellen begänne die Frist sonst von vorn. Mit vorgemerktem Startauftrag ist die Vorbereitung vorbei.
+    """
+    if execution.status != "PENDING" or execution.worker_job_id or not execution.started_at:
+        return False
+    if timezone.now() - execution.started_at < timedelta(seconds=PREPARATION_LIMIT_SECONDS):
+        return False
+    _fail(execution.verify_run, _preparation_error(PREPARATION_LIMIT_SECONDS))
+    return True
+
+
+class _KeepAlive:
+    """Lebenszeichen, solange ein Prüflauf blockierend vorbereitet und gestartet wird (TW-807).
+
+    Die Obergrenze gilt nur für die Vorbereitung. `prepared` und das Ablaufen schließen sich gegenseitig aus,
+    damit nach dem Fehlschlag kein Startauftrag mehr hinausgeht.
+    """
+
+    def __init__(self, run: VerifyRun):
+        self.run = run
+        self.limit = PREPARATION_LIMIT_SECONDS
+        self.error = _preparation_error(self.limit)
+        self._deadline = time.monotonic() + self.limit
+        self._lock = threading.Lock()
+        self._prepared = self._expired = False
+        # Der Lauf kann zurückgestellt und neu begonnen werden. Dieses Lebenszeichen gilt nur dem eigenen Versuch.
+        self._attempt = AgentExecutionRun.objects.filter(
+            pk=run.execution_run_id, status="PENDING", started_at__isnull=False,
+        ).values_list("started_at", flat=True).first()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._stop.set()
+        self._thread.join()
+
+    def _own_attempt(self):
+        return AgentExecutionRun.objects.filter(
+            pk=self.run.execution_run_id, status="PENDING", started_at__isnull=False, started_at=self._attempt,
+        )
+
+    def beat(self) -> bool:
+        """False: Der Lauf ist inzwischen beendet oder zurückgestellt."""
+        now = timezone.now()
+        if self.run.execution_run_id and not self._own_attempt().update(poll_heartbeat_at=now):
+            return False
+        return bool(VerifyRun.objects.filter(pk=self.run.pk, state="RUNNING").update(heartbeat_at=now))
+
+    def prepared(self) -> bool:
+        """Beendet die Vorbereitung. False: Die Obergrenze ist überschritten."""
+        with self._lock:
+            self._prepared = not self._expired and time.monotonic() < self._deadline
+            self._expired = not self._prepared
+            return self._prepared
+
+    def _expire(self) -> bool:
+        with self._lock:
+            self._expired = not self._prepared and time.monotonic() >= self._deadline
+            return self._expired
+
+    @worker_queue.queue_transaction
+    def end(self) -> None:
+        """Unter der Sperre, denn das Zurückstellen kann genau jetzt laufen."""
+        worker_queue.lock_queue()
+        if not self.run.execution_run_id or self._own_attempt().exists():
+            _fail(VerifyRun.objects.get(pk=self.run.pk), self.error)
+
+    def _loop(self) -> None:
+        try:
+            while not self._stop.wait(HEARTBEAT_SECONDS):
+                try:
+                    if not self.beat():
+                        return
+                    if self._expire():
+                        self.end()
+                        return
+                except (DatabaseError, HttpError) as exc:
+                    # Eine länger gesperrte Datenbank meldet die Warteschlange als HttpError. Der nächste Takt holt es nach.
+                    if isinstance(exc, HttpError) and not worker_queue.is_storage_error(exc):
+                        raise
+                    logger.warning("Lebenszeichen für Prüflauf %s fehlgeschlagen.", self.run.pk)
+                    connections.close_all()
+        finally:
+            connections.close_all()
+
+
+def _still_open(run_id) -> bool:
+    """Ein begonnener Prüflauf darf in der Wartung zu Ende laufen, ein wartender nicht beginnen."""
+    run = VerifyRun.objects.filter(pk=run_id, state="RUNNING").first()
+    return bool(run and (not run.execution_run_id or maintenance.run_occupied(run.execution_run_id)))
+
+
 def _execute(run_id) -> None:
+    try:
+        with maintenance.work("Prüflauf im Worktree", still_open=lambda: _still_open(run_id)):
+            _execute_run(run_id)
+    except maintenance.MaintenanceActive:
+        logger.info("Prüflauf %s wartet auf das Ende der Wartung.", run_id)
+
+
+def _execute_run(run_id) -> None:
     from apps.ai_assistant.worker_service import START_OPEN_SINCE, WorkerService, is_agent_reachable
 
     run = VerifyRun.objects.filter(pk=run_id, state="RUNNING").first()
@@ -425,83 +581,91 @@ def _execute(run_id) -> None:
     else:
         bound_worker = worker_for_worktree(run.task)
     try:
-        worker = WorkerService(bound_worker)
-        if run.execution_run_id:
-            status = worker_queue.ready_for_start(run.execution_run, worker)
-            if status is None:
-                return
-        else:
-            status = worker.get_status(timeout=1.5)
-        if not run.execution_run_id and not is_agent_reachable(status):
-            wake_res = worker.wake(wait_for_online=True)
-            wake_status = (
-                wake_res.get("status")
-                if isinstance(wake_res, dict) and isinstance(wake_res.get("status"), dict)
-                else None
-            )
-            status = (
-                wake_status
-                if is_agent_reachable(wake_status)
-                else worker.get_status(timeout=1.5)
-            )
-        if not is_agent_reachable(status):
-            used = bound_worker or Worker.objects.first()
-            problem = used.config_problem if used else ""
-            _fail(run, problem or "Der Worker ist nicht erreichbar.")
-            return
-        from .worker_service import worker_protocol_error
-
-        if error := worker_protocol_error(status):
-            _fail(run, error)
-            return
-        if "verify" not in (status.get("capabilities") or []):
-            _fail(
-                run,
-                "Der Worker-Agent kann noch keine Prüfläufe (er wird mit dem nächsten normalen Prod-Release aktualisiert).",
-            )
-            return
-        if run.execution_run_id and not run.worktree_path:
-            try:
-                worktree, context = _verify_worktree(run.task, run.head_sha, bound_worker)
-            except VerifyError as exc:
-                if worker_queue.defer_if_offline(run.execution_run):
+        with _KeepAlive(run) as keep_alive:
+            worker = WorkerService(bound_worker)
+            # Ohne Worker-Eintrag gibt es kein Zurückstellen: Nach der Wartung gilt der direkte Weg.
+            queued = bool(run.execution_run_id and bound_worker)
+            if queued:
+                status = worker_queue.ready_for_start(run.execution_run, worker)
+                if status is None:
                     return
-                _fail(run, str(exc))
-                return
-            run.worktree_path = worktree["worktree_path"]
-            run.verification_context = context
-            run.commands = "\n".join(context["commands"])
-            run.save(update_fields=["worktree_path", "verification_context", "commands"])
-        from .worker_service import validate_worker_paths, worker_repo_path
-
-        repo = worker_repo_path(bound_worker, run.task)
-        validate_worker_paths(bound_worker, repo, status=status, cwd=run.worktree_path)
-
-        def heartbeat(_view: object) -> bool:
-            if run.execution_run_id:
-                AgentExecutionRun.objects.filter(pk=run.execution_run_id, status="PENDING").update(
-                    poll_heartbeat_at=timezone.now(),
+            else:
+                status = worker.get_status(timeout=1.5)
+            if not queued and not is_agent_reachable(status):
+                wake_res = worker.wake(wait_for_online=True)
+                wake_status = (
+                    wake_res.get("status")
+                    if isinstance(wake_res, dict) and isinstance(wake_res.get("status"), dict)
+                    else None
                 )
-            return bool(VerifyRun.objects.filter(pk=run.pk, state="RUNNING").update(heartbeat_at=timezone.now()))
+                status = (
+                    wake_status
+                    if is_agent_reachable(wake_status)
+                    else worker.get_status(timeout=1.5)
+                )
+            if not is_agent_reachable(status):
+                used = bound_worker or Worker.objects.first()
+                problem = used.config_problem if used else ""
+                _fail(run, problem or "Der Worker ist nicht erreichbar.")
+                return
+            from .worker_service import worker_protocol_error
 
-        def announce(waiting: bool) -> bool:
-            """Vor jedem Senden vormerken. Nur ein noch offener Prüflauf darf hinausgehen."""
-            if not waiting and run.execution_run_id:
-                run.execution_run.resume_context["timeout_sec"] = run.timeout_sec
-                if not worker_queue.note_start(run.execution_run, run.job_id):
-                    return False
-            return heartbeat(None)
+            if error := worker_protocol_error(status):
+                _fail(run, error)
+                return
+            if "verify" not in (status.get("capabilities") or []):
+                _fail(
+                    run,
+                    "Der Worker-Agent kann noch keine Prüfläufe (er wird mit dem nächsten normalen Prod-Release aktualisiert).",
+                )
+                return
+            if run.execution_run_id and not run.worktree_path:
+                try:
+                    worktree, context = _verify_worktree(run.task, run.head_sha, bound_worker)
+                except VerifyError as exc:
+                    result = {"message": str(exc), "timed_out": exc.timed_out}
+                    if worker_queue.defer_failed_preparation(run.execution_run, result):
+                        return
+                    _fail(run, result["message"])
+                    return
+                run.worktree_path = worktree["worktree_path"]
+                run.verification_context = context
+                run.commands = "\n".join(context["commands"])
+                run.save(update_fields=["worktree_path", "verification_context", "commands"])
+            from .worker_service import validate_worker_paths, worker_repo_path
 
-        if not announce(False):
-            return
-        data = worker.start_job({
-            "cli": "verify",
-            "job_id": run.job_id,
-            "commands": [c for c in run.commands.splitlines() if c],
-            "cwd": run.worktree_path,
-            "repo_path": repo,
-            "timeout_sec": run.timeout_sec,
-        }, on_busy=announce)
+            repo = worker_repo_path(bound_worker, run.task)
+            validate_worker_paths(bound_worker, repo, status=status, cwd=run.worktree_path)
+
+            def heartbeat(_view: object) -> bool:
+                if run.execution_run_id:
+                    AgentExecutionRun.objects.filter(pk=run.execution_run_id, status="PENDING").update(
+                        poll_heartbeat_at=timezone.now(),
+                    )
+                return bool(VerifyRun.objects.filter(pk=run.pk, state="RUNNING").update(heartbeat_at=timezone.now()))
+
+            def announce(waiting: bool) -> bool:
+                """Vor jedem Senden vormerken. Nur ein noch offener Prüflauf darf hinausgehen."""
+                if not waiting and run.execution_run_id:
+                    run.execution_run.resume_context["timeout_sec"] = run.timeout_sec
+                    if not worker_queue.note_start(run.execution_run, run.job_id):
+                        return False
+                return heartbeat(None)
+
+            if not keep_alive.prepared():
+                keep_alive.end()
+                return
+            # Erst der eigene Versuch, dann das Vormerken: Der Lauf kann inzwischen beendet oder zurückgestellt sein.
+            if not keep_alive.beat() or not announce(False):
+                return
+            data = worker.start_job({
+                "cli": "verify",
+                "job_id": run.job_id,
+                "commands": [c for c in run.commands.splitlines() if c],
+                "cwd": run.worktree_path,
+                "repo_path": repo,
+                "timeout_sec": run.timeout_sec,
+            }, on_busy=announce)
         if data.get("busy"):
             return
         if data.get("unconfirmed") or data.get("state") == "RUNNING" or (
@@ -566,9 +730,12 @@ def reconcile(run: VerifyRun) -> VerifyRun:
         if execution.status != "PENDING":
             return _fail(run, execution.summary or "Der Prüflauf wurde abgebrochen.")
         if not execution.started_at:
+            end_overdue_wait(run, timezone.now())
             return run
     now = timezone.now()
     beat = run.heartbeat_at or run.created_at
+    if run.execution_run_id:  # Das letzte Lebenszeichen kann aus der Zeit in der Warteschlange stammen.
+        beat = max(beat, execution.started_at)
     if beat and now - beat < timedelta(seconds=HEARTBEAT_STALE_SECONDS):
         return run
     overdue = _overdue(run, now)
@@ -596,7 +763,7 @@ def reconcile(run: VerifyRun) -> VerifyRun:
             since, grace = run.created_at, HEARTBEAT_STALE_SECONDS * 2
             if run.execution_run_id:
                 # Ohne vorgemerkten Job (ältere Version): Der Start lag frühestens beim letzten Lebenszeichen.
-                since, grace = max(beat, execution.started_at), JOB_START_GRACE_SECONDS
+                since, grace = beat, JOB_START_GRACE_SECONDS
             if now - since > timedelta(seconds=grace):
                 return _fail(run, "Der Worker kennt diesen Prüflauf nicht mehr. Bitte erneut starten.", unchanged=True)
             return run
@@ -707,8 +874,12 @@ def _worker_for_start(task):
     return first
 
 
-def start(task, head_sha: str, actor: str = "") -> VerifyRun:
-    """Startet den Prüflauf für den Stand des Pull-Requests. Ein laufender Prüflauf wird nicht verdoppelt."""
+def start(task, head_sha: str, actor: str = "", *, replaces: Optional[str] = None) -> VerifyRun:
+    """Startet den Prüflauf für den Stand des Pull-Requests. Ein laufender Prüflauf wird nicht verdoppelt.
+
+    Wartet noch einer für einen anderen Stand, ersetzt der neue ihn. Ein begonnener läuft zu Ende.
+    `replaces` nennt den gescheiterten Prüflauf, den der neue ablöst. Gibt es schon einen neueren, gilt dieser.
+    """
     from apps.ai_assistant.worker_service import worker_start_block_reason
 
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head_sha or ""):
@@ -717,17 +888,23 @@ def start(task, head_sha: str, actor: str = "") -> VerifyRun:
         raise VerifyError("Task oder Projekt ist pausiert (Not-Aus).", 423)
     if not application_repo(task) and not commands_for(task):
         raise VerifyError("Am Projekt sind keine Prüfbefehle hinterlegt.", 400)
+    if newer := _newer_run(task, head_sha, replaces):
+        return newer
     running = VerifyRun.objects.filter(task=task, state="RUNNING").order_by("-created_at").first()
     if running is not None:
         running = reconcile(running)
         if running.state == "RUNNING":
             if running.head_sha == head_sha:
                 return running
-            raise VerifyError("Für einen älteren Stand dieses Tasks läuft noch ein Prüflauf. Bitte kurz warten.")
+            if not running.execution_run_id or running.execution_run.started_at:
+                raise VerifyError(OLDER_RUN_ACTIVE)
+            _ensure_current_head(task, head_sha)
     if reason := worker_start_block_reason():
         raise VerifyError(reason, 423)
     bound = _worker_for_start(task)
-    if bound:
+    # In der Wartung wartet auch ein Prüflauf ohne Worker-Eintrag in der Warteschlange.
+    queued = bound is not None or maintenance.is_active()
+    if queued:
         # Erst nach der Zuteilung den aktuellen Status prüfen und ggf. wecken.
         worktree, context = {}, {}
     else:
@@ -738,13 +915,24 @@ def start(task, head_sha: str, actor: str = "") -> VerifyRun:
             raise VerifyError(reason, 423)
         if _worker_for_start(task) != bound:
             raise VerifyError("Die Worker-Bindung hat sich geändert. Bitte erneut prüfen.")
+        if not queued and maintenance.is_active():  # inzwischen eingeschaltet
+            queued, worktree, context = True, {}, {}
+        # Unter der Sperre erneut lesen: Ein zweiter Aufruf kann inzwischen gestartet haben.
+        if newer := _newer_run(task, head_sha, replaces):
+            return newer
+        for other in VerifyRun.objects.filter(task=task, state="RUNNING").select_related("execution_run"):
+            if other.head_sha == head_sha:
+                return other
+            # Nur der oben mit dem Pull-Request verglichene Prüflauf darf weichen, kein inzwischen gestarteter.
+            if running is None or other.pk != running.pk or not _end_waiting(other, f"Ersetzt durch den Prüflauf für den neueren Stand {head_sha[:10]}."):
+                raise VerifyError(OLDER_RUN_ACTIVE)
         run = VerifyRun.objects.create(
             task=task, head_sha=head_sha, commands="\n".join(context.get("commands", [])), job_id=uuid.uuid4().hex,
             verification_context=context,
             worktree_path=str(worktree.get("worktree_path") or "")[:500], triggered_by=(actor or "")[:150],
             timeout_sec=timeout_seconds(), heartbeat_at=timezone.now(),
         )
-        if bound:
+        if queued:
             execution = AgentExecutionRun.objects.create(
                 task=task, title="Prüflauf im Worktree", model_name="Verify", triggered_by=run.triggered_by,
                 status="PENDING", phase="WARTET", poll_heartbeat_at=timezone.now(),
@@ -758,12 +946,34 @@ def start(task, head_sha: str, actor: str = "") -> VerifyRun:
     return run
 
 
+def _newer_run(task, head_sha: str, replaces: Optional[str]) -> Optional[VerifyRun]:
+    """Der Nachfolger des Prüflaufs `replaces` zum selben Stand, falls ihn schon jemand gestartet hat."""
+    if not replaces:
+        return None
+    last = VerifyRun.objects.filter(task=task, head_sha=head_sha).order_by("-created_at").first()
+    return last if last is not None and str(last.pk) != replaces else None
+
+
+def _ensure_current_head(task, head_sha: str) -> None:
+    """Ein verspäteter Aufruf mit altem Stand darf den wartenden Prüflauf des aktuellen Stands nicht beenden."""
+    from apps.tasks.services_forgejo import ForgejoSyncError, get_pr
+
+    try:
+        current = (get_pr(task) or {}).get("head_sha")
+    except ForgejoSyncError as exc:
+        raise VerifyError(f"Der Stand des Pull-Requests ist nicht lesbar: {exc}") from exc
+    if current != head_sha:
+        raise VerifyError("Der Pull-Request hat inzwischen einen anderen Stand. Bitte die Seite neu laden.")
+
+
 def _verify_worktree(task, head_sha, bound):
     from .sandbox_service import TaskWorktreeService
 
     worktree = TaskWorktreeService(worker=bound, auto_wake=not bound).get_worktree_status(task)
     if worktree.get("supported") is False:
-        raise VerifyError(worktree.get("message") or "Der Worker ist nicht erreichbar.")
+        raise VerifyError(
+            worktree.get("message") or "Der Worker ist nicht erreichbar.", timed_out=bool(worktree.get("timed_out")),
+        )
     if not worktree.get("exists") or not worktree.get("worktree_path"):
         raise VerifyError("Der Worktree des Tasks ist nicht mehr vorhanden. Der Prüflauf braucht ihn.")
     if application_repo(task) and worktree.get("head_sha") and worktree["head_sha"] != head_sha:

@@ -1543,6 +1543,14 @@ def fetch_ci_job_log(task: Task, run_url: str, job_name: str = "") -> str:
 
 
 def merge_pr(task: Task, head_sha: str) -> None:
+    """Jeder Merge auf Forgejo geht hier durch. In der Wartung ruht er (HTTP 423 mit Grund)."""
+    from apps.ai_assistant import maintenance
+
+    with maintenance.work("Merge"):
+        _merge_pr(task, head_sha)
+
+
+def _merge_pr(task: Task, head_sha: str) -> None:
     api, headers = _api(task)
     resp = forgejo_request(
         requests.post,

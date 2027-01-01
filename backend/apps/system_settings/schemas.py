@@ -68,6 +68,9 @@ class SystemSettingsOut(Schema):
     login_pair_limit: int = 5
     login_window_seconds: int = 15
     repo_context_max_bytes: int = 60_000
+    worker_wake_interval_seconds: int = 60
+    worktree_prepare_max_timeouts: int = 3
+    maintenance_reminder_hours: int = 4
     overlap_check_enabled: bool = True
     overlap_allow_parallel: bool = True
     overlap_doc_file_patterns: str = "*.md"
@@ -87,6 +90,7 @@ class SystemSettingsOut(Schema):
     release_auto_merge_enabled: bool = True
     merge_require_verify_evidence: bool = True
     verify_run_timeout_minutes: int = 20
+    verify_run_wait_minutes: int = 180
     apex_keepalive_days: int = 6
     brainstorm_timeout_minutes: int = 10
     speech_input_enabled: bool = False
@@ -208,6 +212,9 @@ class SystemSettingsIn(Schema):
     login_pair_limit: Optional[int] = Field(None, ge=1, le=50)
     login_window_seconds: Optional[int] = Field(None, ge=5, le=60)
     repo_context_max_bytes: Optional[int] = Field(None, ge=6_000, le=100_000)
+    worker_wake_interval_seconds: Optional[int] = Field(None, ge=30, le=900)
+    worktree_prepare_max_timeouts: Optional[int] = Field(None, ge=1, le=20)
+    maintenance_reminder_hours: Optional[int] = Field(None, ge=0, le=720)
     overlap_check_enabled: Optional[bool] = None
     overlap_allow_parallel: Optional[bool] = None
     overlap_doc_file_patterns: Optional[str] = Field(None, max_length=300)
@@ -227,6 +234,7 @@ class SystemSettingsIn(Schema):
     release_auto_merge_enabled: Optional[bool] = None
     merge_require_verify_evidence: Optional[bool] = None
     verify_run_timeout_minutes: Optional[int] = Field(None, ge=2, le=120)
+    verify_run_wait_minutes: Optional[int] = Field(None, ge=5, le=1440)
     apex_keepalive_days: Optional[int] = Field(None, ge=0, le=6)
     brainstorm_timeout_minutes: Optional[int] = Field(None, ge=2, le=60)
     speech_input_enabled: Optional[bool] = None

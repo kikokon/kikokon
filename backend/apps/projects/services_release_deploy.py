@@ -467,6 +467,7 @@ def execute_stage_deploy(stage):
             result = start_container_test_deploy(stage)
         elif stage.role == "PROD":
             result = _transitional_prod_promote(stage)
+            note_self_promote(stage.project, stage.application, bool(result.get("success")))
         else:
             trigger = _legacy_test_trigger(stage, stage.project, stage.application)
             result = trigger()
@@ -633,11 +634,22 @@ def _record_confirmation(rel, stage, deployment, *, notes=None):
         rel.refresh_from_db(fields=["status", "deployed_prod_at", "deployed_test_at", "prod_commit_sha"])
     if is_prod:
         capture_on_promote(rel.pk)
+        note_self_promote(rel.project, rel.application, True, commit)
     deployment.worker_update = worker_update
     worker_note = request_worker_update(deployment)
     if notes is not None and worker_note:
         notes.append(worker_note)
     return True
+
+
+def note_self_promote(project, application, ok: bool, commit: str = "") -> None:
+    """Promote von KIKokon selbst: Nur nach einem Erfolg schlägt die Wartung ihr Ende vor (TW-826)."""
+    if not is_self_application(project, application):
+        return
+    from apps.ai_assistant import maintenance
+
+    promote = maintenance.Maintenance.Promote
+    maintenance.note_promote(promote.STARTED if ok else promote.FAILED, commit)
 
 
 def _start_backmerge(rel) -> str:

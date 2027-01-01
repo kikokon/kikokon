@@ -418,6 +418,12 @@ export const api = {
   getSuperpowersSkills: () =>
     request<import('../types').SuperpowersSkill[]>('/ai/skills'),
   getOllamaStatus: () => request<OllamaStatus>('/ai/status'),
+  /** Wartung für ganz KIKokon (TW-826). `withRunning` nennt laufende Arbeit auch ohne Wartung. */
+  getMaintenance: (withRunning = false) =>
+    request<import('../types').MaintenanceStatus>(`/maintenance${withRunning ? '?running=true' : ''}`),
+  beginMaintenance: (reason: string) =>
+    request<import('../types').MaintenanceStatus>('/maintenance', { method: 'POST', body: JSON.stringify({ reason }) }),
+  endMaintenance: () => request<import('../types').MaintenanceStatus>('/maintenance/end', { method: 'POST', body: '{}' }),
   getWorkerStatus: () => request<import('../types').WorkerStatus>('/ai/worker/status'),
   listWorkers: () => request<import('../types').ManagedWorker[]>('/workers'),
   setupWorkerRepo: (workerId: number, projectId: string) =>

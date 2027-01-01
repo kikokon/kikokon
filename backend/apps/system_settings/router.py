@@ -4,6 +4,7 @@ from typing import Literal, Optional
 from django.conf import settings as django_settings
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
+from config.log_text import count_client_message, one_line
 from config.auth import ROLE_ADMIN, allow_roles, require_roles, role_exempt
 from django.db import transaction
 from . import credential_targets, installations
@@ -235,21 +236,22 @@ class ClientLogIn(Schema):
 _frontend_logger = logging.getLogger("kikokon.frontend")
 
 
-def _one_line(text: str, limit: int) -> str:
-    return " ".join(str(text or "").split())[:limit]
-
-
 @router.post("/logs/client")
 @role_exempt("Client-Fehlerprotokollierung (EXEMPT_SUFFIXES); ändert keine Fachdaten und muss beim Anmelden erreichbar bleiben.")
 def log_client_message(request, payload: ClientLogIn):
     """Fehler und Hinweise, die im Frontend angezeigt wurden (Toasts, unbehandelte JS-Fehler), ins System-Log schreiben."""
+    over = count_client_message()
+    if over > 0:
+        if over == 1:
+            _frontend_logger.warning("Weitere Meldungen des Browsers werden bis zu einer Minute lang nicht protokolliert.")
+        return {"success": True}
     level = logging.ERROR if payload.level == "ERROR" else logging.WARNING
     _frontend_logger.log(
         level,
         "[%s] %s | Seite: %s",
-        _one_line(payload.source, 40) or "toast",
-        _one_line(payload.message, 1000),
-        _one_line(payload.page, 300) or "-",
+        one_line(payload.source, 40) or "toast",
+        one_line(payload.message, 1000),
+        one_line(payload.page, 300) or "-",
     )
     return {"success": True}
 

@@ -167,8 +167,10 @@ Beim Lösen einer Laufreservierung wird der zugehörige Lauf abgebrochen.
 <a id="automation"></a>
 ## Neue Automatikläufe pausieren und wieder freigeben
 
-1. `kikokon doctor automation status` zeigt die globale Startsperre an. `paused: true` bedeutet, dass
-   keine neuen Task-, Konzept- oder Release-Automatikläufe starten. Laufende Läufe arbeiten weiter.
+1. `kikokon doctor automation status` zeigt die globale Startsperre an. `paused: true` bedeutet: KIKokon ist in
+   Wartung. Neue Läufe, Prüfungen und Merges beginnen nicht. Aufträge warten, laufende Läufe arbeiten zu Ende.
+   Es ist dieselbe Sperre wie der Schalter „Wartung“ in der Oberfläche, der auch zeigt, worauf noch gewartet wird.
+   Nach einem Rückweg auf eine Version vor Einführung der Wartung hält die Sperre nur neue Automatikläufe an.
 2. Mit `kikokon doctor automation pause --dry-run` den Zielzustand prüfen. `kikokon doctor automation pause`
    setzt die Sperre sofort ohne Rückfrage.
 3. Nach der Störung mit `kikokon doctor automation resume --dry-run` die Freigabe prüfen und mit

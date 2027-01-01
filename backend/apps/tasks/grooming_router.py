@@ -6,6 +6,7 @@ from django.shortcuts import get_object_or_404
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.tasks import grooming
 from apps.tasks.models import BacklogGroomingSession
 from config.auth import ROLES_PO_ARCH_ADMIN, allow_roles
@@ -63,6 +64,7 @@ def create_session(request, payload: GroomingSessionIn):
     """Legt eine Sitzung über den offenen Backlog an und startet die erste KI-Runde im Hintergrund."""
     from apps.projects.models import Application, Project
 
+    maintenance.require_off()
     project = get_object_or_404(Project, id=payload.project_id)
     application = get_object_or_404(Application, id=payload.application_id) if payload.application_id else None
     actor = actor_name(request)
@@ -81,6 +83,7 @@ def get_session(request, session_id: UUID):
 @allow_roles(ROLES_PO_ARCH_ADMIN)
 def post_message(request, session_id: UUID, payload: GroomingMessageIn):
     """Hinweis an die KI oder Bitte um weitere Vorschläge. Die Antwort kommt im Hintergrund."""
+    maintenance.require_off()
     session = _guard(lambda: grooming.start_turn(_session(session_id), payload.content, actor=actor_name(request)))
     run_in_background(grooming.run_job, session.id)
     return 202, grooming.serialize(session)

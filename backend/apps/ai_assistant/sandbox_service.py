@@ -381,6 +381,20 @@ class TaskWorktreeService:
     def _request_worktree(
         self, action: str, payload: Dict[str, Any], timeout: int = 30, *, task: "Task | None" = None,
     ) -> Optional[Dict[str, Any]]:
+        from . import maintenance
+
+        if action in READ_ACTIONS:
+            return self._send_worktree(action, payload, timeout, task=task)
+        try:
+            # Vor dem Wecken: In der Wartung (TW-826) beginnt am Worktree nichts Neues.
+            with maintenance.work("Vorschau" if action.startswith("preview/") else "Worktree ändern", timeout_sec=timeout):
+                return self._send_worktree(action, payload, timeout, task=task)
+        except maintenance.MaintenanceActive as exc:
+            return {"supported": False, "exists": False, "success": False, "message": str(exc)}
+
+    def _send_worktree(
+        self, action: str, payload: Dict[str, Any], timeout: int = 30, *, task: "Task | None" = None,
+    ) -> Optional[Dict[str, Any]]:
         from .worker_selection import SpecialWorkerError
         from .worker_service import WorkerRepoError, missing_repo_message, validate_worker_paths
 
@@ -484,7 +498,7 @@ class TaskWorktreeService:
         except requests.Timeout as exc:
             if self.quick_status:
                 return {"deferred": True}
-            return {"supported": False, "exists": False, "success": False, "message": str(exc)}
+            return {"supported": False, "exists": False, "success": False, "timed_out": True, "message": str(exc)}
         except Exception as exc:
             return {
                 "supported": False,

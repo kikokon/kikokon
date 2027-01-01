@@ -12,6 +12,7 @@ import os
 import logging
 import time
 import requests
+from apps.ai_assistant import maintenance
 from apps.system_settings.credential_targets import approved_target, default_target
 from typing import List, Dict, Any, Optional
 
@@ -64,6 +65,7 @@ class LiteLLMService:
             logger.warning("[LiteLLMService] Model catalog unavailable: %s", exc)
             return {"configured": True, "models": [], "error": "Modellliste vom LiteLLM-Gateway ist nicht erreichbar."}
 
+    @maintenance.guarded("KI-Aufruf über das Gateway")
     def chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -113,6 +115,7 @@ class LiteLLMService:
             logger.error(f"[LiteLLMService] Request failed for model {target_model}: {e}")
             raise RuntimeError(f"LiteLLM Gateway error: {e}")
 
+    @maintenance.guarded("KI-Aufruf über das Gateway")
     def chat_completion_meta(
         self,
         messages: List[Dict[str, Any]],

@@ -586,6 +586,10 @@ def keepalive_tick(now_ts: Optional[float] = None) -> int:
     """
     import time
 
+    from apps.ai_assistant import maintenance
+
+    if maintenance.is_active():
+        return 0
     now_ts = time.time() if now_ts is None else now_ts
     if now_ts - _keepalive_last["at"] < KEEPALIVE_CHECK_SECONDS:
         return 0

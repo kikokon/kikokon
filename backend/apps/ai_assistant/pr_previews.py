@@ -12,6 +12,7 @@ from apps.projects.models_applications import Application, task_application, tas
 from apps.tasks.models import Task
 from apps.tasks.services_forgejo import COMMIT_SHA, ForgejoSyncError, get_pr, parse_forgejo_repo
 
+from . import maintenance
 from .automation import run_in_background
 from .dummy_context import resolve_dummy_profile
 from .models_preview import PreviewShare, PreviewSlot
@@ -103,6 +104,14 @@ def _protected_until(slot, proposed_expiry=None):
 
 
 def _run(slot_id):
+    try:
+        with maintenance.work("Web-Vorschau", timeout_sec=START_TIMEOUT):
+            _check_slot(slot_id)
+    except maintenance.MaintenanceActive:
+        return  # Der Auftrag bleibt fällig und beginnt nach der Wartung.
+
+
+def _check_slot(slot_id):
     now = timezone.now()
     lease = now + LEASE
     slots = PreviewSlot.objects.filter(pk=slot_id)

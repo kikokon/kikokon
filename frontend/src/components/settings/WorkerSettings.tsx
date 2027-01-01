@@ -348,6 +348,42 @@ export function WorkerSettings() {
           </small>
         </div>
         <div>
+          <label htmlFor="worker_wake_interval_seconds" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+            Weckabstand je Worker (Sekunden)
+          </label>
+          <InputNumber
+            inputId="worker_wake_interval_seconds"
+            value={form.worker_wake_interval_seconds ?? 60}
+            onValueChange={(e) => setForm((prev) => ({ ...prev, worker_wake_interval_seconds: e.value ?? 60 }))}
+            min={30}
+            max={900}
+            step={10}
+            style={{ width: '100%' }}
+            inputStyle={{ width: '100%' }}
+          />
+          <small className="text-600">
+            So oft weckt die Warteschlange einen Worker höchstens, egal wie viele Läufe auf ihn warten.
+          </small>
+        </div>
+        <div>
+          <label htmlFor="worktree_prepare_max_timeouts" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+            Zeitüberschreitungen der Worktree-Vorbereitung bis zum Abbruch
+          </label>
+          <InputNumber
+            inputId="worktree_prepare_max_timeouts"
+            value={form.worktree_prepare_max_timeouts ?? 3}
+            onValueChange={(e) => setForm((prev) => ({ ...prev, worktree_prepare_max_timeouts: e.value ?? 3 }))}
+            min={1}
+            max={20}
+            step={1}
+            style={{ width: '100%' }}
+            inputStyle={{ width: '100%' }}
+          />
+          <small className="text-600">
+            So oft in Folge darf sie bei einem erreichbaren Worker das Zeitlimit überschreiten, dann endet der Lauf.
+          </small>
+        </div>
+        <div>
           <label htmlFor="preview_static_max_slots" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
             Statische Vorschau-Plätze (max.)
           </label>

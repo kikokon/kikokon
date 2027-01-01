@@ -8,9 +8,17 @@
 # die begruendeten historischen Ausnahmen (TW-436).
 set -euo pipefail
 
+# Aeltere Versionen brechen bei leeren Listen ab. macOS liefert nur Bash 3.2 mit.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+  echo "Fehler: Der Secret-Scan braucht Bash 4.4 oder neuer, gefunden: ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}. Es wurde nichts geprueft. Unter macOS hilft: brew install bash" >&2
+  exit 2
+fi
+
 GITLEAKS_VERSION="8.30.1"
 GITLEAKS_SHA256_X64="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 GITLEAKS_SHA256_ARM64="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+GITLEAKS_SHA256_DARWIN_X64="dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709"
+GITLEAKS_SHA256_DARWIN_ARM64="b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5"
 ZERO_SHA="0000000000000000000000000000000000000000"
 
 REPO="."
@@ -153,6 +161,19 @@ resolve_log_opts() {
   fi
 }
 
+fail() {
+  echo "Fehler: $1 Es wurde nichts geprueft." >&2
+  exit 2
+}
+
+verify_checksum() {
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c - >/dev/null 2>&1
+  else
+    shasum -a 256 -c - >/dev/null 2>&1
+  fi
+}
+
 ensure_gitleaks_bin() {
   if [ -n "$GITLEAKS_BIN" ]; then
     if [ ! -x "$GITLEAKS_BIN" ]; then
@@ -173,34 +194,45 @@ ensure_gitleaks_bin() {
     fi
   fi
 
-  local machine arch expected_sha
-  machine="$(uname -m)"
-  case "$machine" in
-    x86_64|amd64)
-      arch="x64"
+  local platform target expected_sha
+  platform="$(uname -s) $(uname -m)"
+  case "$platform" in
+    "Linux x86_64"|"Linux amd64")
+      target="linux_x64"
       expected_sha="$GITLEAKS_SHA256_X64"
       ;;
-    aarch64|arm64)
-      arch="arm64"
+    "Linux aarch64"|"Linux arm64")
+      target="linux_arm64"
       expected_sha="$GITLEAKS_SHA256_ARM64"
       ;;
+    "Darwin x86_64")
+      target="darwin_x64"
+      expected_sha="$GITLEAKS_SHA256_DARWIN_X64"
+      ;;
+    "Darwin arm64")
+      target="darwin_arm64"
+      expected_sha="$GITLEAKS_SHA256_DARWIN_ARM64"
+      ;;
     *)
-      echo "Fehler: Nicht unterstuetzte CPU-Architektur fuer gitleaks: $machine" >&2
-      exit 2
+      fail "Nicht unterstuetztes System fuer gitleaks: $platform."
       ;;
   esac
+  command -v curl >/dev/null || fail "Zum Herunterladen von gitleaks fehlt curl."
+  command -v sha256sum >/dev/null || command -v shasum >/dev/null \
+    || fail "Fuer die Pruefsumme fehlt sha256sum oder shasum."
 
-  local archive="gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
+  local archive="gitleaks_${GITLEAKS_VERSION}_${target}.tar.gz"
   local url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
   local tmp_dir
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "${tmp_dir:-}"' EXIT
 
-  echo "Lade gitleaks v${GITLEAKS_VERSION} (${arch}) herunter ..."
-  curl -fsSL --retry 3 --retry-delay 3 -o "${tmp_dir}/${archive}" "$url"
-  echo "${expected_sha}  ${tmp_dir}/${archive}" | sha256sum -c - >/dev/null
-  tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir" gitleaks
+  echo "Lade gitleaks v${GITLEAKS_VERSION} (${target}) herunter ..."
+  curl -fsSL --retry 3 --retry-delay 3 -o "${tmp_dir}/${archive}" "$url" || fail "gitleaks konnte nicht geladen werden."
+  echo "${expected_sha}  ${tmp_dir}/${archive}" | verify_checksum || fail "Die Pruefsumme von ${archive} stimmt nicht."
+  tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir" gitleaks || fail "Das Archiv ${archive} ist nicht lesbar."
   chmod +x "${tmp_dir}/gitleaks"
+  "${tmp_dir}/gitleaks" version >/dev/null 2>&1 || fail "Das geladene gitleaks startet nicht auf diesem System ($platform)."
 
   mkdir -p "$cached_dir"
   mv "${tmp_dir}/gitleaks" "${cached_bin}.tmp.$$"

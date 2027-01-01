@@ -943,8 +943,8 @@ def validate_startup_config(
     allowed_hosts = config.get_list("DJANGO_ALLOWED_HOSTS", lowercase=True)
     if not allowed_hosts:
         errors.append("DJANGO_ALLOWED_HOSTS fehlt: mindestens ein expliziter Hostname muss konfiguriert sein.")
-    elif "*" in allowed_hosts:
-        errors.append("DJANGO_ALLOWED_HOSTS darf im Profil 'organisation' keinen Platzhalter '*' enthalten.")
+    elif "*" in allowed_hosts or "lan" in allowed_hosts:
+        errors.append("DJANGO_ALLOWED_HOSTS darf im Profil 'organisation' keinen Platzhalter ('*' oder 'lan') enthalten.")
     elif all(host in _LOCAL_ONLY_HOSTS for host in allowed_hosts):
         errors.append(
             "DJANGO_ALLOWED_HOSTS darf im Profil 'organisation' nicht nur lokale Adressen (localhost/127.0.0.1/testserver) enthalten."

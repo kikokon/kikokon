@@ -5,6 +5,9 @@ import { Dialog } from 'primereact/dialog';
 import { Tag } from 'primereact/tag';
 import { api } from '../api/client';
 import { MainBuildStatusPanel } from './MainBuildStatusPanel';
+import { MaintenancePromoteHint, promoteIsRisky } from './Maintenance';
+import { useMaintenance } from '../context/MaintenanceContext';
+import { useActiveProject } from '../context/ProjectContext';
 import { useUser } from '../context/UserContext';
 import type { ProjectRelease, ReleaseGate, ReleaseGateStage, ReleasePrState } from '../types';
 import { looksLikeRestart, outcomeIcon, waitUntilBack } from '../utils/deployFeedback';
@@ -42,6 +45,10 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
   const canApprovePr = canMergeRelease(currentUser.role);
   const canMerge = canMergeRelease(currentUser.role);
   const canDeploy = canDeployOrPromote(currentUser.role);
+  const { projects } = useActiveProject();
+  const { status: maintenance } = useMaintenance();
+  // Nur der Promote von KIKokon selbst startet den Server neu.
+  const restartsSelf = projects.some((project) => project.id === projectId && project.is_self);
   const [gate, setGate] = useState<ReleaseGate | null>(null);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -357,7 +364,11 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
         footer={
           <div className="flex justify-content-end gap-2">
             <Button type="button" text severity="secondary" label="Abbrechen" onClick={() => setPending(null)} />
-            <Button type="button" label={pending?.kind === 'merge' ? 'Jetzt mergen' : 'Jetzt promoten'} onClick={confirm} />
+            <Button
+              type="button"
+              label={pending?.kind === 'merge' ? 'Jetzt mergen' : restartsSelf && promoteIsRisky(maintenance) ? 'Trotzdem promoten' : 'Jetzt promoten'}
+              onClick={confirm}
+            />
           </div>
         }
       >
@@ -373,6 +384,7 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
               Release {release.version} wird auf „{pending.stage.name}“ ausgerollt.{' '}
               {pending.stage.note || 'Der Image-Stand wird gegen den bestätigten Test geprüft.'}
             </p>
+            {restartsSelf && <MaintenancePromoteHint version={release.version} />}
             <label htmlFor="release-gate-close-tasks" className="flex align-items-center gap-2 text-sm cursor-pointer">
               <Checkbox
                 inputId="release-gate-close-tasks"

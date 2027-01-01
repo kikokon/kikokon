@@ -33,6 +33,7 @@ class AutomationRunOut(Schema):
     halt_code: str = ""
     halt_reason: str = ""
     halt_ref: str = ""
+    wait_reason: str = ""
     halt_actions: List[Dict[str, str]] = []
     profile_id: str = ""
     only_profile: bool = False
@@ -446,6 +447,7 @@ class ConceptAutomationRunOut(Schema):
     current_step_label: str = ""
     halt_code: str = ""
     halt_reason: str = ""
+    wait_reason: str = ""
     halt_actions: List[Dict[str, str]] = []
     skipped_task_ids: List[str] = []
     history: List[Dict[str, Any]] = []
@@ -570,6 +572,7 @@ class ReleaseAutomationRunOut(Schema):
     halt_code: str = ""
     halt_reason: str = ""
     halt_ref: str = ""
+    wait_reason: str = ""
     halt_actions: List[Dict[str, str]] = []
     progress: Dict[str, Any] = {}
     skipped_task_ids: List[str] = []

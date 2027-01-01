@@ -83,6 +83,21 @@ export function AutomationSettings() {
           />
           <small className="text-600">Der Worker beendet eine CLI, die so lange nichts mehr tut: keine Ausgabe, keine Rechenzeit, keine Dateiänderung. Das fängt CLIs ab, die nach getaner Arbeit hängen bleiben. Das Ergebnis bleibt erhalten.</small>
         </div>
+        <div>
+          <label htmlFor="maintenance_reminder_hours" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+            Wartung: Erinnerung nach (Stunden, 0 = aus)
+          </label>
+          <InputNumber
+            inputId="maintenance_reminder_hours"
+            value={form.maintenance_reminder_hours ?? 4}
+            onValueChange={(e) => setForm((prev) => ({ ...prev, maintenance_reminder_hours: e.value ?? 4 }))}
+            min={0}
+            max={720}
+            style={{ width: '100%' }}
+            inputStyle={{ width: '100%' }}
+          />
+          <small className="text-600">Eine Benachrichtigung, wenn die Wartung so lange an ist. Beendet wird sie nur von Hand.</small>
+        </div>
         <div data-testid="automation-default-skill">
           <label htmlFor="automation_default_skill" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
             Standard-Skill für Automatikläufe
@@ -167,6 +182,25 @@ export function AutomationSettings() {
             inputStyle={{ width: '100%' }}
           />
           <small className="text-600">So lange dürfen die Prüfbefehle eines Projekts im Worktree höchstens laufen.</small>
+        </div>
+        <div>
+          <label htmlFor="verify_run_wait_minutes" style={{ display: 'block', fontWeight: 600, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
+            Prüflauf ohne CI: Höchste Wartezeit (Minuten)
+          </label>
+          <InputNumber
+            inputId="verify_run_wait_minutes"
+            value={form.verify_run_wait_minutes ?? 180}
+            onValueChange={(e) => setForm((prev) => ({ ...prev, verify_run_wait_minutes: e.value ?? 180 }))}
+            min={5}
+            max={1440}
+            step={5}
+            style={{ width: '100%' }}
+            inputStyle={{ width: '100%' }}
+          />
+          <small className="text-600">
+            Beginnt ein Prüflauf in dieser Zeit nicht, zum Beispiel weil sein Worker nicht erreichbar ist, endet er als
+            fehlgeschlagen.
+          </small>
         </div>
       </SettingsCard>
 

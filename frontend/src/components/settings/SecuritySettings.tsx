@@ -5,6 +5,7 @@ import { InputNumber } from 'primereact/inputnumber';
 import { Tag } from 'primereact/tag';
 import { api } from '../../api/client';
 import { useActiveProject } from '../../context/ProjectContext';
+import { MaintenanceCard } from '../Maintenance';
 import { WriteProtectionSettings } from '../WriteProtectionSettings';
 import { SavesDirectly, useSettingsForm } from './settingsForm';
 
@@ -61,6 +62,7 @@ export function SecuritySettings() {
         </div>
       </Card>
       <SavesDirectly />
+      <MaintenanceCard />
       {selfProject && (
         <Card
           style={{

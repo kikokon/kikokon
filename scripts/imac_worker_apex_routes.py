@@ -49,16 +49,16 @@ ALLOWED_REPO_ROOTS = tuple(
 )
 GIT_ENV = {**os.environ, "HOME": "/home/runner", "GIT_TERMINAL_PROMPT": "0"}
 
-IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}$")
-ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,99}$")
+IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,127}\Z")
+ALIAS_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]{0,99}\Z")
 # Verbindung ohne Wallet: host:port/service (z. B. lokale Oracle Free). Erlaubte Hosts legt der Worker selbst fest
 # (TW_APEX_DB_HOSTS, kommagetrennt); Standard nur die lokale Maschine.
-EZCONNECT_RE = re.compile(r"^(?://)?([A-Za-z0-9][A-Za-z0-9.\-]{0,62}):([0-9]{1,5})/([A-Za-z0-9][A-Za-z0-9_.\-]{0,62})$")
+EZCONNECT_RE = re.compile(r"^(?://)?([A-Za-z0-9][A-Za-z0-9.\-]{0,62}):([0-9]{1,5})/([A-Za-z0-9][A-Za-z0-9_.\-]{0,62})\Z")
 DEFAULT_DB_HOSTS = ("127.0.0.1", "localhost")
-COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
-VERSION_RE = re.compile(r"^[A-Za-z0-9._+\- ]{1,50}$")
-SOURCE_PART_RE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}\Z")
+VERSION_RE = re.compile(r"^[A-Za-z0-9._+\- ]{1,50}\Z")
+SOURCE_PART_RE = re.compile(r"^[A-Za-z0-9_.\-]+\Z")
 WALLET_MAX_BYTES = 1024 * 1024
 OUTPUT_MAX_CHARS = 20000
 PING_TIMEOUT = int(os.getenv("TW_APEX_PING_TIMEOUT", "180"))
@@ -564,7 +564,7 @@ def apex_export(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
 
 # --------------------------------------------------------------------------- DB-Skripte
 
-SCRIPT_RE = re.compile(r"^[0-9]{2,4}_[A-Za-z0-9_.\-]{1,120}\.sql$")
+SCRIPT_RE = re.compile(r"^[0-9]{2,4}_[A-Za-z0-9_.\-]{1,120}\.sql\Z")
 TRACK_TABLE = "TW_SCHEMA_SCRIPTS"
 DB_SCRIPT_MAX_BYTES = 2 * 1024 * 1024
 

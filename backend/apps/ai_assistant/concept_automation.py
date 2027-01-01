@@ -14,7 +14,7 @@ from django.db import IntegrityError, close_old_connections
 from django.db.models import Q
 from django.utils import timezone
 
-from apps.ai_assistant import automation
+from apps.ai_assistant import automation, maintenance
 from apps.ai_assistant.automation import NEXT, STOP, WAIT, AutomationError
 from apps.ai_assistant.models import AutomationRun, ConceptAutomationRun, task_control_conflict
 from apps.notifications import service as notifications
@@ -223,6 +223,7 @@ def _label(task: Optional[Task]) -> str:
     return (task.task_key or task.title[:40]) if task else "Task"
 
 
+@maintenance.automation_step
 def step(run: ConceptAutomationRun) -> str:
     """Ein Schritt: laufenden Task-Lauf beobachten oder den nächsten Task starten."""
     if run.state != "ACTIVE":
@@ -494,6 +495,7 @@ def serialize(run: ConceptAutomationRun) -> Dict[str, Any]:
         "current_step_label": automation.STEP_LABELS.get(child.step, "") if child else "",
         "halt_code": run.halt_code,
         "halt_reason": run.halt_reason,
+        "wait_reason": maintenance.run_wait_reason(run, child.execution_run if child else None),
         "halt_actions": [{"id": a, "label": ACTION_LABELS.get(a, a)} for a in (run.halt_actions or [])],
         "skipped_task_ids": list((run.context or {}).get("skipped") or []),
         "history": list(run.history or []),

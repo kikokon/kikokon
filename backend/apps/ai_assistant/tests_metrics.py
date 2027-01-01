@@ -128,14 +128,14 @@ class MetricsTests(TestCase):
         self.assertNotIn("GEHEIM", response.content.decode().upper())
 
     def test_query_count_does_not_grow_with_data(self):
-        with self.assertNumQueries(7):
+        with self.assertNumQueries(8):
             self._get()
         for _ in range(5):
             self._run(incidents=[INCIDENT])
             self._task(tags=[FOLLOWUP_TAG])
             worker = Worker.objects.create(name=secrets.token_hex(8), address="https://example.org")
             WorkerQueueEntry.objects.create(run=self._run(status="PENDING"), worker=worker)
-        with self.assertNumQueries(7):
+        with self.assertNumQueries(8):
             self._get()
 
 

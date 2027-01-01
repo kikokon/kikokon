@@ -12,13 +12,15 @@ from django.db import DatabaseError, InterfaceError, OperationalError, connectio
 from django.db.models import Case, Exists, F, OuterRef, Q, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.utils.crypto import salted_hmac
 from ninja.errors import HttpError
 
 from apps.projects import secret_box
 from apps.system_settings.models import SystemSettings
 
-from . import worker_access, worker_selection
+from . import maintenance, worker_access, worker_selection
+from .check_tasks import is_check_task
 from .models import AgentExecutionRun, TaskWorkerBinding, Worker, WorkerQueueEntry
 from .models_workers import WorkerDirectRun, WorkerRepoSetup
 from .sandbox_service import worker_for_worktree
@@ -136,7 +138,7 @@ def task_starting(run, *, bound=False):
     return others.exists()
 
 
-def enqueue(run, *, project_id, cli, worker=None, args=None, kwargs=None):
+def enqueue(run, *, project_id, cli, worker=None, args=None, kwargs=None, arrived_at=None):
     worker = worker or worker_for_worktree(run.task)
     encrypted = None
     if args is not None:
@@ -145,8 +147,14 @@ def enqueue(run, *, project_id, cli, worker=None, args=None, kwargs=None):
     entry = WorkerQueueEntry.objects.create(
         run=run, project_id=project_id, worker=worker, worker_bound=worker is not None,
         required_capability=worker_selection.required_capability(cli, run.task),
+        # Ein Abgleich mit main braucht oft nur Git. Er wartet erst auf den Agenten, wenn doch eine KI nötig ist.
+        required_agent="" if (kwargs or {}).get("sync_base") else worker_selection.required_agent(cli),
         start_parameters_enc=encrypted,
     )
+    if arrived_at:
+        WorkerQueueEntry.objects.filter(pk=entry.pk).update(
+            arrived_at=arrived_at, held_at=timezone.now(),  # Die Wartefrist zählt ab jetzt, nicht ab der Ankunft.
+        )
     dispatch()
     return entry
 
@@ -312,34 +320,66 @@ class DirectRun:
                 WorkerDirectRun.objects.filter(pk=self.record.pk).delete()
 
 
-def _direct_target(workers, client, *, cli, task, project, ai=False):
+def _direct_target(
+    workers, client, *, cli, task, project, ai=False, purpose="CUSTOM", about_task=None, needs=frozenset(),
+):
+    """Worker für einen Aufruf ohne Warteschlange. Projektzuordnung, Fähigkeiten und Agent gelten wie bei der Vergabe.
+
+    `about_task`: Der Aufruf liest nur im Worktree dieses Tasks (Audit, TW-828) und gehört deshalb zu dessen Worker.
+    `needs`: Weitere Fähigkeiten. Hat sie keiner, nennt der Aufruf den Grund selbst.
+    """
     current = next((worker for worker in workers if worker.pk == client.worker_id), None)
     if current is None:
         return None
-    bound = client.explicit_worker is not None and worker_for_worktree(task) == current
+    bound = client.explicit_worker is not None and worker_for_worktree(task or about_task) == current
+    agent = worker_selection.required_agent(cli, purpose) if cli else ""
+
+    def lacks(worker):
+        return worker_selection.lacks_agent(worker, agent, workers)
 
     def usable(worker):
         # Nur KI-Aufrufe (mit `cli` oder `ai`) hängen an der Zugangsart (TW-820).
         return not (worker.access_refusal if cli or ai else worker.config_problem)
 
-    open_for_run = current.accepts_run(bound=bound)
-    if open_for_run and (usable(current) or client.explicit_worker is not None):
-        return current  # Ein abgelehnter Worker nennt beim Aufruf seinen Grund.
-    if client.explicit_worker is not None:
-        raise worker_selection.WorkerClosed([current])
     assigned = worker_selection.assigned_workers(getattr(project, "pk", None), workers)
     allowed = [worker for worker in workers if not assigned or worker.pk in assigned]
-    required = worker_selection.required_capability(cli, task) if cli else ""
+    if client.explicit_worker is not None:
+        # Ein Task mit Worktree bleibt auf seinem Worker, auch wenn die Zuordnung sich danach geändert hat.
+        if not bound and current not in allowed:
+            names = ", ".join(worker.name for worker in allowed)
+            raise worker_selection.NoSuitableWorker(
+                f"Das Projekt ist nur {names} zugeordnet, nicht {current.name}. Bitte erneut starten.",
+            )
+        if not current.accepts_run(bound=bound):
+            raise worker_selection.WorkerClosed([current])
+        if lacks(current):
+            raise worker_selection.NoSuitableWorker(
+                worker_selection.agent_missing_message(agent, [current], bound=True),
+            )
+        return current  # Ein abgelehnter Worker nennt beim Aufruf seinen Grund.
+    required = ({worker_selection.required_capability(cli, task, purpose)} - {""} if cli else set()) | set(needs)
+    if cli and cli != "verify" and is_check_task(task):
+        required.add("read_only")
     accepting = [
-        worker for worker in allowed if worker.accepts_run() and usable(worker)
-        and (not required or worker.status_checked_at is None or required in worker.capabilities)
+        worker for worker in allowed if worker.accepts_run() and usable(worker) and not lacks(worker)
+        and (worker.status_checked_at is None or required.issubset(worker.capabilities))
     ]
+    if current in accepting:
+        return current
     if not accepting:
-        closed = [worker for worker in allowed if not worker.accepts_run() and usable(worker)]
-        refused = [worker for worker in allowed if worker.accepts_run() and not usable(worker)]
+        if all(lacks(worker) for worker in allowed):
+            raise worker_selection.NoSuitableWorker(
+                worker_selection.agent_missing_message(agent, allowed, assigned=bool(assigned)),
+            )
+        suitable = [worker for worker in allowed if not lacks(worker)]
+        closed = [worker for worker in suitable if not worker.accepts_run() and usable(worker)]
+        refused = [worker for worker in suitable if worker.accepts_run() and not usable(worker)]
         if not closed and refused:
             return refused[0]
-        raise worker_selection.WorkerClosed(closed or [current], worker_selection.first_config_problem(refused))
+        incapable = [worker for worker in suitable if worker.accepts_run()]
+        if not closed and incapable:
+            return incapable[0]  # Ihm fehlt eine andere Fähigkeit. Der Aufruf nennt sie selbst.
+        raise worker_selection.WorkerClosed(closed or suitable, worker_selection.first_config_problem(refused))
     # sorted ist stabil: Unter gleich erreichbaren Workern gilt die eingestellte Reihenfolge.
     return sorted(accepting, key=lambda worker: worker.reachable is False)[0]
 
@@ -356,17 +396,26 @@ def claim_direct_run(client, **options):
 
 
 @queue_transaction
-def _claim_direct_run(client, *, timeout_sec, cli="", task=None, project=None):
+def _claim_direct_run(
+    client, *, timeout_sec, cli="", task=None, project=None, purpose="CUSTOM", about_task=None, needs=frozenset(),
+):
     """Prüft den Betriebszustand und vermerkt den Aufruf unter der Sperre der Platzvergabe."""
     from . import worker_bindings
 
-    lock_queue()
+    settings = lock_queue()
+    permit = maintenance.current_permit()
+    if permit is not None:
+        permit.extend(timedelta(seconds=timeout_sec))
+    elif settings.automation_paused:
+        raise maintenance.MaintenanceActive(maintenance.reason())
     task_id = getattr(task, "pk", None)
     if worker_bindings.is_cleaning(task_id):
         raise HttpError(409, worker_bindings.CLEANING_MESSAGE)
     worker_bindings.invalidate(task_id)
     workers = list(Worker.objects.prefetch_related("projects"))
-    target = _direct_target(workers, client, cli=cli, task=task, project=project)
+    target = _direct_target(
+        workers, client, cli=cli, task=task, project=project, purpose=purpose, about_task=about_task, needs=needs,
+    )
     if target is None:
         return DirectRun(client)
     record = WorkerDirectRun.objects.create(
@@ -377,7 +426,9 @@ def _claim_direct_run(client, *, timeout_sec, cli="", task=None, project=None):
 
 @queue_transaction
 def _record_fixed_call(worker_id, timeout_sec):
-    if not lock_queue().worker_scaling_enabled:
+    # Ohne Prüfung der Wartung: Promote, Rückweg und Lesen bleiben dort möglich. Schreibendes prüft `maintenance.work`.
+    settings = lock_queue()
+    if not settings.worker_scaling_enabled:
         return None
     worker = Worker.objects.filter(pk=worker_id).first()
     if worker is None or worker.is_off:
@@ -409,22 +460,28 @@ def hold_worker(client, *, timeout_sec):
         DirectRun(client, record).release()
 
 
-def worker_for_new_run(project=None, *, start=False, ai=False):
-    """Ersatz für den ersten Worker, falls er nichts Neues annimmt. None lässt die bisherige Wahl bestehen.
+def worker_for_new_run(
+    project=None, *, start=False, ai=False, cli="", purpose="CUSTOM", task=None, needs=frozenset(),
+):
+    """Ersatz für den ersten Worker, falls er den Lauf nicht annehmen darf. None lässt die bisherige Wahl bestehen.
 
     `start`: Der Aufrufer will jetzt arbeiten, nicht nur anzeigen. Ein automatisch ausgeschalteter Worker startet dafür.
     Ein Worker mit gesperrter Adresse oder unlesbarem Token zählt immer wie ein geschlossener (TW-806).
     `ai`: Es folgt ein KI-Lauf. Ein abgelehnter Worker zählt dann wie ein geschlossener (TW-820).
+    `cli`, `purpose`: Profil oder Adapter und Zweck dieses Laufs. Ein Worker ohne den Agenten kommt dann nicht
+    infrage (TW-819).
+    `task`: Eine Prüfaufgabe braucht zusätzlich die Fähigkeit read_only. `needs`: weitere Fähigkeiten.
     """
     from . import worker_scaling
 
     workers = list(Worker.objects.prefetch_related("projects"))
-    if not workers or (workers[0].accepts_run() and not (
-        workers[0].access_refusal if ai else workers[0].config_problem
-    )):
+    if not workers:
         return None
     try:
-        return _direct_target(workers, WorkerService(), cli="", task=None, project=project, ai=ai)
+        target = _direct_target(
+            workers, WorkerService(), cli=cli, task=task, project=project, ai=ai, purpose=purpose, needs=needs,
+        )
+        return None if target is None or target.pk == workers[0].pk else target
     except worker_selection.WorkerClosed as exc:
         if start:
             worker_scaling.request(exc.workers)
@@ -445,8 +502,6 @@ def resolve_binding(entry):
 
 def retry_constraints(run, now, checked, capacity):
     """Berücksichtigt die Sperrfrist nach einem abgewiesenen Start oder Weckversuch."""
-    from . import router
-
     last_status = checked.get(run.worker_id)
     if (
         run.resume_context.get("retry_busy") and run.poll_heartbeat_at
@@ -456,7 +511,7 @@ def retry_constraints(run, now, checked, capacity):
         capacity[run.worker_id] = 0
     return bool(
         run.resume_context.get("wake_attempted") and run.poll_heartbeat_at
-        and run.poll_heartbeat_at > now - timedelta(seconds=router.RESUME_AFTER_SECONDS)
+        and run.poll_heartbeat_at > now - SystemSettings.worker_wake_interval()
     )
 
 
@@ -471,7 +526,7 @@ def open_work(workers):
         .values_list("worker_id", flat=True)
     )
     choices = set()
-    if worker_start_block_reason():
+    if worker_start_block_reason() or maintenance.is_active():
         return own, choices
     predecessor = AgentExecutionRun.objects.filter(
         task_id=OuterRef("run__task_id"), status="PENDING", started_at__isnull=False,
@@ -484,7 +539,7 @@ def open_work(workers):
         .exclude(Exists(predecessor), worker__isnull=True)
     )
     for entry in waiting.select_related("run__task").only(
-        "project_id", "worker_id", "worker_bound", "required_capability", "run__task__task_kind",
+        "project_id", "worker_id", "worker_bound", "required_capability", "required_agent", "run__task__task_kind",
     ):
         if entry.worker_id:
             own.add(entry.worker_id)
@@ -504,6 +559,25 @@ def _hold(entry, reason, now):
         AgentExecutionRun.objects.filter(pk=entry.run_id).update(summary=reason)
 
 
+def _first_waiting_round(now):
+    """Ankunft der frühesten Konzept-Runde, die auf die Wartung wartete und noch nicht eingereiht ist, sonst None.
+
+    Nach einem Neustart setzt der Watchdog sie fort. Kommt sie nicht zurück, hält sie bald niemanden mehr auf.
+    """
+    from apps.projects.models import ProjectThread
+
+    arrivals = []
+    for job in ProjectThread.objects.filter(
+        concept_job__status="RUNNING", concept_job__has_key="resume",
+    ).exclude(ai_provider="litellm").values_list("concept_job", flat=True):
+        resume, beat = job.get("resume") or {}, parse_datetime(job.get("started_at") or "")
+        if "wait_reason" not in job or resume.get("run_id") or not resume.get("since") or beat is None:
+            continue
+        if now - max(maintenance.effective_since(beat), PROCESS_STARTED) < ROUND_RETURNS_WITHIN:
+            arrivals.append(parse_datetime(resume["since"]))
+    return min(arrivals, default=None)
+
+
 def _dispatch():
     from . import router, worker_bindings, worker_repair
 
@@ -520,6 +594,8 @@ def _dispatch():
     ).alias(last_seen=Coalesce("run__poll_heartbeat_at", "arrived_at")).filter(
         last_seen__lte=now - timedelta(seconds=2 * router.RESUME_AFTER_SECONDS),
     )
+    if settings.automation_paused:
+        orphaned = orphaned.filter(state=WorkerQueueEntry.State.ASSIGNED)  # Wartendes läuft in der Wartung nicht ab.
     for entry in orphaned.select_related("run"):
         if router.interrupt_run(entry.run, now, 2 * router.RESUME_AFTER_SECONDS // 60):
             entry.delete()
@@ -527,12 +603,16 @@ def _dispatch():
         pending.filter(state=WorkerQueueEntry.State.ASSIGNED),
         now - timedelta(seconds=router.RESUME_AFTER_SECONDS),
     )
+    if settings.automation_paused:
+        maintenance.hold_queue()
+        return
     waiting = pending.filter(state=WorkerQueueEntry.State.WAITING, run__worker_job_id="")
     cutoff = now - timedelta(minutes=router.CLI_QUEUE_MAX_WAIT_MINUTES)
     workers = list(Worker.objects.prefetch_related("projects"))
     checked = {worker.pk: worker.status_checked_at for worker in workers}
     capacity = worker_selection.free_slots(workers)
     cleaning = worker_bindings.cleaning_tasks()
+    first_round = _first_waiting_round(now)
     for entry in waiting.select_related("run__task", "run__verify_run").defer("start_parameters_enc"):
         run = entry.run
         if run.task_id in cleaning:
@@ -546,12 +626,23 @@ def _dispatch():
             _hold(entry, reason, now)
             continue
         waiting_since = max(entry.arrived_at, entry.held_at or entry.arrived_at)
+        if reason := worker_selection.missing_agent(entry, workers):
+            # Bis zur Höchstwartezeit kann der Agent noch installiert werden. Danach endet auch ein gebundener Lauf.
+            if waiting_since <= cutoff:
+                router._append_step(run.pk, "ERROR", "KI-Umsetzung nicht gestartet", reason,
+                                    status="FAILED", phase="", summary=reason)
+                entry.delete()
+            elif reason != run.summary:
+                AgentExecutionRun.objects.filter(pk=run.pk).update(summary=reason)
+            continue
         if waiting_since <= cutoff and not entry.worker_bound and not run.resume_context.get("capability_wait"):
             router.interrupt_run(run, now, router.CLI_QUEUE_MAX_WAIT_MINUTES)
             entry.delete()
             continue
         if settings.worker_disconnected:
             continue
+        if first_round and entry.arrived_at > first_round:
+            continue  # Die frühere Konzept-Runde reiht sich gleich ein.
         wake_pause = retry_constraints(run, now, checked, capacity)
         if workers:
             worker = worker_selection.select_worker(entry, workers, capacity, wake_pause=wake_pause)
@@ -572,7 +663,8 @@ def _dispatch():
                 continue
             worker_id = None
         claimed = AgentExecutionRun.objects.filter(pk=run.pk, status="PENDING", started_at__isnull=True).update(
-            worker_id=worker_id, poll_heartbeat_at=now, **({"summary": ASSIGNED_SUMMARY} if entry.held_at else {}),
+            worker_id=worker_id, poll_heartbeat_at=now,
+            **({"summary": ASSIGNED_SUMMARY} if entry.held_at or worker_selection.AGENT_REMEDY in run.summary else {}),
         )
         if not claimed:
             continue
@@ -595,6 +687,9 @@ def dispatch():
 
 # Schlüssel in resume_context: seit wann KIKokon den Worker eines gestarteten Jobs vergeblich weckt (TW-857).
 JOB_WAKE_SINCE = "job_wake_since"
+PROCESS_STARTED = timezone.now()
+# So lange lässt die Warteschlange einer früheren Konzept-Runde nach Wartung oder Neustart den Vortritt.
+ROUND_RETURNS_WITHIN = timedelta(minutes=10)
 ASSIGNED_SUMMARY = "Wird im Hintergrund auf dem Worker ausgeführt…"
 
 
@@ -607,11 +702,51 @@ def defer_if_offline(run, result=None):
     return False
 
 
+def defer_failed_preparation(run, result):
+    """Stellt den Lauf nach einer misslungenen Worktree-Vorbereitung zurück. False: Der Aufrufer beendet ihn.
+
+    Ein währenddessen abgebrochener Lauf ist schon beendet und bleibt unberührt.
+    """
+    return _defer_preparation(run, result) or not AgentExecutionRun.objects.filter(
+        pk=run.pk, status="PENDING",
+    ).exists()
+
+
+def _defer_preparation(run, result):
+    """Zählt Zeitüberschreitungen in Folge.
+
+    Ein Worker, der trotz Zeitüberschreitung erreichbar ist, bekommt nur begrenzt viele Versuche in Folge.
+    Danach steht der Grund in `result["message"]`. Schläft er oder fehlt er, wartet der Lauf ohne Zählung.
+    """
+    if not (result.get("timed_out") and run.worker_id and hasattr(run, "queue_entry")):
+        return defer_if_offline(run, result)
+    client = WorkerService(run.worker)
+    if not client.is_agent_reachable(client.get_status()):
+        return defer_if_offline(run, result)
+    limit = SystemSettings.get_solo().worktree_prepare_max_timeouts
+    count = run.resume_context.get("prepare_timeouts", 0) + 1
+    if count >= limit:
+        result["message"] = (
+            f"Die Worktree-Vorbereitung hat {count}-mal in Folge das Zeitlimit überschritten, zuletzt auf Worker "
+            f"{run.worker.name}, obwohl er erreichbar ist. Bitte das Repository auf dem Worker prüfen."
+        )
+        return False
+    return defer_busy(
+        run.pk, prepare_timeouts=count,
+        reason=f"Zeitüberschreitung bei der Worktree-Vorbereitung ({count} von {limit}). Lauf wartet.",
+    )
+
+
 @transaction.atomic
-def defer_busy(run_id, *, reason="", offline=False, wake_attempted=False):
+def defer_busy(run_id, *, reason="", offline=False, wake_attempted=False, prepare_timeouts=0):
     """Ein abgewiesener Job gibt den Thread frei und behält seinen Platz in der FIFO-Reihenfolge."""
     lock_queue()
     run = AgentExecutionRun.objects.get(pk=run_id)
+    if hasattr(run, "verify_run"):
+        from . import verify_runs
+
+        if verify_runs.end_overdue_preparation(run):
+            return True
     entries = WorkerQueueEntry.objects.filter(
         run_id=run_id, run__status="PENDING", state=WorkerQueueEntry.State.ASSIGNED,
     )
@@ -633,7 +768,9 @@ def defer_busy(run_id, *, reason="", offline=False, wake_attempted=False):
             context.pop("wake_attempted", None)
             if wake_attempted:
                 context["wake_attempted"] = True
-            context["capability_wait"] = not offline
+            context["capability_wait"] = not offline and not prepare_timeouts
+        if prepare_timeouts:
+            context["prepare_timeouts"] = prepare_timeouts
         if offline:
             Worker.objects.filter(pk=run.worker_id).update(reachable=False)
         AgentExecutionRun.objects.filter(pk=run_id, status="PENDING").update(
@@ -641,6 +778,20 @@ def defer_busy(run_id, *, reason="", offline=False, wake_attempted=False):
             resume_context=context, **({"summary": reason} if reason else {}),
         )
     return bool(changed)
+
+
+def defer_unfit(run, client, *, agent, wake):
+    """Vor der Worktree-Vorbereitung zurückstellen, wenn dem Worker gerade etwas fehlt. Danach wäre der Lauf gebunden."""
+    entry = run.queue_entry
+    reason, movable = worker_selection.check_before_preparation(
+        client, agent=agent, required=worker_selection.required_capabilities(entry), wake=wake, bound=entry.worker_bound,
+    )
+    if not reason:
+        return False
+    if movable and agent:  # Ein Abgleich oder ein älterer Eintrag nennt den Agenten noch nicht.
+        WorkerQueueEntry.objects.filter(run=run).update(required_agent=agent)
+    defer_busy(run.pk, reason=reason if movable else f"Worker {client.worker.name}: {reason}")
+    return True
 
 
 def ready_for_start(run, client):
@@ -661,6 +812,9 @@ def ready_for_start(run, client):
         return None
     if entry.required_capability != "verify" and (reason := worker_access.refusal(worker_access.access_state(status))):
         defer_busy(run.pk, reason=f"Worker {client.worker.name}: {reason}")
+        return None
+    if reason := worker_selection.reported_missing(client.worker, status, entry.required_agent):
+        defer_busy(run.pk, reason=reason)
         return None
     missing = worker_selection.required_capabilities(entry).difference(status.get("capabilities") or [])
     if missing:
@@ -684,8 +838,22 @@ def _enqueue_concept(thread, cli, actor):
         title=thread.title, triggered_by=actor, model_name=router.cli_model_name(cli),
         status="PENDING", phase="WARTET", poll_heartbeat_at=timezone.now(),
     )
-    enqueue(run, project_id=thread.project_id, cli=cli, worker=getattr(thread, "repo_context_worker", None))
+    enqueue(run, project_id=thread.project_id, cli=cli, worker=getattr(thread, "repo_context_worker", None),
+            arrived_at=getattr(thread, "queued_since", None))
     return run
+
+
+def withdraw_concept(run_id):
+    """Nimmt den noch nicht begonnenen Lauf einer Runde zurück, die neu beginnt. Liefert seine Ankunftszeit."""
+    entry = WorkerQueueEntry.objects.filter(run_id=run_id).first() if run_id else None
+    if entry is None or not AgentExecutionRun.objects.filter(
+        pk=run_id, status="PENDING", started_at__isnull=True,
+    ).update(
+        status="WARNING", phase="", cli_outcome="UNTERBROCHEN", summary="Nach einem Neustart neu eingereiht.",
+    ):
+        return None
+    entry.delete()
+    return entry.arrived_at
 
 
 @queue_transaction
@@ -699,8 +867,14 @@ def start_assigned(run):
             state=WorkerQueueEntry.State.WAITING,
         )
         return 0
-    worker_bindings.invalidate(run.task_id)
     now = timezone.now()
+    if hasattr(run, "verify_run"):
+        from . import verify_runs
+
+        # Die Zuteilung kann dem Watchdog zuvorkommen. Ein abgelaufener Prüflauf beginnt trotzdem nicht mehr.
+        if verify_runs.end_overdue_wait(run.verify_run, now):
+            return 0
+    worker_bindings.invalidate(run.task_id)
     run.resume_context[START_TRACKED] = True
     return AgentExecutionRun.objects.filter(
         pk=run.pk, status="PENDING", started_at__isnull=True, queue_entry__state=WorkerQueueEntry.State.ASSIGNED,
@@ -725,17 +899,13 @@ def _keep_held_round_alive(thread, run, now):
     entry = WorkerQueueEntry.objects.filter(run=run).only("held_at").first()
     if not entry or not entry.held_at or entry.held_at < now - timedelta(minutes=2):
         return
-    job = type(thread).objects.filter(pk=thread.pk).values_list("concept_job", flat=True).first() or {}
-    if job.get("status") == "RUNNING":
-        type(thread).objects.filter(pk=thread.pk).update(
-            concept_job={**job, "started_at": now.isoformat(), "wait_reason": run.summary},
-        )
+    _update_round(thread, lambda job: job.update(started_at=now.isoformat(), wait_reason=run.summary))
 
 
-def _clear_wait_reason(thread):
-    job = type(thread).objects.filter(pk=thread.pk).values_list("concept_job", flat=True).first() or {}
-    if job.pop("wait_reason", None):
-        type(thread).objects.filter(pk=thread.pk).update(concept_job=job)
+def _update_round(thread, change):
+    from apps.projects.concept_router import update_job
+
+    update_job(thread.pk, getattr(getattr(thread, "maintenance_wait", None), "runner", None), change)
 
 
 def execute_concept(thread, *, cli, actor, prompt, cwd):
@@ -750,13 +920,26 @@ def execute_concept(thread, *, cli, actor, prompt, cwd):
             cwd=cwd, thread=thread,
         )
     run = _enqueue_concept(thread, cli, actor)
+    thread.queued_since = None  # Gilt nur für den ersten Aufruf einer Runde, die auf die Wartung gewartet hat.
+    permit = maintenance.current_permit()
+    waiting_round = getattr(thread, "maintenance_wait", None)
     job_open = False
     try:
+        if waiting_round is not None and waiting_round.held:
+            waiting_round.beat = None
+            waiting_round.note(run)
+            dispatch()  # Die Runde hat ihren Platz, spätere Läufe dürfen wieder.
         while True:
             run.refresh_from_db()
             if run.status != "PENDING":
                 return {"success": False, "error": run.summary}
-            if WorkerQueueEntry.objects.filter(run=run, state=WorkerQueueEntry.State.WAITING).exists():
+            if entry := WorkerQueueEntry.objects.filter(run=run, state=WorkerQueueEntry.State.WAITING).first():
+                if reason := worker_selection.missing_agent(entry, list(Worker.objects.all())):
+                    # Hier wartet jemand auf die Antwort. Der Grund kommt deshalb sofort.
+                    AgentExecutionRun.objects.filter(pk=run.pk, status="PENDING").update(
+                        status="FAILED", phase="", summary=reason,
+                    )
+                    return {"success": False, "error": reason}
                 now = timezone.now()
                 # Bis zum ersten Neuversuch ist der Zeitstempel der Abweisung maßgeblich.
                 retry_pending = (
@@ -767,13 +950,26 @@ def execute_concept(thread, *, cli, actor, prompt, cwd):
                     AgentExecutionRun.objects.filter(
                         pk=run.pk, status="PENDING", queue_entry__state=WorkerQueueEntry.State.WAITING,
                     ).update(poll_heartbeat_at=now, resume_context={**run.resume_context, "retry_busy": False})
-                _keep_held_round_alive(thread, run, now)
+                if permit is not None:
+                    permit.pause()
+                if waiting_round is not None and (waiting_round.held or maintenance.is_active()):
+                    waiting_round.note(run)
+                else:
+                    _keep_held_round_alive(thread, run, now)
                 time.sleep(JOB_POLL_SECONDS)
                 dispatch()
                 continue
+            if permit is not None:
+                try:
+                    permit.begin(still_open=lambda: maintenance.run_occupied(run.pk))
+                except maintenance.MaintenanceActive:
+                    continue  # Der Platz wurde inzwischen zurückgenommen.
             if not start_assigned(run):
                 continue
-            _clear_wait_reason(thread)
+            if waiting_round is not None:
+                waiting_round.clear()
+            else:
+                _update_round(thread, lambda job: job.pop("wait_reason", None))
             worker = WorkerService(run.worker)
             run.resume_context.update(cli=cli, timeout_sec=CONCEPT_TIMEOUT_SECONDS)
             result = worker.execute_cli(

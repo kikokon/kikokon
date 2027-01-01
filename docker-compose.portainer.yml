@@ -1,7 +1,7 @@
-# KIKokon Sovereign AI Multi-Stack für Portainer (Raspberry Pi ARM64)
+# KIKokon für Portainer, zum Beispiel auf einem Raspberry Pi
 # Beinhaltet:
-# 1. KIKokon Backend (Port 8008 auf Pi, da 8000 belegt ist)
-# 2. KIKokon Web UI Frontend (Port 3080 auf Pi, da 3000 für Grafana reserviert ist)
+# 1. KIKokon Backend (Port 8008)
+# 2. KIKokon Web UI Frontend (Port 3080)
 # 3. Watchtower: Redeployment bei neuen Container-Images, automatisch alle 5 Minuten und sofort
 #    über den Deploy-Knopf (HTTP-API). Ersatz für Stack-Webhooks, die es nur in Portainer BE gibt.
 #    Erforderliche Stack-Umgebungsvariable in Portainer: WATCHTOWER_API_TOKEN (beliebiges langes Zufallspasswort)
@@ -11,7 +11,7 @@
 # Tokens) als Stack-Umgebungsvariablen setzen; Vorlage dafür: deploy/compose.env.example.
 #
 # TW-491/TW-505: KIKokon-Namen (Images kikokon-*, Container kikokon-*, Variablen KIKOKON_*).
-# Stack-Name und Volume-Namen bleiben unverändert (Daten!).
+# Die Volume-Namen bleiben unverändert (Daten!).
 # Ohne KIKOKON_IMAGE_REGISTRY kommen die öffentlichen Images aus ghcr.io/kikokon (TW-500, Standard für
 # Fremdinstallationen). Eigene Registry: KIKOKON_IMAGE_REGISTRY setzen. Der Rückfall ist bewusst nicht als
 # ${...:?} verschachtelt: Docker Compose prüft innere Pflichtwerte auch dann, wenn der äußere Wert gesetzt ist (TW-438).
@@ -31,7 +31,7 @@ services:
       - DJANGO_SETTINGS_MODULE=config.settings
       # Die Namen müssen zu config/settings.py passen (DJANGO_* / KIKOKON_* / OLLAMA_BASE_URL).
       - DJANGO_DEBUG=False
-      - DJANGO_ALLOWED_HOSTS=*
+      - DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,${DJANGO_ALLOWED_HOSTS:-lan}
       - KIKOKON_INSTANCE_MODE=raspberry-pi
       # Promotion und Rollback verwenden dieselben Image-Namen wie dieser Stack (TW-491)
       - KIKOKON_IMAGE_NAME_PREFIX=kikokon
@@ -126,7 +126,7 @@ services:
       - WATCHTOWER_INCLUDE_STOPPED=false
       - WATCHTOWER_REVIVE_STOPPED=false
       # Nur Container mit dem Label com.centurylinklabs.watchtower.enable=true aktualisieren,
-      # damit andere Container auf dem Pi (z. B. Grafana) nicht ungefragt neu gestartet werden.
+      # damit andere Container auf demselben Rechner nicht ungefragt neu gestartet werden.
       - WATCHTOWER_LABEL_ENABLE=true
 
 volumes:

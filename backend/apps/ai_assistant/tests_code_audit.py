@@ -419,9 +419,8 @@ class RepoAuditTests(AuditSetup):
         self.capabilities = ["jobs"]
         done = self.files("src/a.py")
         self.assertEqual(done["verdict"], OPEN)
-        self.assertNotIn("context_files", self.sent[0])
-        self.assertNotIn("context_max_bytes", self.sent[0])
-        self.assertIn("Worker", done["reason"])
+        self.assertEqual(self.sent, [], "Ohne die verlangten Dateien startet kein Modellaufruf.")
+        self.assertIn("Worker aktualisieren", done["reason"])
 
     def test_broken_reports_prove_nothing(self):
         for report in ("ja", {"files": "src/a.py"}, {"files": [{"path": "src/a.py", "complete": "ja"}]}, {"files": [None]}):

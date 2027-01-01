@@ -11,6 +11,7 @@ from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 
 from config import proxy_accounts, write_protection
+from config.log_text import one_line
 from config.actor import actor_identity, actor_name
 from config.auth import KIKokonAuth, PROXY_CHECK_FAILED, ProxyAccessDenied, ROLE_ADMIN, allow_roles, require_roles, role_exempt
 from django.middleware.csrf import get_token
@@ -308,7 +309,7 @@ def login(request, payload: LoginIn, response: HttpResponse):
         logger.error("Anmeldung fehlgeschlagen (Datenbank nicht lesbar – fail closed).", exc_info=True)
         raise HttpError(503, "Anmeldung derzeit nicht möglich (Datenbank nicht lesbar).")
     if account is None:
-        logger.warning("Fehlgeschlagene Anmeldung für %s", (payload.username or "?")[:60])
+        logger.warning("Fehlgeschlagene Anmeldung für %s", one_line(payload.username, 60) or "?")
         raise HttpError(401, "Benutzername oder Passwort stimmt nicht, oder das Konto ist gesperrt.")
     login_limit.remember_device(response, account["id"])
     return _status(request)

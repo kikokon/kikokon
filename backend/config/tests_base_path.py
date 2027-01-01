@@ -18,6 +18,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import parse_cookie
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 
+from config.hosts import split_lan
 from config.profiles import load_config, validate_startup_config
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -229,11 +230,12 @@ class BasePathTemplateTests(TestCase):
         (url,) = [part for part in yaml.safe_load(_text("docker/docker-compose.yml"))["services"]["backend"]["healthcheck"]["test"] if "://" in part]
         address = urlsplit(url)
         for value in ("", "kikokon.example.org", "kikokon.example.org,localhost"):
-            with self.subTest(value), override_settings(ALLOWED_HOSTS=self.compose_hosts(value)):
+            allowed, lan = split_lan(self.compose_hosts(value), [])
+            with self.subTest(value), override_settings(ALLOWED_HOSTS=allowed, LAN_HOSTS=lan):
                 self.assertEqual(Client().get(address.path, headers={"Host": address.netloc}).status_code, 200)
-                self.assertEqual(Client().get(address.path, headers={"Host": "kikokon.example.org"}).status_code, 200)
-                other = Client().get(address.path, headers={"Host": "fremd.example.org"}).status_code
-                self.assertEqual(other, 400 if value else 200)
+                own = value.split(",")[0] or "192.0.2.10"
+                self.assertEqual(Client().get(address.path, headers={"Host": own}).status_code, 200)
+                self.assertEqual(Client().get(address.path, headers={"Host": "fremd.example.org"}).status_code, 400)
         self.assertIn("\nDJANGO_ALLOWED_HOSTS=\n", _text("deploy/compose.env.example"))
 
     def test_organisation_still_demands_a_target_address(self):

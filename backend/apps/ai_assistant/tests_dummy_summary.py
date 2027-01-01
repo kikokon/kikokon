@@ -93,6 +93,7 @@ class DummyApprovalSummaryTests(TestCase):
 
         run = AgentExecutionRun.objects.get(id=run_id)
         self.assertIsNone(run.task_id)
+        self.assertEqual(run.queue_entry.project_id, self.project.id, "Sonst gilt die Projektzuordnung der Worker nicht.")
         self.assertEqual(run.status, "PENDING")
         self.assertIn("Runde 2", run.title)
 

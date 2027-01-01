@@ -21,6 +21,7 @@ from apps.ai_assistant.dashboard_router import router as dashboard_router
 from apps.ai_assistant.brainstorm_router import router as brainstorm_router
 from apps.ai_assistant.skills_router import router as skills_router
 from apps.ai_assistant.metrics import router as metrics_router
+from apps.ai_assistant.maintenance_router import router as maintenance_router
 from apps.ai_assistant.worker_scaling import router as worker_scaling_router
 from apps.pulse.router import router as pulse_router
 from apps.cicd.router import router as cicd_router
@@ -162,6 +163,7 @@ api.add_router("/dashboard", dashboard_router)
 api.add_router("/brainstorm", brainstorm_router, tags=["Brainstorming"])
 api.add_router("/skills", skills_router, tags=["KI-Skills"])
 api.add_router("/metrics", metrics_router)
+api.add_router("/maintenance", maintenance_router)
 api.add_router("/pulse", pulse_router, tags=["Team Pulse & Friction Feedback"])
 api.add_router("/cicd", cicd_router, tags=["CI/CD & Pipeline Management"])
 api.add_router("/projects/", projects_router)

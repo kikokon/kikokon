@@ -1463,6 +1463,8 @@ export interface ManagedWorker extends Omit<WorkerSettingsInput, 'token'> {
   token_rejected?: boolean;
   /** null: noch nicht geprüft */
   reachable: boolean | null;
+  /** Agenten, zu denen sich der Worker geäußert hat. Fehlt einer, ist unbekannt, ob er installiert ist (TW-819). */
+  agents?: { label: string; installed: boolean }[];
   capabilities: string[];
   cached_models: Record<string, { id: string; label: string }[]>;
 }
@@ -1541,6 +1543,11 @@ export interface SystemSettings {
   login_pair_limit?: number;
   login_window_seconds?: number;
   repo_context_max_bytes?: number;
+  /** Abstand zwischen zwei automatischen Weckversuchen desselben Workers in Sekunden. */
+  worker_wake_interval_seconds?: number;
+  /** So viele Zeitüberschreitungen der Worktree-Vorbereitung in Folge beenden einen Lauf. */
+  worktree_prepare_max_timeouts?: number;
+  maintenance_reminder_hours?: number;
   overlap_check_enabled: boolean;
   overlap_allow_parallel: boolean;
   overlap_doc_file_patterns?: string;
@@ -1564,6 +1571,7 @@ export interface SystemSettings {
   release_auto_merge_enabled?: boolean;
   merge_require_verify_evidence?: boolean;
   verify_run_timeout_minutes?: number;
+  verify_run_wait_minutes?: number;
   /** TW-177: Lebenszeichen an APEX-Stages alle n Tage (0 = aus, höchstens 6). */
   apex_keepalive_days?: number;
   brainstorm_timeout_minutes?: number;
@@ -2812,6 +2820,8 @@ export interface AutomationRun {
   halt_reason: string;
   /** Kennung des angezeigten Halts; geht mit jeder Aktion zurück. */
   halt_ref?: string;
+  /** Warum der Lauf gerade wartet, z. B. auf das Ende der Wartung */
+  wait_reason?: string;
   halt_actions: AutomationRunAction[];
   profile_id: string;
   only_profile: boolean;
@@ -2898,6 +2908,8 @@ export interface ConceptAutomationRun {
   current_step_label: string;
   halt_code: string;
   halt_reason: string;
+  /** Warum der Lauf gerade wartet, z. B. auf das Ende der Wartung */
+  wait_reason?: string;
   halt_actions: AutomationRunAction[];
   skipped_task_ids: string[];
   history: Array<{ at: string; kind: string; note: string }>;
@@ -2964,6 +2976,8 @@ export interface ReleaseAutomationRun {
   halt_reason: string;
   /** Kennung des angezeigten Halts; geht mit jeder Aktion zurück. */
   halt_ref?: string;
+  /** Warum der Lauf gerade wartet, z. B. auf das Ende der Wartung */
+  wait_reason?: string;
   halt_actions: AutomationRunAction[];
   progress: { done?: number; total?: number; skipped?: string[] };
   skipped_task_ids: string[];
@@ -3784,4 +3798,21 @@ export interface DashboardOverview {
   releases: DashboardCard<DashboardReleaseItem>;
   card_limit: number;
   generated_at: string;
+}
+
+/** Wartung für ganz KIKokon (TW-826) */
+export interface MaintenanceStatus {
+  active: boolean;
+  reason: string;
+  actor: string;
+  source: string;
+  started_at: string | null;
+  /** Nichts läuft mehr, und jeder Worker hat das danach bestätigt */
+  ready: boolean;
+  running: { label: string; worker: string }[];
+  workers: { name: string; state: 'READY' | 'BUSY' | 'WAITING' | 'UNREACHABLE'; text: string }[];
+  waiting: number;
+  suggest_end: boolean;
+  promote_state: string;
+  overdue: boolean;
 }

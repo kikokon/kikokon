@@ -183,6 +183,8 @@ export function ConceptAutomationPanel({ threadId }: { threadId: string }) {
               {run.state === 'ACTIVE' && run.current_step_label && <span className="text-600">({run.current_step_label})</span>}
             </div>
           )}
+          {run.state === 'ACTIVE' && run.wait_reason && <Message severity="info" className="justify-content-start" text={run.wait_reason} />}
+
           {run.state === 'HALTED' && (
             <div className="p-2 border-round bg-orange-50 border-1 border-orange-200" role="status">
               <div className="font-semibold mb-1">Halt</div>

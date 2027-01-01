@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Sequence
 
 import requests
 
+from config.legacy_names import canonical_profile_id
+
 
 STOP_WORDS = {
     "aber", "auch", "bei", "bitte", "dass", "eine", "einer", "eines", "einem", "für",
@@ -290,24 +292,28 @@ def build_concept_repo_context(thread: Any, query: str, focus: str = "") -> str:
         return ""
 
     try:
-        from apps.ai_assistant.models_workers import WorkerConfigurationError
+        from apps.ai_assistant.models_workers import Worker, WorkerConfigurationError
         from apps.ai_assistant.worker_queue import worker_for_new_run
-        from apps.ai_assistant.worker_selection import WorkerClosed
+        from apps.ai_assistant.worker_selection import WorkerClosed, lacks_agent, required_agent
         from apps.ai_assistant.worker_service import (
             WorkerRepoError, WorkerService, missing_repo_message, validate_worker_paths, worker_repo_path,
         )
 
         assigned = list(project.workers.all()) if getattr(project, "pk", None) else []
         # Zuerst ein Worker, der neue Läufe annimmt. Sonst liest notfalls ein geleerter nur den Repo-Stand.
-        # Auf die Runde folgt ein KI-Lauf: Ein abgelehnter Worker zählt wie ein geschlossener (TW-820).
+        # Auf die Runde folgt ein KI-Lauf: Ein abgelehnter Worker (TW-820) und einer ohne den Agenten (TW-819)
+        # zählen wie ein geschlossener.
+        provider = canonical_profile_id(getattr(thread, "ai_provider", ""))
+        cli = provider.removeprefix("worker-") if provider.startswith("worker-") else ""
+
         def takes_round(item):
-            return item.accepts_run() and not item.access_refusal
+            return item.accepts_run() and not item.access_refusal and not (cli and lacks_agent(item, required_agent(cli)))
 
         selected = next((item for item in assigned if takes_round(item)), assigned[0] if assigned else None)
         worker = WorkerService(selected)
         if selected is None and worker.worker and not takes_round(worker.worker):
             try:
-                worker = WorkerService(worker_for_new_run(ai=True))
+                worker = WorkerService(worker_for_new_run(ai=True, cli=cli))
             except WorkerClosed:
                 pass
         if worker.worker and not worker.is_off and (problem := worker.worker.config_problem):
@@ -315,14 +321,16 @@ def build_concept_repo_context(thread: Any, query: str, focus: str = "") -> str:
             return f"=== REPO-KONTEXT ===\n{problem}"
         if worker.worker:
             repo_path = worker_repo_path(worker.worker, project=project)
-            # Nur dann ist die Runde an diesen Worker gebunden. Sonst wartet sie auf einen aufnahmebereiten.
-            if takes_round(worker.worker):
-                thread.repo_context_worker = worker.worker
         thread.repo_context_path = repo_path
         status = worker.get_status(timeout=1.0)
         # Eine wartende neue Runde ist kein Grund, einen geleerten Worker zu wecken.
         if not status.get("is_awake") and (worker.worker is None or worker.worker.accepts_run()):
             status = worker.wake(wait_for_online=True, max_wait_sec=18)
+        # Die Runde ist nur an diesen Worker gebunden, wenn er sie nach dem aktuellen Status annimmt. Sonst wartet
+        # sie auf einen aufnahmebereiten.
+        current = Worker.objects.filter(pk=worker.worker_id).first() if worker.worker else None
+        if current and takes_round(current):
+            thread.repo_context_worker = current
         if worker.is_off is True:
             return (
                 f"=== REPO-KONTEXT ===\nDer Worker {worker.worker.closed_note()}; das Repo {repo_path} wurde nicht "

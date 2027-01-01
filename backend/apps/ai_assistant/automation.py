@@ -23,6 +23,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import AgentExecutionRun, AutomationRun, automation_pause_reason
 from apps.ai_assistant.run_outcome import is_failed_test_evidence
 from apps.ai_assistant.sandbox_service import (
@@ -1161,7 +1162,7 @@ def _step_publish(run: AutomationRun, task: Task) -> str:
 
 def _ci_wait_elapsed(run: AutomationRun) -> float:
     started = parse_datetime(str((run.context or {}).get("ci_wait_started_at") or "")) or run.updated_at
-    return max(0.0, (timezone.now() - started).total_seconds())
+    return max(0.0, (timezone.now() - maintenance.effective_since(started)).total_seconds())
 
 
 def _format_ci_timestamp(iso_value: str) -> str:
@@ -1613,6 +1614,10 @@ def _step_ci_wait(run: AutomationRun, task: Task) -> str:
     return WAIT
 
 
+# Der Halt nennt keinen Prüflauf (ältere Version): „Erneut prüfen“ gilt dem gescheiterten Prüflauf des aktuellen Stands.
+RESTART_CURRENT = "current"
+
+
 def _verify_without_ci(
     run: AutomationRun, task: Task, number: Any, head_sha: str, *, pr: Optional[Dict[str, Any]] = None
 ) -> str:
@@ -1621,23 +1626,38 @@ def _verify_without_ci(
 
     evidence = verify_runs.evidence_state(task, head_sha, "none")
     state = evidence["state"]
+    # „Erneut prüfen“ gilt dem damals gescheiterten Prüflauf (TW-744). Scheitert sein Nachfolger, hält der Lauf wieder.
+    failed = evidence["run"]["id"] if state == "failed" else None
+    if (run.context or {}).get("restart_verify") == RESTART_CURRENT:
+        # Gilt nur für den Stand beim Klick. Läuft schon ein Prüflauf oder fehlt er, ist der Klick damit verbraucht.
+        run.context = {**run.context, "restart_verify": failed or ""}
+        if not _commit(run):
+            return STOP
+    restart = failed is not None and (run.context or {}).get("restart_verify") == failed
     if state == "passed":
         return _merge_halt(
             run, task, number, "Keine CI-Prüfung gemeldet; der Prüflauf im Worktree ist grün.", pr=pr, ci_green=False,
         )
     if state == "running":
         return WAIT
-    if state == "failed":
+    if state == "failed" and not restart:
+        # Nur dieser Prüflauf gab den Ausschlag, auch wenn es zu anderen Ständen jüngere gibt.
+        run.context = {**(run.context or {}), "failed_verify": failed}
         return _halt(
             run, "VERIFY_FAILED",
             f"Der Prüflauf für PR #{number} ist fehlgeschlagen ({evidence['run']['error']}).",
             ["retry_run", "resume"],
         )
-    if state == "missing" and evidence["required"]:
+    if state == "failed" or (state == "missing" and evidence["required"]):
         try:
-            verify_runs.start(task, head_sha, actor="Automatiklauf")
+            verify_runs.start(task, head_sha, actor="Automatiklauf", replaces=failed)
         except verify_runs.VerifyError as exc:
-            return _halt(run, "VERIFY_FAILED", f"Der Prüflauf für PR #{number} konnte nicht starten: {exc}", ["resume"])
+            # Der nächste Klick gilt wieder demselben gescheiterten Prüflauf.
+            run.context = {**(run.context or {}), "failed_verify": failed or ""}
+            return _halt(
+                run, "VERIFY_FAILED", f"Der Prüflauf für PR #{number} konnte nicht starten: {exc}",
+                ["retry_run", "resume"] if state == "failed" else ["resume"],
+            )
         return WAIT
     note = "Für diesen Stand ist keine CI-Prüfung gemeldet."
     if state == "no_commands":
@@ -1897,6 +1917,7 @@ def _load(run_id) -> Optional[AutomationRun]:
     )
 
 
+@maintenance.automation_step
 def step(run: AutomationRun) -> str:
     """Führt genau einen Schritt aus. Rückgabe: next (gleich weiter), wait (später erneut), stop."""
     if run.state != "ACTIVE":
@@ -2130,6 +2151,16 @@ def _watchdog_loop() -> None:
     while True:
         time.sleep(WATCHDOG_SECONDS)
         try:
+            maintenance.tick()  # TW-826: Worker fragen, erinnern. Beendet die Wartung nie.
+        except Exception:
+            logger.exception("Stand der Wartung nicht geprüft")
+        try:
+            from apps.projects.concept_router import resume_waiting_jobs
+
+            resume_waiting_jobs()
+        except Exception:
+            logger.exception("Wartende Konzept-Runden konnten nicht fortgesetzt werden")
+        try:
             from .worker_queue import tick
 
             tick()
@@ -2208,7 +2239,7 @@ def start_block_reason(task: Task) -> Optional[str]:
 
 @transaction.atomic
 def create_automation_run(model, **fields):
-    """Start und globale Pause über dieselbe Einstellungszeile serialisieren."""
+    """Start und Trennen des Workers über dieselbe Einstellungszeile serialisieren."""
     if reason := automation_pause_reason(for_update=True):
         raise AutomationError(reason)
     return model.objects.create(**fields)
@@ -2427,6 +2458,7 @@ def apply_action(
     task = Task.objects.select_related("project").get(pk=run.task_id)
     ctx = dict(run.context or {})
     ctx.pop("quota_reset_at", None)
+    ctx.pop("restart_verify", None)
     extra_updates: Dict[str, Any] = {}
     if resolved_profile is not None:
         new_id, new_only, resolved_id = resolved_profile
@@ -2552,6 +2584,8 @@ def apply_action(
             ctx.pop("ci_dispatch", None)
         if run.halt_code in CI_RESUME_WORKTREE_HALT_CODES:
             ctx["check_worktree_before_ci"] = run.halt_code
+        if run.halt_code == "VERIFY_FAILED":
+            ctx["restart_verify"] = ctx.pop("failed_verify", RESTART_CURRENT)
         ctx["ci_wait_started_at"] = timezone.now().isoformat()
 
     listed = run.halt_code == "REWORK_UNCLEAR" and bool(halt_ref)
@@ -2809,6 +2843,7 @@ def serialize(run: AutomationRun) -> Dict[str, Any]:
         "halt_code": run.halt_code,
         "halt_reason": run.halt_reason,
         "halt_ref": halt_ref(run),
+        "wait_reason": maintenance.run_wait_reason(run, run.execution_run),
         "halt_actions": [{"id": a, "label": _action_label(run, a)} for a in (run.halt_actions or [])],
         "profile_id": run.profile_id or ctx.get("implementation_profile") or "",
         "only_profile": run.only_profile,

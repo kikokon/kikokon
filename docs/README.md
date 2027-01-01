@@ -19,6 +19,7 @@ Du richtest KIKokon ein.
 
 - [KIKokon installieren](installation.md): eigener PC, Heimserver, Portainer, SQLite oder PostgreSQL, Updates und Sicherung
 - [KIKokon mit Podman installieren](installation/podman.md): ohne Docker und ohne Root-Rechte ([English](installation/podman.en.md))
+- [KIKokon auf dem Raspberry Pi mit Portainer installieren](installation/raspberry-pi-portainer.md): ohne Registry, mit selbst gebauten Images ([English](installation/raspberry-pi-portainer.en.md))
 - [KI-Worker anbinden](installation/worker.md): damit KI-Agenten Tasks umsetzen
 - [Betrieb in Organisationen](installation/organisation.md): Pflichtanmeldung über einen Proxy, Schlüsselverwaltung
 - [OpenShift](../openshift/README.md): Vorlagen für einen Cluster

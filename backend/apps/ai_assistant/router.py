@@ -32,7 +32,7 @@ from config.upload_validation import DOCX_TYPE, PDF_TYPE, validate_upload
 
 from apps.tasks.models import Task
 from apps.tasks.release_gate import ReleaseRequiredError, ensure_implementation_release
-from apps.ai_assistant import worker_access, worker_queue, worker_quota, worker_selection
+from apps.ai_assistant import maintenance, worker_access, worker_queue, worker_quota, worker_selection
 from apps.ai_assistant.attachments import data_url_attachment
 from apps.ai_assistant.freshness import (
     add_freshness_check,
@@ -864,7 +864,9 @@ def _sync_before_cli(run_id, task, repo, base, cli, service: TaskWorktreeService
     ):
         raise HttpError(409, "Der Pull-Request wurde inzwischen gemergt.")
     result = service.sync_branch(task, repo, base)
-    if not result.get("success") and worker_queue.defer_if_offline(AgentExecutionRun.objects.get(pk=run_id), result):
+    if not result.get("success") and worker_queue.defer_failed_preparation(
+        AgentExecutionRun.objects.get(pk=run_id), result,
+    ):
         return False
     if not AgentExecutionRun.objects.filter(id=run_id, status="PENDING").exists():
         return False
@@ -986,6 +988,7 @@ def is_implementation_run(task, *, use_repo, use_worktree, repo, post_process, r
     return uses_task_worktree(task, use_repo, use_worktree or is_check_task(task), repo)
 
 
+@maintenance.continues_run
 def _run_worker_async(
     run_id,
     task_id_val,
@@ -1038,6 +1041,7 @@ def _run_worker_async(
         started_at = _mark_worker_started(run, sync_base)
         if started_at is None:
             return
+        agent = worker_selection.required_agent(cli_val)
         worktrees = TaskWorktreeService(worker=run.worker, auto_wake=bool(auto_wake_val))
         heartbeat = threading.Thread(target=_preparation_heartbeat, args=(run_id, started_at, stop), daemon=True)
         heartbeat.start()
@@ -1048,10 +1052,11 @@ def _run_worker_async(
                 return
             auto_wake_val = False
             worktrees.auto_wake = False
-        elif run.worker_id and hasattr(run, "queue_entry") and (
-            reason := worker_access.refusal_before_preparation(worker, wake=bool(auto_wake_val))
+        elif run.worker_id and hasattr(run, "queue_entry") and worker_queue.defer_unfit(
+            # Ein Abgleich beginnt mit Git und braucht den Agenten erst danach.
+            run, worker, agent="" if sync_base and not run.resume_context.get("sync_done") else agent,
+            wake=bool(auto_wake_val),
         ):
-            worker_queue.defer_busy(run.pk, reason=f"Worker {worker.worker.name}: {reason}")
             return
         configured_repo = repo_override_val
         if bg_task and use_repo_val:
@@ -1074,7 +1079,14 @@ def _run_worker_async(
             ):
                 return
             # Auch die Worktree-Vorbereitung kann den Lauf wieder in die Warteschlange stellen.
+            # Ein ungebundener Lauf kann noch wechseln und beginnt dort auch den Abgleich neu.
             run.resume_context["sync_done"] = True
+            run.resume_context.pop("prepare_timeouts", None)
+            queued = bool(run.worker_id) and hasattr(run, "queue_entry")
+            if not queued or run.queue_entry.worker_bound:
+                run.save(update_fields=["resume_context"])
+            if queued and worker_queue.defer_unfit(run, worker, agent=agent, wake=True):
+                return
             run.save(update_fields=["resume_context"])
         eff_cwd = cwd_val
         in_worktree = False
@@ -1091,7 +1103,7 @@ def _run_worker_async(
                 status.get("supported") and status.get("exists")
                 and status.get("has_changes") and status.get("worktree_path")
             ):
-                if worker_queue.defer_if_offline(run, status):
+                if worker_queue.defer_failed_preparation(run, status):
                     return
                 detail = (
                     status.get("message")
@@ -1122,7 +1134,7 @@ def _run_worker_async(
                 if prepared.get("repo_missing"):
                     _fail_missing_directory(run_id, prepared["message"])
                     return
-                if worker_queue.defer_if_offline(run, prepared):
+                if worker_queue.defer_failed_preparation(run, prepared):
                     return
                 detail = prepared.get("message") or "Der Worktree ist nicht verfügbar."
                 _append_step(
@@ -1227,6 +1239,7 @@ def _run_worker_async(
         close_old_connections()
 
 
+@maintenance.continues_run
 def _resume_run_async(run_id) -> None:
     """Nimmt einen Lauf wieder auf, dessen Abfrage ein Backend-Neustart unterbrochen hat."""
     close_old_connections()
@@ -1554,7 +1567,7 @@ def get_worker_models(request, cli: str, refresh: bool = False, worker_id: int |
     worker = get_object_or_404(Worker, pk=worker_id) if worker_id is not None else None
     if worker is None:
         try:
-            worker = worker_queue.worker_for_new_run()
+            worker = worker_queue.worker_for_new_run(cli=cli)
         except worker_selection.WorkerClosed:
             pass  # Ein geleerter Worker nennt seine Modelle weiter, ein ausgeschalteter den Grund.
     try:
@@ -1884,17 +1897,27 @@ def execute_worker_cli(request, payload: WorkerExecuteIn):
             "effective_skill": effective_skill or None,
         }
 
-    assigned = worker_for_worktree(task)
-    if assigned is None:
+    bound = worker_for_worktree(task)
+    if bound is not None and not bound.accepts_run(bound=True):
+        raise HttpError(409, f"Der gebundene Worker {bound.closed_note()}.")
+    required = worker_selection.required_for(worker_selection.required_capability(payload.cli, task), task)
+    tried = set()
+    while True:
         try:
-            assigned = worker_queue.worker_for_new_run(project, start=True, ai=True)
+            worker = WorkerService(bound or worker_queue.worker_for_new_run(
+                project, start=True, ai=True, cli=payload.cli, task=task,
+            ))
         except worker_selection.WorkerClosed as exc:
             raise HttpError(409, str(exc)) from exc
-    elif not assigned.accepts_run(bound=True):
-        raise HttpError(409, f"Der gebundene Worker {assigned.closed_note()}.")
-    worker = WorkerService(assigned)
-    if reason := worker_access.refusal_before_preparation(worker, wake=payload.auto_wake):
-        raise HttpError(409, reason)
+        reason, movable = worker_selection.check_before_preparation(
+            worker, agent=worker_selection.required_agent(payload.cli), required=required,
+            wake=payload.auto_wake, bound=bound is not None,
+        )
+        if not reason:
+            break
+        if bound is not None or not movable or worker.worker_id in tried:
+            raise HttpError(409, reason)
+        tried.add(worker.worker_id)  # Die Auswahl kennt den neuen Stand jetzt und nimmt den nächsten Worker.
     if payload.use_repo_context and worker.worker_id and (task or project):
         from .worker_service import WorkerRepoError, worker_repo_path
 
@@ -1985,6 +2008,7 @@ def approve_task_worktree(request, task_id: UUID, payload: Optional[WorktreeAppr
     return publish_task_worktree(task, payload.commit_message, payload.build_check)
 
 
+@maintenance.guarded("Freigabe eines Tasks")
 @serialize_pr_operations
 def publish_task_worktree(
     task: Task, commit_message: Optional[str] = None, build_check: str = "", merge_remote: bool = False,
@@ -2225,6 +2249,7 @@ def merge_task_pull_request(request, task_id: UUID, allow_pending_ci: bool = Fal
         return {"success": False, "message": exc.message, "worktree_confirmation": exc.confirmation}
 
 
+@maintenance.guarded("Merge")
 def merge_approved_pull_request(task: Task, body_opts: WorktreeMergeIn, *, actor: str = "") -> dict:
     """Prüft und mergt den PR. Aufrufer halten die gemeinsame PR-Sperre."""
     from apps.projects.services_release_merge import check_current_merge_scope, ensure_task_merge_release
@@ -2964,6 +2989,7 @@ def stale_pending_runs(now, max_age_minutes: Optional[int] = None):
     default_stale_sec = max(60, int(max_age_minutes) * 60) if max_age_minutes is not None else None
     poll_cutoff = now - timedelta(seconds=2 * RESUME_AFTER_SECONDS)
     queue_cutoff = now - timedelta(minutes=CLI_QUEUE_MAX_WAIT_MINUTES)
+    in_maintenance = maintenance.is_active()
 
     def is_polled(run) -> bool:
         # Ein Lauf, dessen Worker-Job gerade abgefragt wird, ist nicht verwaist – egal wie lange er läuft.
@@ -2991,13 +3017,16 @@ def stale_pending_runs(now, max_age_minutes: Optional[int] = None):
         if run.started_at is not None:
             if run.started_at < stale_cutoff(run):
                 stale_ids.append(run.id)
+        elif in_maintenance:
+            continue  # Wartendes läuft in der Wartung nicht ab.
         elif run.queue_arrival:
             if not run.queue_bound and not run.resume_context.get("capability_wait") and (
                 max(run.queue_arrival, run.queue_held or run.queue_arrival) <= queue_cutoff
             ):
                 stale_ids.append(run.id)
         else:
-            if run.created_at < queue_cutoff or (not something_running and run.created_at < stale_cutoff(run)):
+            waiting_since = maintenance.effective_since(run.created_at)
+            if waiting_since < queue_cutoff or (not something_running and waiting_since < stale_cutoff(run)):
                 stale_ids.append(run.id)
 
     # Beim Auswerten der Abfrage kann die Vorbereitung bereits ein neues Lebenszeichen

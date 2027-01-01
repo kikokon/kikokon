@@ -232,12 +232,12 @@ class WorkerCountTests(TransactionTestCase):
         with patch.object(connection, "vendor", "sqlite"), patch.object(health, "database_ready", return_value=True):
             project = Project.objects.create(name="Test")
             self.waiting(project=project, task=Task.objects.create(project=project, title="Test"))
-            with self.assertNumQueries(5):  # Worker, Projekte, belegte Worker, Sperre, wartende Läufe
+            with self.assertNumQueries(6):  # Worker, Projekte, belegte Worker, Sperre, Wartung, wartende Läufe
                 health._worker_states()
             for number in range(30):
                 self.worker(f"w{number}", always_on=bool(number % 2), reachable=False).projects.add(project)
                 self.waiting(project=project, task=Task.objects.create(project=project, title="Test"))
-            with self.assertNumQueries(5):
+            with self.assertNumQueries(6):
                 health._worker_states()
             self.get.reset_mock()
             self.values()

@@ -233,7 +233,7 @@ def build_prompt(session: ReleasePlanningSession) -> str:
     return "\n".join(lines)
 
 
-def call_model(prompt: str, actor: str = "") -> Dict[str, Any]:
+def call_model(prompt: str, actor: str = "", project=None) -> Dict[str, Any]:
     """Ruft das Worker-Profil der Route „Analyse“ lesend auf (ohne Repository, ohne Worktree)."""
     from apps.ai_assistant.worker_service import WorkerService
 
@@ -244,7 +244,7 @@ def call_model(prompt: str, actor: str = "") -> Dict[str, Any]:
     cli = str((profile or {}).get("id") or adapter)
     res = worker.execute_cli(
         cli=cli, prompt=f"{SYSTEM_PROMPT}\n\n{prompt}", timeout_sec=TIMEOUT_SECONDS, auto_wake=True,
-        task=None, purpose="ANALYSIS",
+        task=None, purpose="ANALYSIS", project=project,
     )
     if not res.get("success"):
         raise PlanningError(res.get("error") or res.get("output") or "Die KI hat nicht geantwortet.", 502)
@@ -256,7 +256,7 @@ def call_model(prompt: str, actor: str = "") -> Dict[str, Any]:
 
 def run_turn(session: ReleasePlanningSession, actor: str = "") -> ReleasePlanningSession:
     """Eine Runde: Antwort der KI speichern; enthält sie einen Vorschlag, wird er geprüft und übernommen."""
-    answer = call_model(build_prompt(session), actor)
+    answer = call_model(build_prompt(session), actor, session.project)
     text = answer["text"]
     session.refresh_from_db()
     messages = list(session.messages or [])

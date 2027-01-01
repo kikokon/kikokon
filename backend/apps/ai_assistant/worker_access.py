@@ -48,21 +48,19 @@ def refusal(state: str) -> str:
     return REFUSALS.get(state, "") if enforced() else ""
 
 
-def refusal_before_preparation(client, *, wake: bool) -> str:
-    """Grund der Ablehnung am aktuellen Status, bevor ein Worktree entsteht.
+def status_before_preparation(client, *, wake: bool) -> tuple[str, dict]:
+    """(Grund der Ablehnung, aktueller Status), bevor ein Worktree entsteht.
 
-    Ein bereits abgelehnter Worker wird dafür nicht geweckt. Antwortet ein ungeprüfter nicht, bleibt das Ergebnis
+    Ein bereits abgelehnter Worker wird dafür nicht geweckt. Antwortet ein ungeprüfter nicht, bleibt beides
     leer, und der Aufruf meldet den Ausfall wie bisher.
     """
-    if not enforced():
-        return ""
     status = client.get_status()
     if not client.is_agent_reachable(status):
         if client.worker and client.worker.access_refusal:
-            return client.worker.access_refusal
+            return client.worker.access_refusal, {}
         if not wake:
-            return ""
+            return "", {}
         status = client.ensure_awake().get("status") or {}
         if not client.is_agent_reachable(status):
-            return ""
-    return refusal(access_state(status))
+            return "", {}
+    return refusal(access_state(status)), status

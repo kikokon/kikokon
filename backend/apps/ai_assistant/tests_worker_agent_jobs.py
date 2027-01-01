@@ -1113,6 +1113,16 @@ class JobRunnerTests(unittest.TestCase):
         self.assertEqual(self._start()["outcome"], "OK")
         self.assertEqual(self.counter.read_text().count("x"), 1)
 
+    def test_a_job_that_cannot_be_ended_still_counts_as_active(self):
+        """Seine Hülle ist fort, ein Nachkomme lebt noch (TW-856). Erst mit dem Ende ist der Worker frei (TW-826)."""
+        self.agent._job_dir("job-stuck-0001").mkdir(parents=True)
+        running = {"job_id": "job-stuck-0001", "state": "RUNNING", "started_at": 1, "timeout_sec": 60, "pid": 999999999, "pid_start": 1}
+        self.agent._write_job("job-stuck-0001", running)
+        self.assertEqual(self.agent._read_job("job-stuck-0001"), running)
+        self.assertEqual(self.agent._active_job_ids(), {"job-stuck-0001"})
+        self.agent._write_job("job-stuck-0001", {**running, "state": "DONE", "finished_at": 2, "success": False, "outcome": "TIMEOUT"})
+        self.assertEqual(self.agent._active_job_ids(), set())
+
     def test_a_job_with_an_unreadable_state_is_adopted_later(self):
         self._cli("sleep 3; echo fertig")
         self.agent._monitor_job = lambda *_args: threading.Event().wait()

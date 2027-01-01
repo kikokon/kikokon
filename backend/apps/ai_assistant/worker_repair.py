@@ -17,7 +17,7 @@ from apps.projects import secret_box
 from apps.tasks import services_forgejo
 from apps.tasks.models import Task
 
-from . import worker_bindings, worker_queue, worker_selection
+from . import maintenance, worker_bindings, worker_queue, worker_selection
 from .check_tasks import is_check_task
 from .models import AgentExecutionRun, RetiredWorktree, TaskWorkerBinding, Worker, WorkerQueueEntry
 from .models_workers import WorkerConfigurationError, WorkerCounters
@@ -134,7 +134,7 @@ def poll_always_on():
 def refresh_waiters():
     """Statusabfragen laufen außerhalb der Warteschlangensperre."""
     waiting = WorkerQueueEntry.objects.filter(state=WorkerQueueEntry.State.WAITING, run__status="PENDING")
-    if not waiting.exists() or worker_start_block_reason():
+    if not waiting.exists() or worker_start_block_reason() or maintenance.is_active():
         return
     entries = list(waiting.select_related("run__task").defer("start_parameters_enc"))
     workers = list(Worker.objects.all())
@@ -154,7 +154,8 @@ def refresh_waiters():
         required = set().union(*(worker_selection.required_capabilities(entry) for entry in candidates))
         if not worker.busy_until_next_status and (
             (worker.reachable is None and len(workers) == 1 and not required)
-            or (worker.reachable and required.issubset(worker.capabilities))
+            or (worker.reachable and required.issubset(worker.capabilities)
+                and not any(worker_selection.missing_agent(entry, workers) for entry in candidates))
         ):
             continue
         if worker.always_on:
@@ -247,15 +248,30 @@ def probe_job(run, *, resume=False):
     if start_confirmed:
         fields["resume_context"] = {k: v for k, v in run.resume_context.items() if k != START_OPEN_SINCE}
     wake = offline and not expired and client and client.can_wake() and not worker_start_block_reason()
+    if wake and Worker.objects.filter(pk=run.worker_id, operating_state=Worker.OperatingState.OFF).exists():
+        wake = False  # inzwischen absichtlich ausgeschaltet
+    context = fields.get("resume_context", run.resume_context or {})
+    if answered and worker_queue.JOB_WAKE_SINCE in context:
+        fields["resume_context"] = {key: value for key, value in context.items() if key != worker_queue.JOB_WAKE_SINCE}
+
+    current = AgentExecutionRun.objects.filter(
+        pk=run.pk, status="PENDING", worker_id=run.worker_id, worker_job_id=run.worker_job_id,
+        poll_heartbeat_at=run.poll_heartbeat_at,
+    )
+    woke = False
+    # Erst reservieren und wecken, dann vermerken: Hat gerade ein anderer geweckt oder antwortet der Worker
+    # inzwischen, gab es keinen Versuch.
+    wake = bool(wake and current.exists() and client.claim_wake())
     if wake:
+        client._update_worker(reachable=False)
+        woke = bool(client.wake(wait_for_online=False).get("wake_attempted"))
+    woken_before = offline and not expired and context.get(worker_queue.JOB_WAKE_SINCE)
+    if woke or woken_before:  # Ein Eintrag je Ausfall, nicht einer je Versuch.
         title = "Weckversuch"
         detail += " Der Weckweg des Workers wurde aufgerufen."
-    context = fields.get("resume_context", run.resume_context or {})
-    if wake and not context.get(worker_queue.JOB_WAKE_SINCE):
+    if woke and not woken_before:
         # Nur der erste Versuch zählt, sonst begänne die Frist bei jeder Wiederaufnahme neu.
         fields["resume_context"] = {**context, worker_queue.JOB_WAKE_SINCE: timezone.now().isoformat()}
-    elif answered and worker_queue.JOB_WAKE_SINCE in context:
-        fields["resume_context"] = {key: value for key, value in context.items() if key != worker_queue.JOB_WAKE_SINCE}
 
     seen_at = timezone.now()
 
@@ -263,11 +279,7 @@ def probe_job(run, *, resume=False):
     def store():
         if start_confirmed:
             worker_queue.lock_queue()  # Gleiche Reihenfolge wie überall: erst die Warteschlange, dann der Lauf.
-        current = AgentExecutionRun.objects.select_for_update().filter(
-            pk=run.pk, status="PENDING", worker_id=run.worker_id, worker_job_id=run.worker_job_id,
-            poll_heartbeat_at=run.poll_heartbeat_at,
-        )
-        if not current.update(poll_heartbeat_at=seen_at):
+        if not current.select_for_update().update(poll_heartbeat_at=seen_at):
             return False
         if start_confirmed:
             # Zusammen mit dem Merkmal speichern. Sonst ginge die Bindung bei einem weiteren Abbruch verloren.
@@ -283,10 +295,8 @@ def probe_job(run, *, resume=False):
     run.poll_heartbeat_at = seen_at  # Daran erkennt der Abschluss, ob sich der Lauf seither geändert hat.
     if answered:
         client._update_worker(token_enc=token_enc, reachable=True)
-    elif offline and client:
+    elif offline and client and not wake:
         client._update_worker(reachable=False)
-        if wake:
-            client.wake(wait_for_online=False)
     # Eine abgelaufene Frist hat data oben durch den Abschluss ersetzt.
     return data if (confirmed or expired) and not awaiting_start else None
 
@@ -294,6 +304,7 @@ def probe_job(run, *, resume=False):
 def repair_verifications():
     from . import router, verify_runs
 
+    verify_runs.end_overdue_waits(timezone.now())
     cutoff = timezone.now() - timedelta(seconds=router.RESUME_AFTER_SECONDS)
     checks = AgentExecutionRun.objects.filter(
         status="PENDING", verify_run__state="RUNNING", started_at__isnull=False,
@@ -445,6 +456,7 @@ def forget(cleanup_id, actor, confirmation):
     return {"success": True}
 
 
+@maintenance.guarded("Worktree aufräumen")
 def cleanup(cleanup_id, actor, confirmation):
     if message := worker_bindings.drop_if_reused(cleanup_id):
         return {"success": True, "message": message}

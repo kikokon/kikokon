@@ -21,7 +21,7 @@ from apps.tasks import services_forgejo
 from apps.tasks.models import Task
 from apps.tasks.plan_order import FINISHED_STATUSES
 
-from . import worker_queue, worker_selection
+from . import maintenance, worker_queue, worker_selection
 from .models import AgentExecutionRun, RetiredWorktree, TaskWorkerBinding, Worker
 from .models_preview import PreviewSlot, PreviewWorker
 from .models_workers import WorkerDirectRun
@@ -419,6 +419,7 @@ def _forget_worktree(task_id, run_ids) -> None:
         AgentExecutionRun.objects.filter(pk__in=run_ids).update(worktree_path=None)
 
 
+@maintenance.guarded("Worktree aufräumen")
 def clean_up(task, service, *, explicit=False, **options) -> dict:
     """Verwirft den Worktree über `service` und löst danach die Bindung, falls der Worker das bestätigt.
 
@@ -574,15 +575,18 @@ def _check_worker(worker) -> None:
         now = timezone.now()
         due = _due_bindings(worker, now).order_by(F("next_check_at").asc(nulls_first=True), "pk")
         for binding_id in list(due.values_list("pk", flat=True)[:CHECKS_PER_TICK]):
-            claim = _claim(binding_id, due_only=True)
-            if claim is None:
-                continue
-            try:
-                if not _check(claim):
-                    return
-            finally:
-                _finish(claim)
+            with maintenance.work("Worktree prüfen und aufräumen", worker_id=worker.pk):
+                claim = _claim(binding_id, due_only=True)
+                if claim is None:
+                    continue
+                try:
+                    if not _check(claim):
+                        return
+                finally:
+                    _finish(claim)
         _check_retired(worker, now)
+    except maintenance.MaintenanceActive:
+        return  # Aufräumen ruht. Der nächste Takt nach der Wartung holt es nach.
     except Exception:
         logger.exception("Prüfung der Worktrees auf Worker %s abgebrochen", worker.pk)
     finally:
@@ -598,7 +602,7 @@ def tick() -> None:
     """
     from . import router
 
-    if not is_cli_worker_enabled() or SystemSettings.worker_is_disconnected():
+    if not is_cli_worker_enabled() or SystemSettings.worker_is_disconnected() or maintenance.is_active():
         return
     if _unrecorded():
         _adopt()

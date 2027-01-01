@@ -58,6 +58,9 @@ class WorkerAgentStatusTests(SimpleTestCase):
         self.assertFalse(payload["gemini_authenticated"])
         self.assertEqual(payload["agent_version"], self.agent.AGENT_VERSION)
         self.assertIn("cli_versions", payload["capabilities"])
+        self.assertEqual(payload["active_jobs"], 0)
+        with mock.patch.object(self.agent, "_in_flight_jobs", {"a", "b"}):
+            self.assertEqual(self.agent.build_status_payload()["active_jobs"], 2)
 
     def test_protocol_mismatch_is_rejected_before_body_validation(self):
         for path in ("/jobs", "/execute"):

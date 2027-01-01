@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from apps.projects import secret_box
 from apps.system_settings.credential_targets import allowed_target, default_target, valid_url
+from apps.system_settings.models import SystemSettings
 from config.profiles import organisation_hint
 
 from . import worker_access
@@ -93,6 +94,8 @@ class Worker(models.Model):
     wol_broadcast = models.GenericIPAddressField(protocol="IPv4", null=True, blank=True)
     projects = models.ManyToManyField("projects.Project", related_name="workers", blank=True)
     capabilities = models.JSONField(default=list, blank=True)
+    # Zuletzt gemeldet: je Agent, ob er installiert ist (TW-819). Fehlt einer, hat der Worker ihn nicht genannt.
+    agents = models.JSONField(default=dict, db_default={}, blank=True)
     cached_models = models.JSONField(default=dict, blank=True)
     # Zuletzt gemeldetes Kontingent je CLI, geprüft in worker_quota.py
     quota = models.JSONField(default=dict, db_default={}, blank=True)
@@ -101,6 +104,10 @@ class Worker(models.Model):
     reachable = models.BooleanField(null=True, blank=True)
     # Der Worker antwortet, erkennt das gespeicherte Token aber nicht an (TW-857). `reachable` ist dann False.
     token_rejected = models.BooleanField(default=False, db_default=False, editable=False)
+    # Letzter Weckversuch, von wem auch immer. Der nächste automatische wartet den Weckabstand ab (TW-743).
+    last_wake_at = models.DateTimeField(null=True, blank=True)
+    # Erster Weckversuch, seit der Worker zuletzt geantwortet hat. Erst danach zählt die Zeit zum Starten.
+    wake_since = models.DateTimeField(null=True, blank=True, editable=False)
     # Zugangsart laut letzter Statusantwort (TW-820), Bedeutung in worker_access.
     access_state = models.CharField(max_length=12, blank=True, default="", db_default="", editable=False)
     busy_until_next_status = models.BooleanField(default=False, db_default=False)
@@ -117,6 +124,13 @@ class Worker(models.Model):
     @property
     def is_off(self) -> bool:
         return self.operating_state == self.OperatingState.OFF
+
+    @property
+    def wake_paused(self) -> bool:
+        """Der Weckabstand seit dem letzten Versuch ist noch nicht vorbei."""
+        now, interval = timezone.now(), SystemSettings.worker_wake_interval()
+        # Liegt der Zeitpunkt weit in der Zukunft, wurde die Uhr zurückgestellt. Er sperrt dann nicht.
+        return bool(self.last_wake_at and now - interval < self.last_wake_at <= now + interval)
 
     @property
     def closed_by_hand(self) -> bool:
@@ -330,6 +344,8 @@ class WorkerQueueEntry(models.Model):
     arrived_at = models.DateTimeField(auto_now_add=True)
     project = models.ForeignKey("projects.Project", null=True, blank=True, on_delete=models.CASCADE)
     required_capability = models.CharField(max_length=100, blank=True, default="", db_default="")
+    # CLI-Adapter des Laufs, leer ohne KI-Aufruf und bei Einträgen aus der Zeit vor TW-819.
+    required_agent = models.CharField(max_length=20, blank=True, default="", db_default="")
     run = models.OneToOneField("ai_assistant.AgentExecutionRun", on_delete=models.CASCADE, related_name="queue_entry")
     start_parameters_enc = models.TextField(null=True, editable=False)
     worker_bound = models.BooleanField(default=False, db_default=False)

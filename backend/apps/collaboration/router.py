@@ -55,6 +55,7 @@ def list_available_mention_agents(request):
         pass
 
     try:
+        from apps.ai_assistant.models import Worker
         from apps.ai_assistant.worker_queue import worker_for_new_run
         from apps.ai_assistant.worker_selection import WorkerClosed
         from apps.ai_assistant.worker_service import WorkerService
@@ -65,6 +66,7 @@ def list_available_mention_agents(request):
             closed = False
         except WorkerClosed:
             worker, closed = WorkerService(), True
+        others = list(Worker.objects.exclude(pk=worker.worker_id)) if worker.worker_id else []
         try:
             w_status = worker.display_status(timeout=0.5) or {}
         except Exception:
@@ -81,9 +83,10 @@ def list_available_mention_agents(request):
             installed_key = installed_key_for(adapter)
             # TW-571: Adapter wie OpenCode nur anbieten, wenn ein wacher Worker die Fähigkeit meldet
             required = getattr(get_adapter(adapter), "required_capability", "")
-            if is_awake and required and required not in (w_status.get("capabilities") or []):
+            elsewhere = any(other.agents.get(adapter) for other in others)  # TW-819
+            if is_awake and not elsewhere and required and required not in (w_status.get("capabilities") or []):
                 continue
-            if is_awake and installed_key and not w_status.get(installed_key, True):
+            if is_awake and not elsewhere and installed_key and not w_status.get(installed_key, True):
                 continue
             if not any(agent["handle"] == handle for agent in agents):
                 agents.append({"handle": handle, "label": f"{profile.get('name') or adapter} ({suffix})", "icon": getattr(get_adapter(adapter), "icon", "pi pi-microchip-ai")})

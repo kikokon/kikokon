@@ -146,6 +146,8 @@ connected as a Git server yet. Planning, board and releases also work without on
 
 **Podman instead of Docker:** there is a [separate guide](installation/podman.en.md), without root and without Compose.
 
+**Portainer without a registry, for example on the Raspberry Pi:** see [Raspberry Pi with Portainer](installation/raspberry-pi-portainer.en.md).
+
 ### 3.1 Requirements
 
 - 64-bit Linux with Docker Engine and the Compose plugin (`docker compose version` reports v2.20 or newer; older versions do
@@ -365,6 +367,8 @@ docker exec kikokon-backend python manage.py seed_demo
 - To change the configuration, copy `config.yaml` again with `docker cp` and run `docker restart kikokon-backend`.
 
 ### 3.5 Option B: Portainer with your own registry
+
+Without a registry, follow [Raspberry Pi with Portainer](installation/raspberry-pi-portainer.en.md).
 
 You need a container registry (for example the package registry of your own Forgejo instance) to which your CI pushes the images
 `kikokon-backend` and `kikokon-frontend` for `linux/arm64` and `linux/amd64`. Or build and push them once yourself:
@@ -686,7 +690,7 @@ variables; `python manage.py check` lists everything that is missing.
 | `required variable WATCHTOWER_API_TOKEN is missing a value` | `--env-file` is missing or the value in `kikokon.env` is empty. |
 | `No such image: kikokon-backend:latest` or `invalid reference format` when starting Compose | `KIKOKON_IMAGE_REGISTRY` ends with `/`, or `--env-file` is missing. |
 | `manifest unknown` when pulling from `ghcr.io/kikokon/…` | `KIKOKON_IMAGE_TAG` is not a published version; use `latest` or a version without a leading `v` (such as `1.2.3`). |
-| `Bad Request (400)` in the browser | The host name is missing in `DJANGO_ALLOWED_HOSTS` (profile `organisation` or Compose with a login proxy; otherwise the compose templates allow all hosts). |
+| `Bad Request (400)` in the browser | The host name is missing in `DJANGO_ALLOWED_HOSTS`. Without a value of your own, the compose templates allow IP addresses, names without a dot, `.local`, `.lan`, `.internal`, `.home.arpa` and the addresses from `CSRF_TRUSTED_ORIGINS`. Add other names like this: `DJANGO_ALLOWED_HOSTS=lan,kikokon.example.org`. |
 | Webhooks answer with `401` | `WEBHOOK_SECRET` is missing or differs from the one in Forgejo. |
 | Backend does not start after an update, the log shows `Django-Migration fehlgeschlagen` | SQLite: the backend has already restored the last backup. PostgreSQL: the failed migration has been rolled back; if necessary restore the last `pg_dump` backup (section 3.7). In both cases start the previous image version and report the error. |
 | `container kikokon-postgres is unhealthy`, the log of `kikokon-postgres` shows `POSTGRES_PASSWORD ist leer` | Set `POSTGRES_PASSWORD` in `kikokon.env` (section 3.3). |

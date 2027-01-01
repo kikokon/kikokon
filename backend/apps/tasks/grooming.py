@@ -336,7 +336,7 @@ def validate_suggestions(session: BacklogGroomingSession, raw: Dict[str, Any]) -
 # KI-Runde
 # ---------------------------------------------------------------------------
 
-def call_model(prompt: str) -> Dict[str, Any]:
+def call_model(prompt: str, project=None) -> Dict[str, Any]:
     """Ruft das Worker-Profil der Route „Analyse“ lesend auf (ohne Repository, ohne Worktree)."""
     from apps.ai_assistant.worker_service import WorkerService
 
@@ -347,7 +347,7 @@ def call_model(prompt: str) -> Dict[str, Any]:
     cli = str((profile or {}).get("id") or adapter)
     res = worker.execute_cli(
         cli=cli, prompt=f"{SYSTEM_PROMPT}\n\n{prompt}", timeout_sec=TIMEOUT_SECONDS, auto_wake=True,
-        task=None, purpose="ANALYSIS",
+        task=None, purpose="ANALYSIS", project=project,
     )
     if not res.get("success"):
         raise GroomingError(res.get("error") or res.get("output") or "Die KI hat nicht geantwortet.", 502)
@@ -390,7 +390,7 @@ def start_turn(session: BacklogGroomingSession, content: str, actor: str = "") -
 
 def run_turn(session: BacklogGroomingSession) -> None:
     """Eine Runde: Antwort speichern; neue Vorschläge ersetzen die noch offenen, entschiedene bleiben stehen."""
-    answer = call_model(build_prompt(session))
+    answer = call_model(build_prompt(session), session.project)
     text = answer["text"]
     with transaction.atomic():
         session = BacklogGroomingSession.objects.select_for_update().select_related("project").get(pk=session.pk)

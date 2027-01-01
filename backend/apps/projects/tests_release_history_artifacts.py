@@ -137,6 +137,7 @@ class GenerateWithAiTests(_Base):
     def _finish(self, status="SUCCESS", summary=KI_ANSWER):
         self.release.refresh_from_db()
         run = AgentExecutionRun.objects.get(id=self.release.history_generation["run_id"])
+        self.assertEqual(run.queue_entry.project_id, self.release.project_id, "Sonst gilt die Projektzuordnung der Worker nicht.")
         run.status, run.summary = status, summary
         run.save()
 

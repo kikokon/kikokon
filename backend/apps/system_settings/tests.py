@@ -429,6 +429,35 @@ class ClientLogTests(TestCase):
         )
         self.assertEqual(res.status_code, 422)
 
+    @override_settings(KIKOKON_CLIENT_LOG_PER_MINUTE=3)
+    def test_number_of_messages_is_limited_and_the_gap_is_noted_once(self):
+        """TW-876: Ohne Anmeldung erreichbar, darf das Log also nicht füllen."""
+        from unittest import mock
+
+        from config import log_text
+
+        def send():
+            return self.client.post(
+                "/api/v1/settings/logs/client", data='{"message": "Fehler\\u001b[31m"}', content_type="application/json").status_code
+
+        with mock.patch.object(log_text, "_client_window", [0.0, 0]), mock.patch.object(log_text, "monotonic", return_value=1000.0) as now, \
+                self.assertLogs("kikokon.frontend", level="WARNING") as captured:
+            self.assertEqual([send() for _ in range(6)], [200] * 6)
+            self.assertEqual(len(captured.records), 4)
+            self.assertIn("Weitere Meldungen", captured.output[3])
+            self.assertNotIn("\x1b", "".join(captured.output))
+            now.return_value = 1060.0
+            send()
+            self.assertEqual(len(captured.records), 5)
+
+    def test_failed_login_writes_the_name_without_line_breaks(self):
+        with self.assertLogs("kikokon", level="WARNING") as captured:
+            res = self.client.post(
+                "/api/v1/auth/login", data='{"username": "gast\\nERROR gefälscht\\u001b[2J", "password": "falsch"}', content_type="application/json")
+        self.assertEqual(res.status_code, 401)
+        (line,) = [record.getMessage() for record in captured.records if "Fehlgeschlagene Anmeldung" in record.getMessage()]
+        self.assertEqual(line, "Fehlgeschlagene Anmeldung für gast ERROR gefälscht [2J")
+
 
 class OperatingProfileSettingsApiTests(TestCase):
     """TW-425: Betriebsprofil, Stufe und durch Profil festgelegte Werte in den Einstellungen."""

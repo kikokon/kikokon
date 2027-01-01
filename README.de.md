@@ -73,6 +73,8 @@ Oberfläche bewusst für andere Geräte im Netz.
 
 **Podman statt Docker:** [KIKokon mit Podman installieren](docs/installation/podman.md), ohne Root-Rechte und ohne Compose.
 
+**Raspberry Pi mit Portainer:** [KIKokon auf dem Raspberry Pi mit Portainer installieren](docs/installation/raspberry-pi-portainer.md), ohne Registry.
+
 **Weiter:** Was du als Nächstes tun kannst, zeigen die [ersten Schritte](docs/einstieg/erste-schritte.md). Raspberry Pi,
 Portainer, PostgreSQL, Updates und Sicherung beschreibt [docs/installation.md](docs/installation.md).
 

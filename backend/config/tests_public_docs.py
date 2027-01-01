@@ -284,6 +284,116 @@ class PodmanGuideTests(SimpleTestCase):
             self.assertNotIn(key, Path(folder, "log").read_text(encoding="utf-8"))
 
 
+class PortainerGuideTests(SimpleTestCase):
+    """TW-883: Anleitung und Portainer-Vorlage passen zusammen, auf Deutsch und Englisch."""
+
+    def setUp(self):
+        folder = REPO_ROOT / "docs" / "installation"
+        self.de = (folder / "raspberry-pi-portainer.md").read_text(encoding="utf-8")
+        self.en = (folder / "raspberry-pi-portainer.en.md").read_text(encoding="utf-8")
+        self.template = (REPO_ROOT / "docker-compose.portainer.yml").read_text(encoding="utf-8")
+
+    def _entered(self, text):
+        block = re.search(r"<<EOF\n(.*?)\nEOF\n", text, re.DOTALL)[1]
+        return {line.split("=", 1)[0] for line in block.splitlines()}
+
+    def test_same_sections_and_commands(self):
+        def commands(text):
+            for german, english in (("sicherung", "backup"), ("vorher", "previous"), ("DATEI", "FILE"), ("DATUM", "DATE"), (".teil", ".part"), ("Fertig", "Done")):
+                text = text.replace(german, english)
+            return [block
+                    for block in re.findall(r"```\w+\n(.*?)```", text, re.DOTALL)]
+
+        numbers = re.compile(r"^## (\d+)\.", re.MULTILINE)
+        self.assertEqual(numbers.findall(self.en), numbers.findall(self.de))
+        self.assertEqual(commands(self.en), commands(self.de))
+        self.assertEqual(len(re.findall(r"^\|", self.en, re.MULTILINE)), len(re.findall(r"^\|", self.de, re.MULTILINE)))
+
+    def test_every_named_variable_exists_in_the_template(self):
+        offered = set(re.findall(r"\$\{([A-Z][A-Z0-9_]+)", self.template))
+        for text in (self.de, self.en):
+            named = set(re.findall(r"`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`", text)) | self._entered(text)
+            self.assertEqual(named - offered, set())
+
+    def test_every_required_variable_is_entered_and_explained(self):
+        required = set(re.findall(r"\$\{([A-Z0-9_]+):\?", self.template))
+        for text in (self.de, self.en):
+            self.assertLessEqual(required, self._entered(text))
+            self.assertEqual(set(re.findall(r"^\| `([A-Z0-9_]+)` \|", text, re.MULTILINE)), self._entered(text))
+
+    def test_own_images_have_the_name_the_template_expects_and_never_come_from_the_internet(self):
+        for text in (self.de, self.en):
+            self.assertIn("\nKIKOKON_IMAGE_REGISTRY=localhost/kikokon\n", text)
+            for part in ("backend", "frontend"):
+                self.assertIn(f"}}/kikokon-{part}:${{KIKOKON_IMAGE_TAG:-latest}}", self.template)
+                self.assertIn(f" -t localhost/kikokon/kikokon-{part}:latest ", text)
+
+    def test_ports_and_volumes_match_the_template(self):
+        for text in (self.de, self.en):
+            for port in ("3080", "8008", "8085"):
+                self.assertIn(port, self.template)
+                self.assertIn(f"`{port}`", text)
+            for volume in re.search(r"docker volume rm (.*)", text)[1].split():
+                self.assertRegex(self.template, rf"(?m)^  {volume.removeprefix('kikokon_')}:|^  {volume}:")
+
+    def _run_guide(self, text, marker, folder, *, fail=""):
+        """Führt den Befehlsblock mit `marker` mit einem nachgestellten docker aus und liefert dessen Aufrufe."""
+        (block,) = [found for found in re.findall(r"```bash\n(.*?)```", text, re.DOTALL) if marker in found]
+        work = folder / "kikokon"
+        work.mkdir(exist_ok=True)
+        docker = folder / "docker"
+        docker.write_text("""#!/bin/sh
+echo "$1" >> "$LOG"
+[ "$1" != "$FAIL" ] || exit 1
+case "$1 $2" in "cp -") cat > "$COPIED";; "cp "*) tar -cf - -C "$SOURCE" data;; esac
+""", encoding="utf-8")
+        docker.chmod(0o755)
+        log = folder / "log"
+        log.write_text("", encoding="utf-8")
+        env = {"PATH": f"{folder}:{os.environ['PATH']}", "LOG": str(log), "FAIL": fail, "SOURCE": str(folder / "quelle"), "COPIED": str(folder / "neu.tar")}
+        subprocess.run(["sh", "-c", block], cwd=work, env=env, capture_output=True)
+        return log.read_text(encoding="utf-8").split()
+
+    @unittest.skipIf(os.name == "nt", "braucht sh und Unix-Rechte")
+    def test_backup_counts_only_with_a_database_and_the_backend_always_starts_again(self):
+        for text, name in ((self.de, "kikokon-sicherung-"), (self.en, "kikokon-backup-")):
+            # Mit Sekunden: Die Sicherung direkt vor dem Zurückspielen darf die gewünschte nicht überschreiben.
+            self.assertIn(f"=../{name}$(date +%F-%H%M%S).tar\n", text)
+            for fail, database in (("", True), ("", False), ("cp", True), ("stop", True)):
+                with self.subTest(name=name, fail=fail, database=database), tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    (folder / "quelle" / "data").mkdir(parents=True)
+                    if database:
+                        (folder / "quelle" / "data" / "db.sqlite3").write_text("x", encoding="utf-8")
+                    calls = self._run_guide(text, "docker cp kikokon-backend:/app/data -", folder, fail=fail)
+                    self.assertEqual(calls[-1], "start")
+                    self.assertEqual(len(list(folder.glob(f"{name}*.tar"))), int(database and not fail))
+
+    @unittest.skipIf(os.name == "nt", "braucht sh und Unix-Rechte")
+    def test_restore_deletes_nothing_without_a_usable_backup_and_never_starts_half_restored(self):
+        for text, variable in ((self.de, "DATEI"), (self.en, "FILE")):
+            for content, fail, expected in (
+                (None, "", []), ("leer", "", []), ("gut", "stop", ["stop"]), ("gut", "run", ["stop", "run"]), ("gut", "cp", ["stop", "run", "cp"]),
+                ("gut", "", ["stop", "run", "cp"]),
+            ):
+                with self.subTest(variable=variable, content=content, fail=fail), tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    (folder / "data").mkdir()
+                    (folder / "data" / ("db.sqlite3" if content == "gut" else "leer")).write_text("x", encoding="utf-8")
+                    if content:
+                        subprocess.run(["tar", "-cf", "sicherung.tar", "data"], cwd=folder, check=True)
+                    fixed = re.sub(rf"(?m)^{variable}=\.\./\S*DATUM\S*$|^{variable}=\.\./\S*DATE\S*$", f"{variable}=../sicherung.tar", text)
+                    self.assertNotEqual(fixed, text)
+                    self.assertEqual(self._run_guide(fixed, "-mindepth 1 -delete", folder, fail=fail), expected)
+
+    def test_way_back_keeps_the_old_template_and_restores_before_the_old_version_starts(self):
+        for text, old in ((self.de, "vorher"), (self.en, "previous")):
+            update, back = re.search(r"^## 6\..*?^## 7\.", text, re.DOTALL | re.MULTILINE)[0].split("**Zurück" if old == "vorher" else "**Back")
+            self.assertLess(update.index(f"cp docker-compose.portainer.yml ../kikokon-stack-{old}.yml"), update.index("git pull"))
+            self.assertIn(f"kikokon-stack-{old}.yml", back)
+            self.assertLess(back.index("docker stop kikokon-backend"), back.index(f"kikokon-stack-{old}.yml"))
+
+
 class WorkerGuideTests(SimpleTestCase):
     """Die Anleitung passt zur Compose-Vorlage: Sonst lässt sich der Worker nicht anbinden."""
 

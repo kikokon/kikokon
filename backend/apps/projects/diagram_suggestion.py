@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import AgentExecutionRun
 from apps.tasks.models import Task, TaskLink
 
@@ -145,6 +146,7 @@ def start(release, project=None, actor: str = "") -> Dict[str, Any]:
         actor=actor or "Releaseplan",
         skill="brainstorming-design",
         title=f"Prozessdiagramm-Vorschlag: Release {release.version or release.title}"[:255],
+        project_id=getattr(project, "pk", None) or release.project_id,
         read_only_refinement=True,
     )
     release.diagram_suggestion = {
@@ -188,7 +190,7 @@ def view(release) -> Dict[str, Any]:
             state = _finish(
                 release, state, status="FAILED", error=_one_line(run.summary, 500) or "Der KI-Lauf ist fehlgeschlagen."
             )
-        elif not started or timezone.now() - started > limit:
+        elif not started or timezone.now() - maintenance.effective_since(started) > limit:
             state = _finish(
                 release, state, status="FAILED",
                 error="Der KI-Lauf wurde unterbrochen (Server-Neustart?). Bitte den Vorschlag erneut anfordern.",

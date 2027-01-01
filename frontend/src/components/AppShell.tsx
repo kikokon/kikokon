@@ -25,6 +25,7 @@ import {
 } from '../utils/roleProfile';
 import { WorkerStatus, PipelineStatus, RoleProfile, Task } from '../types';
 import { NAV_GROUPS, ROUTE_TITLES } from './navigation';
+import { MaintenanceBanner } from './Maintenance';
 import { NotificationBell } from './NotificationBell';
 import { OrganisationSwitcher } from './OrganisationSwitcher';
 import { UserSwitcher } from './UserSwitcher';
@@ -448,7 +449,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   );
 
   if (isStandalone) {
-    return <div className="min-h-screen bg-gray-50">{children}</div>;
+    return <div className="min-h-screen bg-gray-50"><MaintenanceBanner />{children}</div>;
   }
 
   return (
@@ -476,6 +477,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <div className="flex-1 flex flex-column min-w-0">
         <header className="sticky top-0 z-4">
           <OrganisationSwitcher />
+          <MaintenanceBanner />
           <div className="bg-white border-bottom-1 surface-border px-2 sm:px-4 py-1 sm:py-2 flex align-items-center justify-content-between gap-1 sm:gap-2">
           {/* Left: Mobile Menu + Breadcrumb */}
           <div className="flex align-items-center gap-1 sm:gap-2 min-w-0">

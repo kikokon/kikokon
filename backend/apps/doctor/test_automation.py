@@ -66,7 +66,7 @@ class DoctorAutomationTests(TestCase):
         for action, paused in (("pause", True), ("resume", False)):
             with self.assertLogs("kikokon.api", level="INFO") as logs:
                 self.assertIs(self.command(action)["paused"], paused)
-            audit, = logs.output
+            audit, = [line for line in logs.output if "doctor_automation" in line]
             self.assertIn("[AUDIT] doctor_automation", audit)
             self.assertIn(f"action={action}", audit)
             self.assertIs(self.command("status")["paused"], paused)
@@ -81,7 +81,7 @@ class DoctorAutomationTests(TestCase):
             self.assertEqual(entry["result"], "ok")
             self.assertFalse(entry["dry_run"])
 
-    def test_pause_blocks_all_new_runs_until_resume(self):
+    def test_pause_accepts_new_runs_which_only_continue_after_resume(self):
         project = Project.objects.create(name="Test", repo_path="repo")
         concept = ProjectThread.objects.create(project=project, title="Konzept", thread_kind="CONCEPT")
         thread = ProjectThread.objects.create(project=project, title="Umsetzung", source_concept=concept)
@@ -92,22 +92,23 @@ class DoctorAutomationTests(TestCase):
             (concept_automation, concept, ConceptAutomationRun),
             (release_automation, release, ReleaseAutomationRun),
         )
+        runs = []
         self.command("pause")
         for service, target, model in starts:
             with self.subTest(service=service.__name__), patch.object(service, "_spawn") as spawn:
-                with self.assertRaisesRegex(automation.AutomationError, "pausiert"):
-                    service.start_run(target, confirm_parallel=True)
-                self.assertFalse(model.objects.exists())
-                spawn.assert_not_called()
+                run = service.start_run(target, confirm_parallel=True)
+                spawn.assert_called_once_with(run)
+            runs.append((service, run))
+            self.assertEqual(service.step(run), automation.WAIT)
+            self.assertTrue(model.objects.filter(pk=run.pk, state="ACTIVE").exists())
+            self.assertIn("Wartung", service.serialize(run)["wait_reason"])
 
         self.command("resume")
-        for service, target, model in starts:
-            with self.subTest(service=service.__name__), patch.object(service, "_spawn") as spawn:
-                run = service.start_run(target, confirm_parallel=True)
-                self.assertTrue(model.objects.filter(pk=run.pk).exists())
-                spawn.assert_called_once_with(run)
+        for service, run in runs:
+            with self.subTest(service=service.__name__):
+                self.assertEqual(service.serialize(run)["wait_reason"], "")
 
-    def test_pause_after_start_validation_still_prevents_creation(self):
+    def test_pause_after_start_validation_lets_the_run_wait(self):
         project = Project.objects.create(name="Test", repo_path="repo")
         task = Task.objects.create(project=project, title="Test", status="TODO")
         validate = automation.validate_profile
@@ -117,8 +118,8 @@ class DoctorAutomationTests(TestCase):
             return validate(*args)
 
         with patch.object(automation, "validate_profile", side_effect=pause_during_validation):
-            with patch.object(automation, "_spawn") as spawn:
-                with self.assertRaisesRegex(automation.AutomationError, "pausiert"):
-                    automation.start_run(task)
-                spawn.assert_not_called()
-        self.assertFalse(AutomationRun.objects.exists())
+            with patch.object(automation, "_spawn"):
+                run = automation.start_run(task)
+        self.assertEqual(automation.advance(run.pk), automation.WAIT)
+        run.refresh_from_db()
+        self.assertEqual((run.state, run.step), ("ACTIVE", "RELEASE_CHECK"))

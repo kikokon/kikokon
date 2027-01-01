@@ -39,7 +39,7 @@ def _current_pr(task: Task):
 
 
 def _cleanup_external_merge(pr_tasks: QuerySet, head: str) -> None:
-    from apps.ai_assistant import worker_bindings
+    from apps.ai_assistant import maintenance, worker_bindings
     from apps.ai_assistant.sandbox_service import TaskWorktreeService, WorktreeMergeBlock, check_merge_worktree
 
     try:
@@ -49,8 +49,8 @@ def _cleanup_external_merge(pr_tasks: QuerySet, head: str) -> None:
         result = worker_bindings.clean_up(task, TaskWorktreeService(), merge_head=head)
         if not result.get("success"):
             logging.getLogger(__name__).warning("Worktree für %s nicht aufgeräumt.", task.task_key)
-    except WorktreeMergeBlock:
-        return
+    except (WorktreeMergeBlock, maintenance.MaintenanceActive):
+        return  # In der Wartung ruht das Aufräumen. Der Takt der Worker-Bindungen holt es danach nach.
     except Exception:
         logging.getLogger(__name__).exception("Worktree nach externem Merge nicht aufgeräumt.")
     finally:

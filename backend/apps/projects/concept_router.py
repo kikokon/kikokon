@@ -2,19 +2,24 @@
 
 import logging
 import threading
+import time
+import uuid
 from datetime import timedelta
 from typing import Callable, Optional
 from uuid import UUID
 
 from django.db import close_old_connections, transaction
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 from django.utils.dateparse import parse_datetime
 from ninja import Router
 from ninja.errors import HttpError
 
-from apps.ai_assistant import concept_service as svc
+from apps.ai_assistant import concept_service as svc, maintenance, worker_queue
 from config.auth import ROLES_ALL_WRITE, ROLES_PO_ADMIN, ROLES_PO_ARCH_ADMIN, allow_roles
+from . import secret_box
 from .models import Project, ProjectThread
 from .schemas_concepts import (
     ConceptTargetStructureIn,
@@ -47,6 +52,11 @@ AI_TOKEN_HEADER_NAME = "AI-Token"  # Header X-KIKokon-AI-Token
 # Browser sie abbrechen. Gilt eine Runde nach dieser Zeit noch als laufend, war der Prozess weg
 # (z. B. Neustart) und eine neue Runde darf starten. Länger als das Worker-CLI-Timeout (600 s).
 JOB_STALE_AFTER = timedelta(minutes=15)
+# In der Wartung (TW-826) wartet eine Runde. Diese Angaben setzen sie nach einem Neustart fort.
+RESUME_KEYS = ("resume", "runner")
+WAIT_POLL_SECONDS = 5
+WAIT_BEAT_SECONDS = 30
+RESUME_AFTER = timedelta(seconds=90)
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +156,7 @@ def _message_out(m, situation_enabled: bool) -> dict:
 
 
 def _job_view(th: ProjectThread) -> dict:
-    job = dict(th.concept_job or {})
+    job = {key: value for key, value in (th.concept_job or {}).items() if key not in RESUME_KEYS}
     if job.get("status") == "RUNNING" and not _job_running(th):
         job.update({"status": "FAILED", "error": "Die KI-Runde wurde unterbrochen (Server-Neustart?). Bitte erneut senden.", "error_code": 504})
     return job
@@ -156,6 +166,8 @@ def _job_running(th: ProjectThread) -> bool:
     job = th.concept_job or {}
     if job.get("status") != "RUNNING":
         return False
+    if job.get("resume"):
+        return True  # Wartet auf das Ende der Wartung. Nach einem Neustart setzt resume_waiting_jobs sie fort.
     started = parse_datetime(job.get("started_at") or "")
     return bool(started and timezone.now() - started < JOB_STALE_AFTER)
 
@@ -172,9 +184,168 @@ def run_in_background(fn: Callable, *args) -> None:
     threading.Thread(target=_wrapped, daemon=True).start()
 
 
-def _run_job(thread_id: UUID, kind: str, work: Callable[[ProjectThread], None]) -> None:
+def _job_work(kind: str, text: str, actor: str, token: Optional[str], use_repo: bool) -> Callable[[ProjectThread], None]:
+    """Die Arbeit einer Runde, allein aus gespeicherten Angaben."""
+    if kind == "retry":
+        return lambda th: svc.retry_turn(th, user_token=token)
+    if kind == "derive":
+        return lambda th: svc.derive_plan(th, text, actor=actor, user_token=token)
+    if kind == "check":
+        return lambda th: svc.check_plan_paths(th)
+    return lambda th: svc.run_turn(th, text, actor=actor, user_token=token, use_repo_context=use_repo)
+
+
+def _token_key(thread_id) -> bytes:
+    return salted_hmac("projects.concept_job", str(thread_id), algorithm="sha256").digest()
+
+
+class RoundTaken(Exception):
+    """Die Runde gehört inzwischen einem anderen Thread. Dieser endet ohne Ergebnis."""
+
+
+def _locked_job(thread_id) -> dict:
+    """Liest den Auftrag nach einem Schreibzugriff. SELECT FOR UPDATE ist auf SQLite wirkungslos."""
+    threads = ProjectThread.objects.filter(id=thread_id)
+    threads.update(concept_job=F("concept_job"))
+    return dict(threads.values_list("concept_job", flat=True).first() or {})
+
+
+def update_job(thread_id, runner: Optional[str], change: Callable[[dict], None]) -> bool:
+    """Ändert nur die eigene, noch laufende Runde. Nach einer Übernahme gehört sie einem anderen Thread."""
+    with transaction.atomic():
+        job = _locked_job(thread_id)
+        if job.get("status") != "RUNNING" or job.get("runner") != runner:
+            return False
+        change(job)
+        ProjectThread.objects.filter(id=thread_id).update(concept_job=job)
+    return True
+
+
+class _WaitingRound:
+    """Hält eine Runde fest, die wegen der Wartung nicht beginnen durfte, bis sie wirklich beginnt.
+
+    Danach kann sie noch lange auf einen Worker warten. Solange meldet sich ihr Thread, und ein Neustart
+    verliert sie nicht. `note` und `clear` lösen RoundTaken aus, falls ein anderer Thread sie übernommen hat.
+    """
+
+    def __init__(self, thread_id, runner, token, use_repo):
+        self.thread_id, self.runner = thread_id, runner
+        self.token, self.use_repo = token, use_repo
+        self.beat, self.reason = None, ""
+        self.held = False  # Stand schon einmal wegen der Wartung still
+
+    def resume(self, since: str) -> dict:
+        """Was ein Neustart braucht, um die Runde fortzusetzen."""
+        return {
+            "since": since, "use_repo": self.use_repo,
+            "token": secret_box.encrypt_bytes(self.token.encode(), key=_token_key(self.thread_id)) if self.token else "",
+        }
+
+    def note(self, run=None) -> None:
+        """Speichert Grund und Lebenszeichen, bei gleichem Grund höchstens alle 30 Sekunden."""
+        reason = maintenance.wait_reason() or (run.summary if run else "")
+        if self.beat is not None and reason == self.reason and time.monotonic() - self.beat < WAIT_BEAT_SECONDS:
+            return
+
+        def change(job):
+            now = timezone.now().isoformat()
+            resume = job.get("resume") or self.resume(job.get("started_at") or now)
+            if run:
+                resume["run_id"] = str(run.pk)
+            job.update(resume=resume, started_at=now, wait_reason=reason)
+
+        self._store(change)
+        self.beat, self.reason, self.held = time.monotonic(), reason, True
+
+    def _store(self, change) -> None:
+        if not update_job(self.thread_id, self.runner, change):
+            raise RoundTaken
+
+    def begin(self) -> None:
+        """Die Wartung ist vorbei. Eine Runde für den Worker bleibt fortsetzbar, bis sie dort wirklich beginnt."""
+        queued = ProjectThread.objects.filter(id=self.thread_id).exclude(ai_provider="litellm").exists()
+        kept = []
+
+        def change(job):
+            if queued and job.get("resume") and "wait_reason" in job:
+                job.update(started_at=timezone.now().isoformat(), wait_reason="")
+                kept.append(True)
+
+        self._store(change)
+        if kept:
+            self.held = True
+        else:
+            self.clear()
+
+    def clear(self) -> None:
+        """Die Arbeit beginnt. Ab hier setzt sie nach einem Neustart niemand mehr fort."""
+        self.beat = None
+
+        def change(job):
+            waited = "wait_reason" in job
+            job.pop("wait_reason", None)
+            if job.pop("resume", None) and waited:
+                self.held = True
+                job["started_at"] = timezone.now().isoformat()
+
+        self._store(change)
+
+
+def _run_job(thread_id: UUID, kind: str, work: Callable[[ProjectThread], None], waiting: _WaitingRound) -> None:
+    """Eine Runde beginnt erst mit Erlaubnis. In der Wartung wartet sie, danach geht es ohne Zutun weiter."""
+    try:
+        while True:
+            try:
+                with maintenance.work("KI-Runde im Konzept"):
+                    waiting.begin()
+                    _execute_job(thread_id, kind, work, waiting)
+                if waiting.held:
+                    worker_queue.dispatch()  # Spätere Läufe warteten auf den Platz dieser Runde.
+                return
+            except maintenance.MaintenanceActive:
+                waiting.note()
+                time.sleep(WAIT_POLL_SECONDS)
+    except RoundTaken:
+        logger.info("[Konzept %s] Ein anderer Thread hat die Runde übernommen.", thread_id)
+
+
+def resume_waiting_jobs() -> int:
+    """Setzt Runden fort, deren Prozess während der Wartung endete (Neustart, Promote)."""
+    resumed = 0
+    for thread_id in list(ProjectThread.objects.filter(
+        concept_job__status="RUNNING", concept_job__has_key="resume",
+    ).values_list("id", flat=True)):
+        with transaction.atomic():
+            job = _locked_job(thread_id)
+            resume = dict(job.get("resume") or {})
+            beat = parse_datetime(job.get("started_at") or "")
+            if job.get("status") != "RUNNING" or not resume or (beat and timezone.now() - beat < RESUME_AFTER):
+                continue
+            from apps.ai_assistant.worker_queue import withdraw_concept
+
+            # Den Platz in der Reihenfolge behalten, falls die Runde schon in der Warteschlange stand.
+            arrived = withdraw_concept(resume.pop("run_id", None))
+            if arrived:
+                resume["since"] = arrived.isoformat()
+            job.update(runner=uuid.uuid4().hex, started_at=timezone.now().isoformat(), resume=resume)
+            ProjectThread.objects.filter(id=thread_id).update(concept_job=job)
+        try:
+            token = secret_box.decrypt_bytes(resume["token"], key=_token_key(thread_id)).decode() if resume.get("token") else None
+        except secret_box.SecretDecryptError:
+            token = None
+        kind, use_repo = job.get("kind") or "message", bool(resume.get("use_repo"))
+        work = _job_work(kind, job.get("input") or "", job.get("actor") or "", token, use_repo)
+        run_in_background(_run_job, thread_id, kind, work, _WaitingRound(thread_id, job["runner"], token, use_repo))
+        resumed += 1
+    return resumed
+
+
+def _execute_job(thread_id: UUID, kind: str, work: Callable[[ProjectThread], None], waiting: _WaitingRound) -> None:
     th = ProjectThread.objects.select_related("project").get(id=thread_id)
     job = dict(th.concept_job or {})
+    th.maintenance_wait = waiting
+    th.queued_since = parse_datetime((job.get("resume") or {}).get("since") or "")
+    job.pop("wait_reason", None)
     try:
         work(th)
         result = {"status": "DONE", "kind": kind, "finished_at": timezone.now().isoformat()}
@@ -188,16 +359,29 @@ def _run_job(thread_id: UUID, kind: str, work: Callable[[ProjectThread], None]) 
         ):
             if getattr(th, attribute, None):
                 result[field] = getattr(th, attribute)
+    except RoundTaken:
+        raise
     except svc.ConceptError as exc:
         result = {**job, "status": "FAILED", "error": exc.message, "error_code": exc.status_code}
     except Exception as exc:  # noqa: BLE001 - jeder Fehler muss im Status landen, sonst hängt die Oberfläche
         logger.exception("[Konzept %s] Hintergrund-Runde %s fehlgeschlagen", thread_id, kind)
         result = {**job, "status": "FAILED", "error": f"Unerwarteter Fehler: {exc}", "error_code": 500}
     result["finished_at"] = timezone.now().isoformat()
-    ProjectThread.objects.filter(id=thread_id).update(concept_job=result)
+    for key in RESUME_KEYS:
+        result.pop(key, None)
+
+    def finish(stored):
+        stored.clear()
+        stored.update(result)
+
+    if not update_job(thread_id, waiting.runner, finish):
+        raise RoundTaken
 
 
-def _start_job(thread_id: UUID, kind: str, input_text: str, actor: str, work: Callable[[ProjectThread], None]) -> ProjectThread:
+def _start_job(
+    thread_id: UUID, kind: str, input_text: str, actor: str, *, token: Optional[str] = None, use_repo: bool = False,
+) -> ProjectThread:
+    runner = uuid.uuid4().hex
     with transaction.atomic():
         th = ProjectThread.objects.select_for_update().select_related("project").get(id=thread_id, thread_kind="CONCEPT")
         try:
@@ -206,15 +390,25 @@ def _start_job(thread_id: UUID, kind: str, input_text: str, actor: str, work: Ca
             _raise(exc)
         if _job_running(th):
             raise HttpError(409, "Es läuft bereits eine KI-Runde für dieses Konzept. Bitte warten, bis sie fertig ist.")
+        now = timezone.now().isoformat()
+        waiting = _WaitingRound(th.id, runner, token, use_repo)
         th.concept_job = {
             "status": "RUNNING",
             "kind": kind,
             "input": input_text,
             "actor": actor,
-            "started_at": timezone.now().isoformat(),
+            "started_at": now,
+            "runner": runner,
+            # Schon hier, sonst ginge eine angenommene Runde verloren, wenn der Prozess vor ihrem Thread endet.
+            "resume": waiting.resume(now),
         }
+        if reason := maintenance.wait_reason():
+            th.concept_job["wait_reason"] = reason
         th.save(update_fields=["concept_job"])
-    run_in_background(_run_job, th.id, kind, work)
+    run_in_background(
+        _run_job, th.id, kind, _job_work(kind, input_text, actor, token, use_repo),
+        waiting,
+    )
     return th
 
 
@@ -277,13 +471,7 @@ def post_message(request, thread_id: UUID, payload: ConceptMessageIn):
         th.concept_use_repo_context = payload.use_repo_context
         th.save(update_fields=["concept_use_repo_context"])
     use_repo = th.concept_use_repo_context
-    _start_job(
-        thread_id,
-        "message",
-        text,
-        actor,
-        lambda th: svc.run_turn(th, text, actor=actor, user_token=token, use_repo_context=use_repo),
-    )
+    _start_job(thread_id, "message", text, actor, token=token, use_repo=use_repo)
     return _concept_out(_get_concept(thread_id))
 
 
@@ -299,7 +487,7 @@ def retry_with_more_context(request, thread_id: UUID):
     except svc.ConceptError as exc:
         _raise(exc)
     token = _user_token(request)
-    _start_job(thread_id, "retry", question.content, actor_name(request), lambda t: svc.retry_turn(t, user_token=token))
+    _start_job(thread_id, "retry", question.content, actor_name(request), token=token)
     return _concept_out(_get_concept(thread_id))
 
 
@@ -366,14 +554,7 @@ def derive_plan(request, thread_id: UUID, payload: ConceptDeriveIn):
     _get_concept(thread_id)
     actor = actor_name(request)
     token = _user_token(request)
-    instructions = payload.instructions
-    _start_job(
-        thread_id,
-        "derive",
-        instructions,
-        actor,
-        lambda th: svc.derive_plan(th, instructions, actor=actor, user_token=token),
-    )
+    _start_job(thread_id, "derive", payload.instructions, actor, token=token)
     return _concept_out(_get_concept(thread_id))
 
 
@@ -397,7 +578,7 @@ def check_plan(request, thread_id: UUID):
         raise HttpError(400, "Es gibt noch keinen Plan-Entwurf.")
     if (th.plan_draft or {}).get("applied"):
         raise HttpError(409, "Der Umsetzungsplan wurde bereits übernommen.")
-    _start_job(thread_id, "check", "", actor_name(request), lambda t: svc.check_plan_paths(t))
+    _start_job(thread_id, "check", "", actor_name(request))
     return _concept_out(_get_concept(thread_id))
 
 
@@ -474,13 +655,7 @@ def verify_open_points(request, thread_id: UUID):
     actor = actor_name(request)
     token = _user_token(request)
     text = svc.verify_prompt(points)
-    _start_job(
-        thread_id,
-        "verify",
-        text,
-        actor,
-        lambda t: svc.run_turn(t, text, actor=actor, user_token=token, use_repo_context=True),
-    )
+    _start_job(thread_id, "verify", text, actor, token=token, use_repo=True)
     return _concept_out(_get_concept(thread_id))
 
 

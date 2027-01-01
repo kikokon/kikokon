@@ -450,6 +450,100 @@ class SecretScanScriptTests(SimpleTestCase):
             )
             self.assertEqual(diff_res.returncode, 1)
 
+    def _run_on(self, root: Path, system: str, machine: str, *, checksum_ok=True, missing=(), works=True):
+        """Startet das Skript ohne Cache mit vorgetaeuschtem System. Der Download liefert ein Stub-Archiv."""
+        repo = root / "repo"
+        repo.mkdir()
+        base_sha, head_sha = self._init_probe_repo(repo)
+        payload = root / "payload"
+        payload.mkdir()
+        stub = payload / "gitleaks"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            + ("" if works else "exit 126\n")
+            + "[ \"$1\" = version ] && { echo 8.30.1; exit 0; }\n"
+            'for arg in "$@"; do case "$arg" in --report-path=*) echo "[]" > "${arg#--report-path=}" ;; esac; done\n',
+            encoding="utf-8", newline="\n",
+        )
+        stub.chmod(0o755)
+        archive = root / "archive.tar.gz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            bundle.add(stub, "gitleaks")
+        tools = root / "tools"
+        tools.mkdir()
+        for name in ("bash", "cat", "chmod", "cp", "dirname", "env", "git", "mkdir", "mktemp", "mv", "python3", "rm", "tar",
+                     "tr", "gzip"):
+            (tools / name).symlink_to(shutil.which(name))
+
+        def tool(name, body):
+            if name not in missing:
+                path = tools / name
+                path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
+                path.chmod(0o755)
+
+        tool("uname", f'[ "$1" = -s ] && echo {system} || echo {machine}\n')
+        tool("curl", f'echo "$*" >> "{root}/curl.log"\nwhile [ "$1" != -o ]; do shift; done\ncp "{archive}" "$2"\n')
+        # Die geprüfte Summe landet im Protokoll. So ist belegt, welche zum System gehört.
+        check = f'cat >> "{root}/sums.log"\nexit {0 if checksum_ok else 1}\n'
+        tool("sha256sum", check)
+        tool("shasum", check)
+        return subprocess.run(
+            [shutil.which("bash"), str(SECRET_SCAN_SCRIPT), "--repo", str(repo), "--range", f"{base_sha}..{head_sha}",
+             "--cache-dir", str(root / "cache")],
+            capture_output=True, text=True, env={**os.environ, "PATH": str(tools)},
+        )
+
+    def test_archive_and_checksum_match_system_and_architecture(self):
+        """Archiv und Pruefsumme laut gitleaks_8.30.1_checksums.txt des Herstellers."""
+        cases = (
+            ("Linux", "x86_64", "linux_x64", "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb", "shasum"),
+            ("Linux", "aarch64", "linux_arm64", "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080", "shasum"),
+            ("Darwin", "x86_64", "darwin_x64", "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709", "sha256sum"),
+            ("Darwin", "arm64", "darwin_arm64", "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5", "sha256sum"),
+        )
+        for system, machine, suffix, checksum, missing in cases:
+            with self.subTest(system=system, machine=machine), tempfile.TemporaryDirectory() as tmp:
+                result = self._run_on(Path(tmp), system, machine, missing=(missing,))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"/v8.30.1/gitleaks_8.30.1_{suffix}.tar.gz", (Path(tmp) / "curl.log").read_text())
+                self.assertTrue((Path(tmp) / "sums.log").read_text().startswith(checksum + "  "))
+
+    def test_unknown_system_or_architecture_is_refused_before_the_download(self):
+        for system, machine in (("FreeBSD", "x86_64"), ("MINGW64_NT-10.0", "x86_64"), ("Darwin", "ppc"), ("Linux", "riscv64")):
+            with self.subTest(system=system, machine=machine), tempfile.TemporaryDirectory() as tmp:
+                result = self._run_on(Path(tmp), system, machine)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("Nicht unterstuetzt", result.stderr)
+                self.assertFalse((Path(tmp) / "curl.log").exists())
+
+    def test_nothing_is_installed_or_reported_clean_without_a_working_verified_scanner(self):
+        for options, message in (
+            ({"checksum_ok": False}, "Pruefsumme"),
+            ({"missing": ("sha256sum", "shasum")}, "sha256sum"),
+            ({"missing": ("curl",)}, "curl"),
+            ({"works": False}, "startet nicht"),
+        ):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                result = self._run_on(Path(tmp), "Darwin", "arm64", **options)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((Path(tmp) / "cache" / "v8.30.1" / "gitleaks").exists())
+
+    def test_old_bash_is_refused(self):
+        """macOS liefert Bash 3.2. BASH_VERSINFO ist schreibgeschuetzt, deshalb laeuft eine Kopie mit anderem Namen."""
+        content = SECRET_SCAN_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("BASH_VERSINFO", content)
+        for version, accepted in (("3 2", False), ("4 3", False), ("4 4", True), ("5 2", True)):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                copy = Path(tmp) / "scan.sh"
+                copy.write_text(
+                    content.replace("set -euo pipefail\n", f"set -euo pipefail\nFAKE=({version})\n", 1)
+                    .replace("BASH_VERSINFO", "FAKE"), encoding="utf-8", newline="\n",
+                )
+                result = subprocess.run(["bash", str(copy), "--help"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if accepted else 2, result.stderr)
+                self.assertEqual("Bash 4.4" in result.stderr, not accepted)
+
     def test_all_history_includes_other_branches_and_merge_diffs(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

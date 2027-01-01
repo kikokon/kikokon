@@ -277,6 +277,21 @@ def retry_ai_for_comment(comment: Comment) -> Tuple[Comment, List[str]]:
 
 
 def trigger_ai_response(user_comment: Comment, task, thread, mentions: List[str]):
+    """In der Wartung (TW-826) nennt der Kommentarstream den Grund. „Erneut versuchen“ geht danach wie sonst."""
+    from apps.ai_assistant import maintenance
+
+    try:
+        with maintenance.work("KI-Antwort im Kommentar"):
+            _trigger_ai_response(user_comment, task, thread, mentions)
+    except maintenance.MaintenanceActive as exc:
+        Comment.objects.create(
+            task=task, thread=thread, author=None, author_name="KIKokon Guard", is_ai_agent=True,
+            agent_name="KIKokon Guard", kind=Comment.KIND_HINT, content=f"⚠️ **KI-Antwort nicht gestartet:** {exc}",
+            mentioned_usernames=[person_name(user_comment.author_name).lower()],
+        )
+
+
+def _trigger_ai_response(user_comment: Comment, task, thread, mentions: List[str]):
     """
     Erzeugt eine KI-Antwort im Kommentarstream, wenn der Agent per @-Mention gerufen wurde.
     Unterstützt:

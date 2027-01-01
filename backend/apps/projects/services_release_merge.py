@@ -1,6 +1,7 @@
 from django.db.models import F, Q
 from ninja.errors import HttpError
 
+from apps.ai_assistant import maintenance
 from apps.cicd.services_forgejo import FINAL_TASK_STATUSES, mark_pr_merged, recalculate_release_readiness
 from apps.projects.models import Project, ProjectApplication, ProjectRelease
 from apps.tasks.models import Task
@@ -164,6 +165,7 @@ def _merge_release_task(task: Task, release: ProjectRelease) -> tuple[str, str] 
     return None
 
 
+@maintenance.guarded("Merge eines Releases")
 def merge_release(release: ProjectRelease) -> dict:
     ensure_active_release(release)
 

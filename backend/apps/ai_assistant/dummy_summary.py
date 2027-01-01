@@ -9,6 +9,7 @@ from django.db import models, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from apps.ai_assistant import maintenance
 from apps.ai_assistant.models import AgentExecutionRun
 from apps.ai_assistant.models_preview import PreviewFeedback
 from apps.ai_assistant.task_comments import SYSTEM_AUTHORS
@@ -234,6 +235,7 @@ def start_approval_summary(
         actor=actor or "Dummy-Freigabe",
         skill="none",
         title=f"Abstimmung am Dummy zusammenfassen: {story_key} · {task.title[:80]} (Runde {round_number})"[:255],
+        project_id=task.project_id,
         post_process="dummy_approval_summary",
         read_only_refinement=True,
     )
@@ -322,7 +324,7 @@ def reconcile_approval_summary(task: Task) -> None:
 
     started = parse_datetime(summary.get("started_at") or "")
     limit = timedelta(seconds=SUMMARY_TIMEOUT_SEC) + QUEUE_GRACE
-    if not started or timezone.now() - started > limit:
+    if not started or timezone.now() - maintenance.effective_since(started) > limit:
         _write_terminal_summary(
             task.pk,
             run_id,

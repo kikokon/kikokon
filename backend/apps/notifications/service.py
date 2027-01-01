@@ -122,7 +122,7 @@ def _settings():
 # ---------------------------------------------------------------------------
 
 def _lauf_typ(run) -> str:
-    from apps.ai_assistant.models import AutomationRun, ConceptAutomationRun, ReleaseAutomationRun
+    from apps.ai_assistant.models import AutomationRun, ConceptAutomationRun, Maintenance, ReleaseAutomationRun
 
     if isinstance(run, AutomationRun):
         return "task"
@@ -130,6 +130,8 @@ def _lauf_typ(run) -> str:
         return "release"
     if isinstance(run, ConceptAutomationRun):
         return "konzept"
+    if isinstance(run, Maintenance):
+        return "wartung"
     raise TypeError(f"Unbekannter Lauf: {type(run).__name__}")
 
 
@@ -143,6 +145,8 @@ def _action_labels(lauf_typ: str) -> Dict[str, str]:
             from apps.ai_assistant.release_automation import ACTION_LABELS
         elif lauf_typ == "konzept":
             from apps.ai_assistant.concept_automation import ACTION_LABELS
+        elif lauf_typ == "wartung":
+            return {"end": "Wartung beenden"}
         else:
             from apps.ai_assistant.automation import ACTION_LABELS
         return dict(ACTION_LABELS)
@@ -165,6 +169,8 @@ def _describe(run, lauf_typ: str) -> Dict[str, Any]:
         project = release.project
         subject = f"Release {release.version}"
         path = "/projects"
+    elif lauf_typ == "wartung":
+        subject = "Wartung"
     else:
         thread = run.thread
         task = run.current_task

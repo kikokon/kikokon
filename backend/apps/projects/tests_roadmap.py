@@ -247,11 +247,12 @@ class SuggestionTests(RoadmapBase):
 
     def setUp(self):
         super().setUp()
-        self.task_obj = self.task("Interner Titel", is_public=False, public_summary="", description="Auf 10.0.0.5 umstellen")
+        self.task_obj = self.task("Interner Titel", project=self.project, is_public=False, public_summary="", description="Auf 10.0.0.5 umstellen")
         self.url = f"/api/v1/roadmap/task/{self.task_obj.id}/suggestion"
 
     def finish(self, status="SUCCESS", summary='{"title": "Schnellere Suche", "summary": "Die Suche reagiert schneller."}'):
         run = AgentExecutionRun.objects.get()
+        self.assertEqual(run.queue_entry.project_id, self.project.id, "Sonst gilt die Projektzuordnung der Worker nicht.")
         run.status, run.summary = status, summary
         run.save()
 

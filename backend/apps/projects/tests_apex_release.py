@@ -124,6 +124,14 @@ class ApexReleaseTests(TestCase):
         ApexJob.objects.filter(stage=self.test).update(created_at=timezone.now() - timedelta(hours=7))
         self.assertEqual(services_apex.keepalive_tick(now_ts=10_002_000), 1)
 
+    def test_keepalive_rests_during_maintenance(self):
+        from apps.ai_assistant import maintenance
+
+        maintenance.begin("Update")
+        self.assertEqual(services_apex.keepalive_tick(now_ts=10_000_000), 0)
+        maintenance.end()
+        self.assertEqual(services_apex.keepalive_tick(now_ts=10_000_000), 2)
+
     def test_keepalive_can_be_switched_off(self):
         from apps.system_settings.models import SystemSettings
 

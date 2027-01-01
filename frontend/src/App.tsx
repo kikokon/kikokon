@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { ReleaseGateProvider } from './context/ReleaseGateContext';
 import { ProjectProvider } from './context/ProjectContext';
+import { MaintenanceProvider } from './context/MaintenanceContext';
 import { AppShell } from './components/AppShell';
 import { WriteLoginGate } from './components/WriteLoginGate';
 import { DashboardPage } from './pages/DashboardPage';
@@ -52,6 +53,7 @@ export const App: React.FC = () => {
         <BrowserRouter basename={`${basePath()}/`}>
           <ReleaseGateProvider>
             <WriteLoginGate />
+            <MaintenanceProvider>
             <AppShell>
               <Routes>
                 <Route path="/" element={<DashboardPage />} />
@@ -75,6 +77,7 @@ export const App: React.FC = () => {
                 <Route path="*" element={<ShortLinkPage />} />
               </Routes>
             </AppShell>
+            </MaintenanceProvider>
           </ReleaseGateProvider>
         </BrowserRouter>
       </ProjectProvider>

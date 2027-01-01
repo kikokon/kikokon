@@ -285,15 +285,9 @@ class ConceptAutomationRun(models.Model):
 
 
 def automation_pause_reason(*, for_update=False):
+    """In der Wartung wird der Lauf angenommen. Er wartet dann vor dem ersten Schritt (TW-826)."""
     from apps.ai_assistant.worker_service import worker_start_block_reason
-    from apps.system_settings.models import SystemSettings
 
-    if for_update:
-        paused = SystemSettings.get_solo(for_update=True).automation_paused
-    else:
-        paused = SystemSettings.automation_is_paused()
-    if paused:
-        return "Neue Automatikläufe sind global pausiert."
     return worker_start_block_reason(for_update=for_update)
 
 
@@ -589,3 +583,4 @@ class AgentSkill(models.Model):
 from .models_preview import PreviewFeedback, PreviewShare, PreviewSlot, PreviewWorker  # noqa: E402,F401
 from .models_mockup import DesignMockup, DesignMockupPin  # noqa: E402,F401
 from .models_workers import RetiredWorktree, TaskWorkerBinding, Worker, WorkerQueueEntry  # noqa: E402,F401
+from .models_maintenance import ActiveWork, Maintenance, MaintenanceCheck, PostponedPreview  # noqa: E402,F401
