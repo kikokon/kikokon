@@ -299,7 +299,7 @@ class RefusalTests(QueueSetup, TestCase):
         from apps.projects.services_release_merge import merge_release
         from apps.tasks.services_forgejo import merge_pr
 
-        release = ProjectRelease.objects.create(project=self.project, title="R", version="1.0")
+        release = ProjectRelease.objects.create(project=self.project, title="R", version="1.0.0")
         with patch("requests.post") as post:
             self.refused(lambda: router.merge_approved_pull_request(self.task))
             self.refused(lambda: merge_release(release))
@@ -370,7 +370,7 @@ class RefusalTests(QueueSetup, TestCase):
 class PromoteTests(TestCase):
     def setUp(self):
         self.project = Project.objects.create(name="KIKokon", is_self=True)
-        self.release = ProjectRelease.objects.create(project=self.project, title="R", version="1.0")
+        self.release = ProjectRelease.objects.create(project=self.project, title="R", version="1.0.0")
         self.stage = ProjectStage.objects.create(project=self.project, name="prod", stage_type="production")
         maintenance.begin("Promote")
 
@@ -379,7 +379,7 @@ class PromoteTests(TestCase):
         from apps.projects.schemas import ReleaseDeployOut
 
         self.release.prod_commit_sha = commit
-        out = ReleaseDeployOut(success=success, message="", release_version="1.0", release_status="", stage_name="prod",
+        out = ReleaseDeployOut(success=success, message="", release_version="1.0.0", release_status="", stage_name="prod",
                                outcome="UNVERIFIED" if success else "FAILED")
         with patch("apps.projects.router.deploy_release", return_value=out), \
                 patch("apps.projects.router.release_stage_target_block_reason", return_value=None):
@@ -727,7 +727,7 @@ class DeadlineTests(TestCase):
         from .models import ReleaseAutomationRun
 
         project = Project.objects.create(name="P")
-        release = ProjectRelease.objects.create(project=project, title="R", version="1.0")
+        release = ProjectRelease.objects.create(project=project, title="R", version="1.0.0")
         task = Task.objects.create(project=project, title="T")
         gate = {"task_id": str(task.pk), "waiting_since": self.old.isoformat(), "reason": "Build läuft",
                 "target_branch": "main"}

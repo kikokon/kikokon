@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from django.core.exceptions import ImproperlyConfigured
 
-from apps.projects.container_fields import normalize_registry_url
+from apps.projects.container_fields import normalize_registry_url, registry_token
 from config.hosts import split_lan
 from config.database_url import database_config
 from config.profiles import (
@@ -258,7 +258,7 @@ FORGEJO_API_TOKEN = _config.get_str('FORGEJO_API_TOKEN')
 REGISTRY_BASE_URL = normalize_registry_url(_config.get_str('REGISTRY_BASE_URL') or FORGEJO_BASE_URL)
 REGISTRY_NAMESPACE = _config.get_str('REGISTRY_NAMESPACE')
 REGISTRY_USERNAME = _config.get_str('REGISTRY_USERNAME') or REGISTRY_NAMESPACE
-REGISTRY_TOKEN = _config.get_str('REGISTRY_TOKEN') or FORGEJO_API_TOKEN
+REGISTRY_TOKEN = registry_token(REGISTRY_BASE_URL, _config.get_str('REGISTRY_TOKEN'), FORGEJO_BASE_URL, FORGEJO_API_TOKEN)
 # TW-458: Zusätzliche Registry-Origins (Schema, Host, Port); ohne Schema gilt HTTPS.
 # Der Origin aus REGISTRY_BASE_URL ist immer erlaubt (SSRF-Schutz).
 REGISTRY_ALLOWED_HOSTS = _config.get_list('REGISTRY_ALLOWED_HOSTS', lowercase=True)

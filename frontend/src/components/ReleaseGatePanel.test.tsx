@@ -1,6 +1,8 @@
+import type { ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PrimeReactProvider } from 'primereact/api';
+import { disabledChanges } from '../test-utils/disabledChanges';
 import type { ReleaseGate, ReleaseMergeResult } from '../types';
 
 const apiMock = vi.hoisted(() => ({
@@ -9,6 +11,8 @@ const apiMock = vi.hoisted(() => ({
   mergeRelease: vi.fn(),
   deployReleaseToStage: vi.fn(),
   refreshReleaseBackmerge: vi.fn(),
+  getReleaseSemverPreview: vi.fn(),
+  assignReleaseVersion: vi.fn(),
 }));
 
 vi.mock('../api/client', () => ({ api: apiMock }));
@@ -35,23 +39,109 @@ const GATE: ReleaseGate = {
   ],
 };
 
-const RELEASE = { id: 'rel-1', version: '1.0', updated_at: '2026-12-08T07:00:00Z', tasks_merged: 1, tasks_total: 3 };
+const RELEASE = { id: 'rel-1', version: '1.0.0', updated_at: '2026-12-08T07:00:00Z', tasks_merged: 1, tasks_total: 3 };
 
-function renderPanel(gate: ReleaseGate = GATE) {
+const PREVIEW = { current_highest: 'v1.1.0', next_patch: 'v1.1.1', next_minor: 'v1.2.0', next_major: 'v2.0.0', code_version: '' };
+const PROD_GATE: ReleaseGate = { ...GATE, stages: [{ ...GATE.stages[1], allowed: true, reason: '' }] };
+
+function renderPanel(gate: ReleaseGate = GATE, release: ComponentProps<typeof ReleaseGatePanel>['release'] = RELEASE) {
   apiMock.getReleaseGate.mockResolvedValue(gate);
   const onFeedback = vi.fn();
   const onChanged = vi.fn();
-  render(
+  const panel = (shown: typeof release) => (
     <PrimeReactProvider>
-      <ReleaseGatePanel projectId="p1" release={RELEASE} onFeedback={onFeedback} onChanged={onChanged} />
-    </PrimeReactProvider>,
+      <ReleaseGatePanel projectId="p1" release={shown} onFeedback={onFeedback} onChanged={onChanged} />
+    </PrimeReactProvider>
   );
-  return { onFeedback, onChanged };
+  const { rerender } = render(panel(release));
+  return { onFeedback, onChanged, show: (shown: typeof release) => rerender(panel(shown)) };
 }
 
 describe('ReleaseGatePanel (TW-120)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMock.getReleaseSemverPreview.mockResolvedValue(PREVIEW);
+    apiMock.deployReleaseToStage.mockReset();
+  });
+
+  describe('Versionsnummer beim Promote (TW-895)', () => {
+    const DRAFT = { ...RELEASE, version: 'DRAFT-44' };
+    const done = { success: true, message: 'ok', release_version: 'v1.2.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi' };
+
+    it('fragt bei einem Entwurf nach der Nummer und promotet danach damit', async () => {
+      const { onChanged, show } = renderPanel(PROD_GATE, DRAFT);
+      onChanged.mockImplementation(() => show({ ...DRAFT, version: 'v1.2.0' }));
+      apiMock.assignReleaseVersion.mockResolvedValue({ ...DRAFT, version: 'v1.2.0' });
+      apiMock.deployReleaseToStage.mockResolvedValue(done);
+      fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      expect(await screen.findByRole('button', { name: 'Jetzt promoten' })).toBeDisabled();
+      fireEvent.click(await screen.findByRole('button', { name: 'Minor → v1.2.0' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+      expect(apiMock.assignReleaseVersion).toHaveBeenCalledWith({ kind: 'project', id: 'p1' }, 'rel-1', { custom_version: 'v1.2.0' });
+      fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
+      await waitFor(() => expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith('p1', 'rel-1', 's-prod', true, { closeTasks: true }));
+    });
+
+    it('gibt den Promote nach der Vergabe erst frei, wenn der Vergleich mit dem Code fertig ist', async () => {
+      const { onChanged, show } = renderPanel(PROD_GATE, DRAFT);
+      onChanged.mockImplementation(() => show({ ...DRAFT, version: 'v1.2.0' }));
+      apiMock.assignReleaseVersion.mockResolvedValue({ ...DRAFT, version: 'v1.2.0' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      const button = await screen.findByRole('button', { name: 'Jetzt promoten' });
+      const minor = await screen.findByRole('button', { name: 'Minor → v1.2.0' });
+      let answer: (preview: object) => void = () => undefined;
+      apiMock.getReleaseSemverPreview.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+      const changes = disabledChanges(button);
+      fireEvent.click(minor);
+      await waitFor(() => expect(screen.queryByTestId('release-number-form')).not.toBeInTheDocument());
+      expect(button).toBeDisabled();
+      expect(changes()).toBe(0);
+      answer(PREVIEW);
+      await waitFor(() => expect(button).toBeEnabled());
+    });
+
+    it('nimmt eine eigene Nummer und zeigt, warum der Server sie ablehnt', async () => {
+      apiMock.assignReleaseVersion.mockRejectedValue(new Error("Version 'v1.0.0' ist kleiner als die höchste ausgerollte Version v1.1.0."));
+      renderPanel(PROD_GATE, DRAFT);
+      fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      fireEvent.change(await screen.findByLabelText('Eigene Nummer'), { target: { value: ' v1.0.0 ' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Vergeben' }));
+      expect(await screen.findByText(/kleiner als die höchste ausgerollte Version/)).toBeInTheDocument();
+      expect(apiMock.assignReleaseVersion).toHaveBeenCalledWith({ kind: 'project', id: 'p1' }, 'rel-1', { custom_version: 'v1.0.0' });
+      expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeDisabled();
+    });
+
+    it('promotet ohne Nummer nur nach Bestätigung, und die gilt nur für dieses eine Mal', async () => {
+      apiMock.deployReleaseToStage.mockResolvedValue(done);
+      renderPanel(PROD_GATE, DRAFT);
+      const open = async () => fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      await open();
+      fireEvent.click(await screen.findByLabelText(/Ohne Versionsnummer promoten/));
+      fireEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
+      await open();
+      expect(await screen.findByRole('button', { name: 'Jetzt promoten' })).toBeDisabled();
+      fireEvent.click(screen.getByLabelText(/Ohne Versionsnummer promoten/));
+      fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
+      await waitFor(() => expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith(
+        'p1', 'rel-1', 's-prod', true, { closeTasks: true, withoutVersion: true }));
+    });
+
+    it('fragt bei einem schon ausgerollten alten Entwurf nicht', async () => {
+      renderPanel(PROD_GATE, { ...DRAFT, deployed_prod_at: '2026-12-01T10:00:00Z' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      expect(await screen.findByRole('button', { name: 'Jetzt promoten' })).toBeEnabled();
+      expect(screen.queryByTestId('release-number-form')).not.toBeInTheDocument();
+    });
+
+    it.each([['1.2.1', true], ['1.2.0', false], ['', false]])('warnt bei Version „%s“ im Code: %s', async (code, warns) => {
+      apiMock.getReleaseSemverPreview.mockResolvedValue({ ...PREVIEW, code_version: code });
+      renderPanel(PROD_GATE, { ...RELEASE, version: 'v1.2.0' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
+      const button = await screen.findByRole('button', { name: 'Jetzt promoten' });
+      await waitFor(() => expect(screen.queryAllByText(/Im Code des Zielstands steht Version/)).toHaveLength(warns ? 1 : 0));
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(screen.queryAllByText(/Im Code des Zielstands steht Version/)).toHaveLength(warns ? 1 : 0);
+    });
   });
 
   it('zeigt die PR-Lage je Task: approbiert, Konflikt, gemergt', async () => {
@@ -156,7 +246,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
   });
 
   it('bietet Promote nur auf erlaubte Stages an und nennt beim gesperrten Prod den Grund', async () => {
-    apiMock.deployReleaseToStage.mockResolvedValue({ success: true, message: 'Release 1.0 ausgerollt.', release_version: '1.0', release_status: 'DEPLOYED_TEST', stage_name: 'worker-teststage' });
+    apiMock.deployReleaseToStage.mockResolvedValue({ success: true, message: 'Release 1.0.0 ausgerollt.', release_version: '1.0.0', release_status: 'DEPLOYED_TEST', stage_name: 'worker-teststage' });
     const { onFeedback } = renderPanel();
 
     const prod = await screen.findByTestId('gate-stage-s-prod');
@@ -165,7 +255,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
 
     fireEvent.click(within(screen.getByTestId('gate-stage-s-test')).getByRole('button', { name: 'Auf worker-teststage ausrollen' }));
     await waitFor(() => expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith('p1', 'rel-1', 's-test', false));
-    await waitFor(() => expect(onFeedback).toHaveBeenCalledWith('✅ Release 1.0 ausgerollt.'));
+    await waitFor(() => expect(onFeedback).toHaveBeenCalledWith('✅ Release 1.0.0 ausgerollt.'));
   });
 
   it('zeigt die Rückführung eines Hotfix nach main und prüft ihren Stand, ohne zu mergen (TW-127)', async () => {
@@ -192,18 +282,19 @@ describe('ReleaseGatePanel (TW-120)', () => {
   });
 
   it('promotet nach Prod erst nach Bestätigung', async () => {
-    apiMock.deployReleaseToStage.mockResolvedValue({ success: true, message: 'ok', release_version: '1.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi' });
+    apiMock.deployReleaseToStage.mockResolvedValue({ success: true, message: 'ok', release_version: '1.0.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi' });
     renderPanel({ ...GATE, stages: [{ ...GATE.stages[1], allowed: true, reason: '', note: 'Beim Promote wird der Image-Stand gegen den bestätigten Test geprüft.' }] });
 
     fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
     expect(apiMock.deployReleaseToStage).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('button', { name: 'Jetzt promoten' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
     await waitFor(() => expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith('p1', 'rel-1', 's-prod', true, { closeTasks: true }));
   });
   it('zeigt einen Rollout ohne Digest-Nachweis als ⚠, nicht als Fehler (TW-174)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
       success: false, outcome: 'UNVERIFIED', message: 'Staging aktualisiert. Ausgerollt ohne Digest-Nachweis.',
-      release_version: '1.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
+      release_version: '1.0.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
     });
     const { onFeedback } = renderPanel();
     fireEvent.click(await screen.findByRole('button', { name: 'Auf worker-teststage ausrollen' }));
@@ -216,7 +307,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
   it('zeigt einen ausstehenden Staging-Build mit einer Sanduhr', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
       success: false, outcome: 'WAITING_FOR_BUILD', message: 'Build für Commit bbbbbbbbbbbb noch nicht fertig.',
-      release_version: '1.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
+      release_version: '1.0.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
     });
     const { onFeedback } = renderPanel();
     fireEvent.click(await screen.findByRole('button', { name: 'Auf worker-teststage ausrollen' }));
@@ -230,13 +321,14 @@ describe('ReleaseGatePanel (TW-120)', () => {
       apiMock.deployReleaseToStage.mockRejectedValue(new TypeError('Failed to fetch'));
       const { onFeedback } = renderPanel(prodGate);
       fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
-      fireEvent.click(await screen.findByRole('button', { name: 'Jetzt promoten' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
       await waitFor(() => expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining('startet mit dem neuen Stand neu')));
       // erst nicht erreichbar, dann wieder da und mit dem Release vermerkt
       apiMock.getReleaseGate.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-      apiMock.getReleaseGate.mockResolvedValue({ ...prodGate, stages: [{ ...prodGate.stages[0], current_release_version: '1.0' }] });
+      apiMock.getReleaseGate.mockResolvedValue({ ...prodGate, stages: [{ ...prodGate.stages[0], current_release_version: '1.0.0' }] });
       await vi.advanceTimersByTimeAsync(11000);
-      await waitFor(() => expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining('✅ Release 1.0 läuft auf raspberry-pi')));
+      await waitFor(() => expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining('✅ Release 1.0.0 läuft auf raspberry-pi')));
       expect(onFeedback).not.toHaveBeenCalledWith(expect.stringContaining('Deploy-Fehler'));
     } finally {
       vi.useRealTimers();
@@ -247,7 +339,8 @@ describe('ReleaseGatePanel (TW-120)', () => {
     apiMock.deployReleaseToStage.mockRejectedValue(Object.assign(new Error('API Fehler (409): gesperrt'), { status: 409 }));
     const { onFeedback } = renderPanel({ ...GATE, stages: [{ ...GATE.stages[1], allowed: true, reason: '' }] });
     fireEvent.click(await screen.findByRole('button', { name: 'Nach raspberry-pi promoten' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Jetzt promoten' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
     await waitFor(() => expect(onFeedback).toHaveBeenCalledWith('Deploy-Fehler: API Fehler (409): gesperrt'));
   });
   it('nennt im Bestätigungsdialog den Übergangsweg und den Commit, der nach Prod geht (TW-175)', async () => {
@@ -262,7 +355,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
   it('graut die DONE-Checkbox mit Grund aus, wenn can_mark_tasks_done false ist (TW-407)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
       success: false, outcome: 'UNVERIFIED', message: 'Ausgerollt ohne Digest-Nachweis.',
-      release_version: '1.0', release_status: 'PLANNED', stage_name: 'portainer-test',
+      release_version: '1.0.0', release_status: 'PLANNED', stage_name: 'portainer-test',
     });
     renderPanel({
       ...GATE,
@@ -288,7 +381,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
   it('erlaubt die DONE-Checkbox, wenn can_mark_tasks_done true ist, und sendet true mit (TW-407)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
       success: false, outcome: 'UNVERIFIED', message: 'Staging aktualisiert. 1 Task auf DONE gesetzt.',
-      release_version: '1.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
+      release_version: '1.0.0', release_status: 'PLANNED', stage_name: 'worker-teststage',
     });
     renderPanel({
       ...GATE,
@@ -310,7 +403,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
   it('sendet bei gemischten Test-Stages mark_tasks_done nur an Stages mit Nachweis (TW-407)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
       success: false, outcome: 'UNVERIFIED', message: 'Ausgerollt ohne Digest-Nachweis.',
-      release_version: '1.0', release_status: 'PLANNED', stage_name: 'portainer-test',
+      release_version: '1.0.0', release_status: 'PLANNED', stage_name: 'portainer-test',
     });
     renderPanel({
       ...GATE,
@@ -336,8 +429,8 @@ describe('ReleaseGatePanel (TW-120)', () => {
 
   it('zeigt im Prod-Bestätigungsdialog die Checkbox „Tasks im Release auf Geschlossen setzen“ standardmäßig aktiviert und sendet den Wert mit (TW-408)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
-      success: true, outcome: 'CONFIRMED', message: 'Release 1.0 ausgerollt. 2 Tasks auf Geschlossen gesetzt.',
-      release_version: '1.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi',
+      success: true, outcome: 'CONFIRMED', message: 'Release 1.0.0 ausgerollt. 2 Tasks auf Geschlossen gesetzt.',
+      release_version: '1.0.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi',
     });
     renderPanel({ ...GATE, stages: [{ ...GATE.stages[1], allowed: true, reason: '' }] });
 
@@ -347,6 +440,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
     const closeCheckbox = within(dialog).getByRole('checkbox', { name: 'Tasks im Release auf Geschlossen setzen' });
     expect(closeCheckbox).toBeChecked();
 
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
     fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt promoten' }));
     await waitFor(() =>
       expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith('p1', 'rel-1', 's-prod', true, { closeTasks: true }),
@@ -355,8 +449,8 @@ describe('ReleaseGatePanel (TW-120)', () => {
 
   it('sendet closeTasks=false, wenn der Haken im Prod-Dialog entfernt wird (TW-408)', async () => {
     apiMock.deployReleaseToStage.mockResolvedValue({
-      success: true, outcome: 'CONFIRMED', message: 'Release 1.0 ausgerollt.',
-      release_version: '1.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi',
+      success: true, outcome: 'CONFIRMED', message: 'Release 1.0.0 ausgerollt.',
+      release_version: '1.0.0', release_status: 'DEPLOYED_PROD', stage_name: 'raspberry-pi',
     });
     renderPanel({ ...GATE, stages: [{ ...GATE.stages[1], allowed: true, reason: '' }] });
 
@@ -366,6 +460,7 @@ describe('ReleaseGatePanel (TW-120)', () => {
     fireEvent.click(closeCheckbox);
     expect(closeCheckbox).not.toBeChecked();
 
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
     fireEvent.click(within(dialog).getByRole('button', { name: 'Jetzt promoten' }));
     await waitFor(() =>
       expect(apiMock.deployReleaseToStage).toHaveBeenCalledWith('p1', 'rel-1', 's-prod', true, { closeTasks: false }),

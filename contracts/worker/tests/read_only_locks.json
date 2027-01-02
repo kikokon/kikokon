@@ -1,0 +1,23 @@
+{
+  "beschreibung": "Werkzeuge, die in einem Nur-Lese-Lauf gesperrt sind (Web, Unteragenten, MCP-Server), und solche, die frei bleiben. Namen laut den Programmen selbst.",
+  "opencode": {
+    "gesperrt": ["webfetch", "websearch", "subagent"],
+    "frei": ["read", "glob", "grep"]
+  },
+  "claude": {
+    "gesperrt": ["WebFetch", "WebSearch", "Task", "Agent"],
+    "frei": ["Read", "Glob", "Grep"]
+  },
+  "codex": {
+    "gesperrt": ["spawn_agent", "web__run", "mcp__beispiel__suche"],
+    "frei": ["exec_command", "view_image"]
+  },
+  "agy": {
+    "gesperrt": ["search_web", "read_url_content", "browser_subagent", "open_browser_url", "invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "call_mcp_tool"],
+    "frei": ["read_file", "view_file", "grep_search", "list_dir"]
+  },
+  "gemini": {
+    "gesperrt": ["google_web_search", "web_fetch", "invoke_agent"],
+    "frei": ["read_file", "glob", "grep_search"]
+  }
+}

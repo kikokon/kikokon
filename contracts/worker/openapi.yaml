@@ -443,6 +443,12 @@ paths:
                 - type: object
                   properties:
                     git_url: {type: string}
+                    keep_head:
+                      type: boolean
+                      default: false
+                      description: |
+                        Bei true behält ein vorhandener Worktree seinen Stand, auch wenn der Zweig auf origin weiter ist.
+                        Das Backend sendet es für Läufe, die nur lesen.
       responses:
         "200":
           description: Worktree-Stand oder Grund für das Scheitern
@@ -773,6 +779,10 @@ components:
             `cancel` heißt: `POST /jobs/{job_id}/cancel` beendet einen laufenden Job.
             `context_files` heißt: Der Worker legt lesenden Läufen im Haupt-Klon genannte Dateien vollständig bei und meldet
             sie unter `context`.
+            `check_checkout` heißt: Der Worker holt für eine Prüfaufgabe den neuesten Stand in einen eigenen Ordner. Ohne die
+            Fähigkeit startet das Backend keine Prüfaufgabe im Repo.
+            `keep_head` heißt: `POST /worktree/prepare` beachtet das gleichnamige Feld. Ohne die Fähigkeit fordert das Backend für
+            lesende Läufe keinen neuen Worktree an.
             Ohne `jobs` nutzt das Backend den alten synchronen Weg, ohne `read_only` startet es keine
             Prüfaufgaben, ohne `verify` keine Prüfläufe. Felder zu einer nicht gemeldeten Fähigkeit
             sendet es nicht mit.
@@ -883,7 +893,25 @@ components:
             read_only:
               type: boolean
               default: true
-              description: Nur ein ausdrückliches false erlaubt Schreiben, und nur im Worktree eines Tasks
+              description: |
+                Nur ein ausdrückliches false erlaubt Schreiben, und nur im Worktree eines Tasks.
+                Sonst sind auch Web, Unteragenten und MCP-Server gesperrt, unabhängig von `command_guard`. Ein Versuch steht als
+                `COMMAND_BLOCKED` in `incidents`. Ist die Sperre für eine CLI nicht möglich, startet der Lauf nicht und nennt den
+                Grund. Gemeinsame Fälle: tests/read_only_locks.json
+            check_checkout:
+              type: boolean
+              default: false
+              description: |
+                Nur mit gleichnamiger Fähigkeit und nur für lesende Läufe im Haupt-Klon (`cwd` gleich `repo_path`): Der Worker holt
+                `origin`, legt einen eigenen Ordner auf `origin/<base_branch>` an, führt den Lauf darin aus und entfernt ihn danach.
+                Haupt-Klon und Worktrees anderer Tasks bleiben unberührt. Gelingt das nicht, startet kein Modell.
+            base_branch: {type: string, description: "Nur mit `check_checkout`; leer = Standardbranch von origin"}
+            check_allowed_commands:
+              type: array
+              items: {type: string}
+              description: |
+                Nur mit `check_checkout`: Anfänge der Befehle, die der Lauf ausführen darf. Ohne Angabe führt er keine aus.
+                Kann der Worker einen davon nicht umsetzen, lehnt er den Auftrag ab.
             model: {type: string, pattern: "^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,79})?$"}
             fallback_model: {type: string, pattern: "^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,79})?$"}
             reasoning_effort: {enum: ["", minimal, low, medium, high, xhigh]}
@@ -992,6 +1020,16 @@ components:
           oneOf:
             - {type: "null"}
             - $ref: "#/components/schemas/Kontext"
+        check_commit:
+          type: [string, "null"]
+          description: Commit, auf dem eine Prüfaufgabe mit `check_checkout` gelaufen ist, sonst `null`
+        check_dirty:
+          type: boolean
+          description: true, wenn die Prüfaufgabe Dateien oder HEAD in ihrem Ordner verändert hat; dann steht es auch in `incidents`
+        check_reports:
+          type: array
+          description: Berichte aus dem Ordner `TW_CHECK_REPORT_DIR`; fehlt, wenn es keine gibt oder der Worker ihn nicht anbietet
+          items: {type: object}
         elapsed_sec: {type: integer}
         idle_sec: {type: integer}
         output_tail: {type: string, description: Letzte 2000 Zeichen}
@@ -1094,6 +1132,11 @@ components:
       properties:
         supported: {const: true}
         exists: {type: boolean}
+        unclear:
+          type: boolean
+          description: |
+            true, wenn sich nicht feststellen ließ, ob der Worktree besteht, etwa bei einem Ordner ohne Zuordnung zum Repo. Das
+            Backend bereitet dann für lesende Läufe nichts vor.
         branch: {type: string}
         base_branch: {type: string}
         worktree_path:

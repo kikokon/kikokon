@@ -17,6 +17,7 @@ const apiMock = vi.hoisted(() => ({
   generateApplicationReleaseNotesDraft: vi.fn(),
   getTasks: vi.fn(),
   getReleaseSemverPreview: vi.fn(),
+  assignReleaseVersion: vi.fn(),
   assignReleaseTasks: vi.fn(),
   getReleaseGate: vi.fn(),
   listPlanningSessions: vi.fn(),
@@ -55,7 +56,7 @@ describe('ReleasePlanModal – Release aus Basis vorbefüllen (TW-355)', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     apiMock.getTasks.mockResolvedValue([T1, T2]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
   });
 
@@ -109,7 +110,7 @@ describe('ReleasePlanModal – Tasks zuordnen (TW-227)', () => {
     vi.clearAllMocks();
     apiMock.getProjectReleases.mockResolvedValue([RELEASE]);
     apiMock.getTasks.mockResolvedValue([T1, T2]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
     apiMock.listPlanningSessions.mockResolvedValue([]);
     apiMock.assignReleaseTasks.mockResolvedValue({ ...RELEASE, added_task_keys: ['TW-2'], removed_task_keys: ['TW-1'] });
@@ -155,7 +156,7 @@ describe('Task-Auswahl für Anwendungsreleases (TW-354)', () => {
     apiMock.getTasks.mockImplementation(async (params) => params.application_id === 'a1'
       ? [T1, T2, direct, related, explicit]
       : [T1, T2, foreign]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
     apiMock.getProjectReleases.mockResolvedValue([appRelease, RELEASE]);
     apiMock.getApplicationReleases.mockResolvedValue([appRelease, RELEASE]);
@@ -311,7 +312,7 @@ describe.each(contexts)('Releasepflege im Kontext $name', ({ owner, props, relea
     vi.resetAllMocks();
     list.mockResolvedValue([release]);
     apiMock.getTasks.mockResolvedValue([T1, T2]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
   });
 
@@ -366,13 +367,15 @@ describe.each(contexts)('Releasepflege im Kontext $name', ({ owner, props, relea
     fireEvent.click(await screen.findByRole('button', { name: 'Release löschen' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: /Release löschen/ })).getByRole('button', { name: 'Release löschen' }));
     expect(await screen.findByText(/Release ist Basis eines anderen Releases/)).toBeVisible();
-    expect(screen.getByRole('button', { name: new RegExp(release.title) })).toBeVisible();
+    // Der Knopf „Patch → …“ vergibt eine Nummer und ist hier nicht gemeint.
+    expect(screen.getByRole('button', { name: (name) => name.includes(release.title) && !name.includes('→') })).toBeVisible();
     expect(onUpdated).not.toHaveBeenCalled();
   });
 });
 
 it('sucht, ersetzt Task-Zuordnungen und speichert den generierten Bericht im Anwendungskontext', async () => {
   vi.resetAllMocks();
+  apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
   apiMock.getApplicationReleases.mockResolvedValue([PATCH]);
   apiMock.getTasks.mockResolvedValue([T1, T2]);
   apiMock.assignApplicationReleaseTasks.mockImplementation(async () => {
@@ -426,7 +429,7 @@ describe('ReleasePlanModal – Umsetzungsreihenfolge (TW-340)', () => {
     vi.clearAllMocks();
     apiMock.getProjectReleases.mockResolvedValue([ordered]);
     apiMock.getTasks.mockResolvedValue([{ ...T1, thread_key: 'TH-7' }, T2]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
     apiMock.listPlanningSessions.mockResolvedValue([]);
   });
@@ -466,7 +469,7 @@ describe('ReleasePlanModal – Release-Automatiklauf (TW-349)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.getTasks.mockResolvedValue([T1, T2]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
     apiMock.listPlanningSessions.mockResolvedValue([]);
     apiMock.getReleaseAutomation.mockResolvedValue(automation);
@@ -509,7 +512,7 @@ describe('ReleasePlanModal – Gesamt-Changelog (TW-258)', () => {
       tasks: [T1, { ...T2, task_key: '' }], tasks_total: 2,
     }]);
     apiMock.getTasks.mockResolvedValue([]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     apiMock.getReleaseGate.mockResolvedValue(null);
     apiMock.listPlanningSessions.mockResolvedValue([]);
   });
@@ -661,4 +664,30 @@ describe('ReleasePlanModal – Gesamt-Changelog (TW-258)', () => {
     expect(screen.getByRole('button', { name: /Release-Historie/ }).parentElement).toBe(toggleBar);
     expect(screen.getByRole('button', { name: 'Planungssitzung' }).parentElement).toBe(toggleBar);
   });
+});
+
+it('hält den Promote-Dialog offen, während die vergebene Nummer neu geladen wird (TW-895)', async () => {
+  vi.resetAllMocks();
+  const draft = { ...RELEASE, version: 'DRAFT-44', deployed_prod_at: null };
+  apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'v1.1.0', next_patch: 'v1.1.1', next_minor: 'v1.2.0', next_major: 'v2.0.0', code_version: '' });
+  apiMock.getProjectReleases.mockResolvedValue([draft]);
+  apiMock.getTasks.mockResolvedValue([T1, T2]);
+  apiMock.getReleaseGate.mockResolvedValue({
+    release_id: 'r1', is_active: true, inactive_reason: '', target_branch: 'release', merge_allowed: false, merge_block_reason: '', mergeable_count: 0, tasks: [],
+    stages: [{ stage_id: 's1', name: 'echt', role: 'PROD', stage_type: 'production', current_release_version: '', allowed: true, reason: '', note: '' }],
+  });
+  apiMock.assignReleaseVersion.mockImplementation(async () => {
+    apiMock.getProjectReleases.mockResolvedValue([{ ...draft, version: 'v1.2.0' }]);
+    return { ...draft, version: 'v1.2.0' };
+  });
+  render(<PrimeReactProvider><MemoryRouter>
+    <ReleasePlanModal visible onHide={vi.fn()} project={PROJECT} />
+  </MemoryRouter></PrimeReactProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Nach echt promoten' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Nach echt promoten' }));
+  expect(dialog.getByRole('button', { name: 'Jetzt promoten' })).toBeDisabled();
+  fireEvent.click(await dialog.findByRole('button', { name: 'Minor → v1.2.0' }));
+  await waitFor(() => expect(dialog.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+  expect(screen.getByRole('dialog', { name: 'Nach echt promoten' })).toBeVisible();
+  expect(dialog.getByText(/Release v1\.2\.0 wird auf/)).toBeVisible();
 });

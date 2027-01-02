@@ -8,6 +8,7 @@ const apiMock = vi.hoisted(() => ({
   beginMaintenance: vi.fn(),
   endMaintenance: vi.fn(),
   getReleaseGate: vi.fn(),
+  getReleaseSemverPreview: vi.fn(),
   deployReleaseToStage: vi.fn(),
 }));
 const user = vi.hoisted(() => ({ role: 'PRODUCT_OWNER' }));
@@ -117,8 +118,9 @@ describe('Wartung (TW-826)', () => {
 
   const openPromote = async (status: MaintenanceStatus) => {
     apiMock.getReleaseGate.mockResolvedValue(GATE);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ code_version: '1.0.0' });
     await show(status, (
-      <ReleaseGatePanel projectId="p1" release={{ id: 'r1', version: '1.0', updated_at: '', tasks_merged: 0, tasks_total: 0 }} onFeedback={vi.fn()} onChanged={vi.fn()} />
+      <ReleaseGatePanel projectId="p1" release={{ id: 'r1', version: 'v1.0.0', updated_at: '', tasks_merged: 0, tasks_total: 0 }} onFeedback={vi.fn()} onChanged={vi.fn()} />
     ));
     fireEvent.click(await screen.findByRole('button', { name: 'Nach prod promoten' }));
     return within(await screen.findByRole('dialog'));
@@ -131,7 +133,7 @@ describe('Wartung (TW-826)', () => {
     expect(dialog.getByText(/Es läuft noch: Umsetzung TW-1 \(A\)/)).toBeInTheDocument();
     expect(dialog.getByRole('button', { name: 'Trotzdem promoten' })).toBeInTheDocument();
     fireEvent.click(dialog.getByRole('button', { name: 'Wartung einschalten und warten, bis alles steht' }));
-    await waitFor(() => expect(apiMock.beginMaintenance).toHaveBeenCalledWith('Promote von Release 1.0'));
+    await waitFor(() => expect(apiMock.beginMaintenance).toHaveBeenCalledWith('Promote von Release v1.0.0'));
     expect(await dialog.findByText(/KIKokon wartet/)).toBeInTheDocument();
     expect(dialog.getByRole('button', { name: 'Trotzdem promoten' })).toBeInTheDocument();
     expect(apiMock.deployReleaseToStage).not.toHaveBeenCalled();

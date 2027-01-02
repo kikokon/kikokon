@@ -145,14 +145,14 @@ class QueueTests(AgentSetup, TestCase):
         self.assertFalse(WorkerQueueEntry.objects.exists())
 
     def test_run_ends_when_no_worker_has_agent_and_capability_together(self):
-        self.answers[ADDRESS_A] = reply(["jobs", "read_only"], RUST)
+        self.answers[ADDRESS_A] = reply(["jobs", "read_only", "check_checkout"], RUST)
         self.report()
         task = self.project_task()
         Task.objects.filter(pk=task.pk).update(task_kind="PRUEFUNG")
         task.refresh_from_db()
         run = self.start(task=task)
         self.assertEqual(self.entry(run).state, WAITING)
-        self.assertIn("Kein Worker hat Codex CLI und zugleich die Fähigkeit read_only", self.reason(run))
+        self.assertIn("Kein Worker hat Codex CLI und zugleich die Fähigkeit check_checkout, read_only", self.reason(run))
         AgentExecutionRun.objects.filter(pk=run.pk).update(
             resume_context={"capability_wait": True}, poll_heartbeat_at=timezone.now(),
         )
@@ -725,9 +725,10 @@ class PreparedWorktreeTests(AgentSetup, TestCase):
     def test_queued_run_with_a_missing_capability_moves_on_before_the_worktree(self):
         Task.objects.filter(pk=self.open.pk).update(task_kind="PRUEFUNG")
         self.open.refresh_from_db()
-        self.answers[ADDRESS_B] = reply(["verify", "read_only"], PYTHON)
+        self.answers[ADDRESS_B] = reply(["verify", "read_only", "check_checkout"], PYTHON)
         self.report()
-        Worker.objects.filter(pk=self.a.pk).update(capabilities=["verify", "read_only"])
+        Worker.objects.filter(pk=self.a.pk).update(capabilities=["verify", "read_only", "check_checkout"])
+        self.post.return_value.json.return_value["check_commit"] = "a" * 40
         self.run_on_a_then_b(self.queued())
 
     def test_bound_run_waits_for_its_worker_without_a_new_worktree(self):
@@ -762,7 +763,7 @@ class CapabilityTests(AgentSetup, TestCase):
     """Prüfaufgaben brauchen neben dem Agenten die Fähigkeit read_only."""
 
     def test_check_task_uses_the_worker_with_agent_and_capability(self):
-        self.answers[ADDRESS_C] = reply(["jobs", "read_only"], PYTHON)
+        self.answers[ADDRESS_C] = reply(["jobs", "read_only", "check_checkout"], PYTHON)
         third = self.worker("C", ADDRESS_C)
         task = self.project_task()
         Task.objects.filter(pk=task.pk).update(task_kind="PRUEFUNG")
@@ -789,8 +790,21 @@ class DisplayTests(AgentSetup, TestCase):
             "Google Antigravity CLI": False, "Claude Code CLI": True, "Gemini CLI": False, "Codex CLI": False,
             "OpenCode CLI": True,
         })
-        self.assertNotIn("OpenCode CLI", shown["B"], "Nicht gemeldet ist nicht dasselbe wie nicht installiert.")
-        self.assertEqual(shown["C"], {})
+        self.assertIsNone(shown["B"]["OpenCode CLI"], "Nicht gemeldet ist nicht dasselbe wie nicht installiert.")
+        self.assertEqual(shown["C"], dict.fromkeys(shown["A"]))
+
+    def test_management_shows_no_old_report_while_the_worker_sleeps(self):
+        # schläft, nach einem Tokenwechsel ungeprüft, Adresse nicht mehr freigegeben
+        for reachable, allowed in ((False, [ADDRESS_A, ADDRESS_B]), (None, [ADDRESS_A, ADDRESS_B]), (True, [ADDRESS_B])):
+            Worker.objects.filter(pk=self.a.pk).update(reachable=reachable)
+            with self.subTest(reachable=reachable, allowed=allowed), override_settings(
+                KIKOKON_API_TOKEN="test-nur-lokal", KIKOKON_API_TOKEN_ROLE="ADMIN", WORKER_ALLOWED_URLS=allowed,
+            ):
+                workers = self.client.get("/api/v1/workers", HTTP_AUTHORIZATION="Bearer test-nur-lokal").json()
+                [agents] = [worker["agents"] for worker in workers if worker["name"] == "A"]
+                self.assertEqual({agent["installed"] for agent in agents}, {None})
+        # Die Auswahl rechnet weiter mit der letzten Meldung: Die Anzeige sperrt keinen Start.
+        self.assertTrue(Worker.objects.get(pk=self.a.pk).agents)
 
     def test_mentions_offer_an_agent_of_another_worker(self):
         def handles():

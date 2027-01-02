@@ -6,6 +6,7 @@ import { Tag } from 'primereact/tag';
 import { api } from '../api/client';
 import { MainBuildStatusPanel } from './MainBuildStatusPanel';
 import { MaintenancePromoteHint, promoteIsRisky } from './Maintenance';
+import { PromoteNumberCheck } from './PromoteNumberCheck';
 import { useMaintenance } from '../context/MaintenanceContext';
 import { useActiveProject } from '../context/ProjectContext';
 import { useUser } from '../context/UserContext';
@@ -13,10 +14,11 @@ import type { ProjectRelease, ReleaseGate, ReleaseGateStage, ReleasePrState } fr
 import { looksLikeRestart, outcomeIcon, waitUntilBack } from '../utils/deployFeedback';
 import { mergeFeedback } from '../utils/mergeFeedback';
 import { canDeployOrPromote, canMergeRelease } from '../utils/permissions';
+import { lacksVersionNumber, promoteCheckKey, wasOnProd } from '../utils/releaseVersion';
 
 interface Props {
   projectId: string;
-  release: Pick<ProjectRelease, 'id' | 'version' | 'updated_at' | 'tasks_merged' | 'tasks_total'>;
+  release: Pick<ProjectRelease, 'id' | 'version' | 'deployed_prod_at' | 'updated_at' | 'tasks_merged' | 'tasks_total'> & Partial<Pick<ProjectRelease, 'status'>>;
   /** Ergebnis einer Aktion für die Meldungszeile des Release-Planers. */
   onFeedback: (message: string) => void;
   /** Nach Merge oder Deploy: Releases neu laden. */
@@ -56,6 +58,8 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
   const [markTasksDone, setMarkTasksDone] = useState(false);
   const [closeTasksOnProd, setCloseTasksOnProd] = useState(true);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [withoutVersion, setWithoutVersion] = useState(false);
+  const [versionChecked, setVersionChecked] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -128,12 +132,12 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
     await onChanged();
   };
 
-  const deploy = async (stage: ReleaseGateStage, closeTasks = false) => {
+  const deploy = async (stage: ReleaseGateStage, closeTasks = false, unnumbered = false) => {
     setBusy(true);
     try {
       const shouldMarkDone = stage.role === 'PROD' || (markTasksDone && stage.can_mark_tasks_done !== false);
       const res = stage.role === 'PROD'
-        ? await api.deployReleaseToStage(projectId, release.id, stage.stage_id, shouldMarkDone, { closeTasks })
+        ? await api.deployReleaseToStage(projectId, release.id, stage.stage_id, shouldMarkDone, { closeTasks, ...(unnumbered && { withoutVersion: true }) })
         : await api.deployReleaseToStage(projectId, release.id, stage.stage_id, shouldMarkDone);
       onFeedback(`${outcomeIcon(res)} ${res.message}`);
       await onChanged();
@@ -162,8 +166,11 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
     const action = pending;
     setPending(null);
     if (action?.kind === 'merge') void merge();
-    if (action?.kind === 'deploy') void deploy(action.stage, closeTasksOnProd);
+    if (action?.kind === 'deploy') void deploy(action.stage, closeTasksOnProd, needsNumber && withoutVersion);
   };
+
+  // Einmal ausgerollte Releases gehen wie bisher erneut auf Prod, auch ohne Nummer.
+  const needsNumber = lacksVersionNumber(release.version) && !wasOnProd(release);
 
   const testStages = gate ? gate.stages.filter((s) => s.role === 'TEST') : [];
   const allowedTestStages = testStages.filter((s) => s.allowed);
@@ -306,7 +313,11 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
                           icon="pi pi-rocket"
                           label={s.role === 'PROD' ? `Nach ${s.name} promoten` : `Auf ${s.name} ausrollen`}
                           disabled={busy}
-                          onClick={() => (s.role === 'PROD' ? setPending({ kind: 'deploy', stage: s }) : void deploy(s))}
+                          onClick={() => {
+                            if (s.role !== 'PROD') { void deploy(s); return; }
+                            setWithoutVersion(false);
+                            setPending({ kind: 'deploy', stage: s });
+                          }}
                         />
                       )}
                     </div>
@@ -358,7 +369,7 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
               : 'Nach Prod promoten'
         }
         visible={Boolean(pending)}
-        style={{ width: '460px', maxWidth: '94vw' }}
+        style={{ width: pending?.kind === 'deploy' && needsNumber ? '640px' : '460px', maxWidth: '94vw' }}
         modal
         onHide={() => setPending(null)}
         footer={
@@ -367,6 +378,7 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
             <Button
               type="button"
               label={pending?.kind === 'merge' ? 'Jetzt mergen' : restartsSelf && promoteIsRisky(maintenance) ? 'Trotzdem promoten' : 'Jetzt promoten'}
+              disabled={pending?.kind === 'deploy' && (needsNumber ? !withoutVersion : !lacksVersionNumber(release.version) && versionChecked !== promoteCheckKey(release, pending.stage.stage_id))}
               onClick={confirm}
             />
           </div>
@@ -384,6 +396,17 @@ export function ReleaseGatePanel({ projectId, release, onFeedback, onChanged }: 
               Release {release.version} wird auf „{pending.stage.name}“ ausgerollt.{' '}
               {pending.stage.note || 'Der Image-Stand wird gegen den bestätigten Test geprüft.'}
             </p>
+            {(needsNumber || !lacksVersionNumber(release.version)) && (
+              <PromoteNumberCheck
+                owner={{ kind: 'project', id: projectId }}
+                release={release}
+                stageId={pending.stage.stage_id}
+                onChecked={setVersionChecked}
+                withoutVersion={withoutVersion}
+                onWithoutVersion={setWithoutVersion}
+                onAssigned={onChanged}
+              />
+            )}
             {restartsSelf && <MaintenancePromoteHint version={release.version} />}
             <label htmlFor="release-gate-close-tasks" className="flex align-items-center gap-2 text-sm cursor-pointer">
               <Checkbox

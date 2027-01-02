@@ -65,9 +65,9 @@ def base_release(project: Project) -> Optional[ProjectRelease]:
 
 
 def next_patch_version(version: str) -> str:
-    from .router import _parse_semver
+    from .release_numbers import parse
 
-    parsed = _parse_semver(version)
+    parsed = parse(version)
     if parsed is None:
         return ""
     prefix = "v" if (version or "").strip().lower().startswith("v") else ""

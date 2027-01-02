@@ -21,7 +21,7 @@ class GeminiAuditService:
     """
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or os.getenv('GEMINI_API_KEY', '')
-        self.model = os.getenv('GEMINI_MODEL', 'gemini-1.5-flash')
+        self.model = os.getenv('GEMINI_MODEL') or 'gemini-1.5-flash'
         # Google Generative Language REST Endpoint
         self.api_url = f"{GEMINI_API_BASE}/models/{self.model}:generateContent"
 

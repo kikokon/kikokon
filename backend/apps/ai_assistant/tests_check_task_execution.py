@@ -302,6 +302,7 @@ class WorkerCheckCheckoutTests(SimpleTestCase):
         self.agent.JOBS_DIR = Path(self.tmp.name) / "jobs"
         self.agent.GUARD_BIN = str(GUARD_PATH)
         self.agent.GUARD_SHIM_DIR = Path(self.tmp.name) / "guard-bin"
+        self.agent.AGY_HOOKS_JSON = Path(self.tmp.name) / "hooks.json"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -473,6 +474,7 @@ class WorkerCheckCheckoutTests(SimpleTestCase):
         with patch.object(self.agent, "reset_idle_minutes"):
             state = self.agent._finish_job(job_id, "OK", 0)
         self.assertTrue(state["check_dirty"])
+        self.assertEqual(self.agent.job_view(job_id)["check_commit"], head)
         self.assertIn("README.md", state["changed_files"])
         self.assertTrue(any(i.get("kind") == "CHECK_REPO_MODIFIED" for i in state["incidents"]))
         # Checkout wurde nach der Prüfung entfernt
@@ -606,6 +608,51 @@ class CheckTaskBackendIntegrationTests(TestCase):
         self.assertTrue(body["check_checkout"])
         self.assertEqual(body["base_branch"], "main")
         self.assertEqual(body["check_allowed_commands"], ["npm run audit:ui", "manage.py check"])
+
+    def test_worker_without_a_fresh_checkout_gets_no_check_task(self):
+        from apps.ai_assistant.worker_service import WorkerService
+
+        awake = {"is_awake": True, "capabilities": ["jobs", "idle_exit", "read_only", "command_guard"]}
+        with patch.object(WorkerService, "resolve_cli_profile", lambda self, cli, purpose: ({"adapter": cli}, cli, None)), \
+                patch.object(WorkerService, "get_status", return_value=awake), \
+                patch.object(WorkerService, "start_job") as start:
+            result = WorkerService().execute_cli("agy", "Prüfe UI", task=self.check, cwd="/home/runner/repos/kikokon")
+        start.assert_not_called()
+        self.assertFalse(result["success"])
+        self.assertIn("check_checkout", result["error"])
+
+    def test_report_names_the_commit_that_was_read(self):
+        from apps.ai_assistant.worker_service import WorkerService
+        from apps.collaboration.models import Comment
+
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        # Ohne nachgewiesenen Stand ist die Prüfung nichts wert, sobald der Worker einen eigenen Ordner anlegen sollte.
+        for reported, required, status in (
+            (commit, True, "SUCCESS"), ("kein Commit\n**x**", True, "FAILED"), (None, True, "FAILED"), (None, False, "SUCCESS"),
+            # Vor dem Update gestarteter Lauf: Die Angabe fehlt im gespeicherten Auftrag.
+            (None, None, "FAILED"), (commit, None, "SUCCESS"),
+        ):
+            with self.subTest(reported=str(reported), required=required):
+                Comment.objects.filter(task=self.check).delete()
+                run = AgentExecutionRun.objects.create(
+                    title="Prüfung", status="PENDING", model_name="worker-agy", skill_used="none", summary="", task=self.check,
+                )
+                result = WorkerService.job_result({"success": True, "output": "Alles ok.", "check_commit": reported}, "agy")
+                with patch.object(ai_router.TaskWorktreeService, "get_worktree_status"):
+                    ai_router._finish_worker_run(run.id, {**result, "cli_outcome": "OK"}, {
+                        "task_id": str(self.check.id), "cli": "agy", "post_process": None, "actor": "",
+                        "repo_override": "/home/runner/repos/kikokon", "implementation": False, "write_run": False,
+                        "cwd": "/home/runner/repos/kikokon", **({} if required is None else {"check_checkout": required}),
+                    })
+                run.refresh_from_db()
+                self.assertEqual(run.status, status)
+                steps = [step["detail"] for step in run.steps if step["title"] == "Geprüfter Stand"]
+                self.assertEqual(steps, [f"Commit {commit}"] if reported == commit else [])
+                comments = [comment.content for comment in Comment.objects.filter(task=self.check)]
+                self.assertEqual(len(comments), status == "SUCCESS")
+                self.assertEqual(any(f"Geprüfter Commit: `{commit}`" in text for text in comments), reported == commit)
+                unknown = [step for step in run.steps if step["title"] == "Geprüfter Stand unbekannt"]
+                self.assertEqual(len(unknown), status == "FAILED")
 
     def test_blocked_check_report_does_not_end_as_success_and_halts_automation(self):
         from apps.ai_assistant.check_tasks import detect_blocked_check_report

@@ -7,8 +7,8 @@ ersten KI-Lauf. Alles läuft ohne Root-Rechte. Docker, Compose und Watchtower br
 `deploy/podman/kikokon.sh`, es ruft nur `podman` auf.
 
 > **Was geprüft ist:** der ganze Ablauf mit Podman 5.4 unter Debian 13 auf x86-64, auch über die Podman-Schnittstelle, die macOS
-> verwendet. **Auf macOS und Windows selbst, auf ARM64 und mit SELinux haben wir ihn noch nicht geprüft.** Die Schritte dafür
-> folgen den Unterlagen von Podman. Wenn etwas hakt, schreib uns bitte das Betriebssystem, `podman version` und die Meldung.
+> verwendet. Auf macOS ist das Aktualisieren von 0.2.1 auf 1.2.0 bestanden. **Die übrigen Schritte auf macOS sowie Windows, ARM64 und
+> SELinux haben wir noch nicht geprüft.** Sie folgen den Unterlagen von Podman. Wenn etwas hakt, schreib uns bitte das Betriebssystem, `podman version` und die Meldung.
 
 ## 1. Podman vorbereiten
 
@@ -174,6 +174,8 @@ Nach etwa einer halben Minute steht oben in KIKokon „Worker: Wach“. Zwei Sch
 ```bash
 grep '^WORKER_TOKEN=' ../kikokon-config/kikokon.env
 ```
+
+Den Repo-Pfad im Projekt kannst du leer lassen. KIKokon trägt ihn dann unter der Repo-Wurzel ein, zum Beispiel `/work/repos/beispiel`.
 
 2. Lege das Profil an, wie unter [KI-Worker anbinden, Schritt 6](worker.md#6-profil-anlegen) beschrieben, und klicke auf
    *Profil testen*.

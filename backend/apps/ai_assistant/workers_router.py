@@ -105,7 +105,7 @@ class HoldReasonOut(Schema):
 
 class WorkerAgentOut(Schema):
     label: str
-    installed: bool
+    installed: bool | None  # None: unbekannt
 
 
 class WorkerSettingsOut(WorkerOut):
@@ -121,14 +121,15 @@ class WorkerSettingsOut(WorkerOut):
     def resolve_hold_reasons(obj):
         return worker_bindings.hold_reasons(obj)
 
-    # Nur Agenten, zu denen sich der Worker geäußert hat (TW-819).
+    # Ohne Meldung oder ohne Antwort des Workers: unbekannt (TW-890).
     agents: list[WorkerAgentOut]
 
     @staticmethod
     def resolve_agents(obj):
+        reported = obj.agents if obj.answers else {}
         return [
-            {"label": adapter.label, "installed": obj.agents[adapter.value]}
-            for adapter in CLI_ADAPTERS if adapter.value in obj.agents
+            {"label": adapter.label, "installed": reported.get(adapter.value)}
+            for adapter in CLI_ADAPTERS
         ]
 
     capabilities: list[str]

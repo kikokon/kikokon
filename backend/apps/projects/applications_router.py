@@ -13,6 +13,7 @@ from ninja.errors import HttpError
 from apps.tasks.services_forgejo import serialize_pr_operations
 from config.auth import ROLES_PO_ADMIN, ROLES_PO_ARCH_ADMIN, allow_roles
 
+from . import release_numbers
 from .models import Project, ProjectRelease, ProjectStage
 from .models_applications import (
     Application,
@@ -21,6 +22,7 @@ from .models_applications import (
     ImplementationTemplate,
     ProjectApplication,
 )
+from .repo_paths import resolve_repo_path
 from .short_links import clean_short_key
 from .services_release import (
     assign_release_tasks as assign_release_task_records,
@@ -38,12 +40,14 @@ from .schemas import (
     ProjectStageIn,
     ProjectStageOut,
     ReleaseAssignTasksIn,
+    ReleaseAssignVersionIn,
     ReleaseOrderIn,
     ReleaseAssignTasksOut,
     ReleaseDeployIn,
     ReleaseDeployOut,
     ReleaseGateOut,
     ReleaseMergeOut,
+    ReleaseSemverPreviewOut,
     StageDeployOut,
     UrgentChangeIn,
 )
@@ -203,7 +207,7 @@ def create_application(request, payload: ApplicationIn):
         record_worker_command_changes,
         require_worker_command_admin,
     )
-    from .router import _derive_default_repo_path, _reject_unusable_git_server
+    from .router import _reject_unusable_git_server
 
     data = payload.model_dump()
     clean_name = data["name"].strip()
@@ -229,7 +233,7 @@ def create_application(request, payload: ApplicationIn):
     for str_field in ("business_owner", "technical_owner", "git_url", "repo_path", "handbook_url", "external_id", "simulator_ha_url"):
         data[str_field] = (data.get(str_field) or "").strip()
     data["simulator_ha_url"] = _validate_simulator_ha_url(data.get("simulator_ha_url", ""))
-    data["repo_path"] = _derive_default_repo_path(clean_name, data.get("git_url"), data.get("repo_path"))
+    data["repo_path"] = resolve_repo_path(clean_name, data.get("git_url"), data.get("repo_path"))
     app = Application.objects.create(**data)
     if command_changes:
         normalized_changes = [
@@ -445,7 +449,7 @@ def update_application(request, application_id: UUID, payload: ApplicationUpdate
         require_worker_command_admin,
         serialize_audit_value,
     )
-    from .router import _derive_default_repo_path, _reject_unusable_git_server
+    from .router import _reject_unusable_git_server
 
     app = get_object_or_404(Application.objects.select_related("design_guide", "implementation_template"), id=application_id)
     updates = payload.model_dump(exclude_unset=True)
@@ -482,10 +486,13 @@ def update_application(request, application_id: UUID, payload: ApplicationUpdate
         app.implementation_template = _validate_implementation_template_id(updates.pop("implementation_template_id"))
     if "simulator_ha_url" in updates and updates["simulator_ha_url"] is not None:
         updates["simulator_ha_url"] = _validate_simulator_ha_url(updates["simulator_ha_url"])
+    old_path = app.repo_path
     for k, v in updates.items():
         if v is not None:
             setattr(app, k, v.strip() if isinstance(v, str) and k != "description" else v)
-    app.repo_path = _derive_default_repo_path(app.name, app.git_url, app.repo_path)
+    app.repo_path = resolve_repo_path(
+        app.name, app.git_url, app.repo_path, current=old_path, projects=Project.objects.filter(application_links__application=app),
+    )
     if "repo_path" in updates or "git_url" in updates:
         app.eap_scan = {}
     app.save()
@@ -747,6 +754,7 @@ def create_application_release(request, application_id: UUID, payload: Applicati
         version_val = raw_version
         if _app_releases_qs(app).filter(version=version_val).exists():
             raise HttpError(409, f"Version '{version_val}' existiert für '{app.name}' bereits.")
+        release_numbers.check_new(_app_releases_qs(app), version_val, payload.release_kind)
 
     rel = ProjectRelease.objects.create(
         application=app,
@@ -771,6 +779,27 @@ def create_application_release(request, application_id: UUID, payload: Applicati
 
     rel = ProjectRelease.objects.prefetch_related("tasks", "stage_deployments__stage").get(id=rel.id)
     return 201, _serialize_release(rel)
+
+
+@applications_router.get("/{application_id}/releases/semver-preview", response=ReleaseSemverPreviewOut)
+def get_application_semver_preview(
+    request, application_id: UUID, release_id: Optional[UUID] = None, stage_id: Optional[UUID] = None,
+):
+    """Nächste Patch-, Minor- und Major-Version der Anwendung (wie am Projekt)."""
+    releases = _app_releases_qs(get_object_or_404(Application, id=application_id))
+    return release_numbers.preview(releases, get_object_or_404(releases, id=release_id) if release_id else None, stage_id)
+
+
+@applications_router.post("/{application_id}/releases/{release_id}/assign-version", response=ProjectReleaseOut)
+@allow_roles(ROLES_PO_ARCH_ADMIN)
+def assign_application_release_version(request, application_id: UUID, release_id: UUID, payload: ReleaseAssignVersionIn):
+    """Vergibt eine SemVer-Releasenummer für ein Anwendungs-Release (wie am Projekt)."""
+    from .router import _serialize_release
+
+    releases = _app_releases_qs(get_object_or_404(Application, id=application_id))
+    rel = get_object_or_404(releases.prefetch_related("tasks"), id=release_id)
+    release_numbers.assign(releases, rel, payload.bump_type, payload.custom_version)
+    return _serialize_release(rel)
 
 
 @applications_router.put("/{application_id}/releases/{release_id}", response=ProjectReleaseOut)
@@ -970,6 +999,8 @@ def deploy_application_release(
         stage,
         mark_tasks_done=payload.mark_tasks_done,
         close_tasks=payload.close_tasks,
+        without_version=payload.without_version,
+        actor=actor_name(request),
     )
 
 

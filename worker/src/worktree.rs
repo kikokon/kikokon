@@ -63,13 +63,23 @@ pub fn base_branch(repo: &Path, body: &Value) -> String {
     head.strip_prefix("origin/").unwrap_or("main").into()
 }
 
+/// Standardbranch, den origin gerade nennt. Die Angabe im Klon stammt vom Klonen und kann veraltet sein.
+fn default_branch(app: &App, repo: &Path) -> Result<String, String> {
+    git::audit(repo)?;
+    let url = origin::address(app, repo)?;
+    let answer = git::remote(app, repo, &url, &["ls-remote", "--symref", &url, "HEAD"], None);
+    let answer = answer.map_err(|e| format!("Standardbranch von origin nicht lesbar: {e}"))?;
+    let name = answer.lines().find_map(|line| line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"));
+    name.map(String::from).ok_or_else(|| "origin nennt keinen Standardbranch.".into())
+}
+
 pub fn fetch(app: &App, repo: &Path) -> Result<(), String> {
     git::audit(repo)?;
     let url = origin::address(app, repo)?;
     // Adresse und Zuordnung der Zweige stehen im Aufruf, nichts davon kommt aus dem Klon.
     let branches = "+refs/heads/*:refs/remotes/origin/*";
     let fetch = ["fetch", "--prune", "--no-recurse-submodules", "--no-write-fetch-head", &url, branches];
-    git::remote(app, repo, &url, &fetch, None).map_err(|e| format!("git fetch origin fehlgeschlagen: {e}"))
+    git::remote(app, repo, &url, &fetch, None).map(drop).map_err(|e| format!("git fetch origin fehlgeschlagen: {e}"))
 }
 
 /// Anzahl Commits, die nur links und nur rechts vorkommen
@@ -111,6 +121,42 @@ pub fn prepare(app: &App, body: &Value) -> Reply {
     let mut view = view(&task, &base);
     view["message"] = format!("Worktree bereit ({} auf Basis von origin/{base}).", task.branch).into();
     (200, view)
+}
+
+/// Legt für eine Prüfaufgabe einen eigenen Ordner auf dem neuesten Stand des Zielbranches an und nennt dessen Commit.
+/// `created` läuft, sobald der Ordner diesem Job gehört.
+pub fn add_checkout(
+    app: &App,
+    repo: &Path,
+    path: &Path,
+    base: &str,
+    created: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
+    let lock = app.git.lock(repo);
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    // Nie stillschweigend einen anderen Zweig prüfen: Nur eine leere Angabe meint den Standardbranch.
+    let base = if base.is_empty() { default_branch(app, repo)? } else { base.into() };
+    let start = format!("refs/remotes/origin/{base}");
+    if !git(repo, &["check-ref-format", &start]).ok() {
+        return Err(format!("Ungültiger Zielbranch: {base}"));
+    }
+    fetch(app, repo)?;
+    let folder = path.parent().ok_or("Kein Ordner für Prüfaufgaben.")?;
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    git(repo, &["worktree", "prune"]);
+    // Scheitert, wenn dort schon etwas liegt. Was der Job nicht angelegt hat, räumt er auch nicht weg.
+    std::fs::create_dir(path).map_err(|e| format!("Ordner {} nicht anlegbar: {e}", path.display()))?;
+    created()?;
+    let result = git(repo, &["worktree", "add", "--detach", &path.to_string_lossy(), &start]);
+    let head = line(path, &["rev-parse", "HEAD"]);
+    if result.ok() && !head.is_empty() { Ok(head) } else { Err(tail(result.err.trim(), 300).into()) }
+}
+
+pub fn remove_checkout(app: &App, repo: &Path, path: &Path, remove_tree: impl Fn(&Path)) {
+    let lock = app.git.lock(repo);
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    remove_tree(path);
+    git(repo, &["worktree", "prune"]);
 }
 
 fn add(task: &Task, base: &str) -> Result<(), String> {
@@ -214,6 +260,11 @@ fn view(task: &Task, base: &str) -> Value {
         "message": "Noch kein Worktree für diesen Task.",
     });
     if !task.exists() {
+        let found = std::fs::symlink_metadata(&task.path);
+        if !found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            view["unclear"] = true.into();
+            view["message"] = "Am Platz des Worktrees liegt etwas, das nicht nachweislich zu diesem Repo gehört oder nicht lesbar ist.".into();
+        }
         return view;
     }
     let cwd = &task.path;

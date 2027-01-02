@@ -53,6 +53,8 @@ class CliSpecTests(unittest.TestCase):
         self.guard_tmp = Path(tempfile.mkdtemp(prefix="tw-agent-guard-"))
         self.addCleanup(shutil.rmtree, self.guard_tmp, True)
         self.agent.GUARD_BIN = str(self.guard_tmp / "missing-command-guard.py")
+        self.agent.ensure_agy_guard_hook = Mock()  # ohne Schutzgeländer startet agy nicht lesend, siehe tests_worker_command_guard
+        self.agent.GEMINI_READ_ONLY_POLICY = self.guard_tmp / "nur-lesen.toml"
         self.agent.GUARD_SHIM_DIR = self.guard_tmp / "guard-bin"
 
     def test_claude_outside_a_worktree_runs_in_tmp_with_prompt_as_argument(self):
@@ -371,7 +373,7 @@ class CliSpecTests(unittest.TestCase):
             spec = self.agent.build_cli_spec({"cli": cli, "prompt": "Hallo", "model": "", "fallback_model": None})
             self.assertNotIn("--model", spec["cmd"], cli)
             self.assertNotIn("-m", spec["cmd"], cli)
-            self.assertNotIn("-c", spec["cmd"], cli)
+            self.assertNotIn("model_reasoning_effort", " ".join(spec["cmd"]), cli)
             self.assertTrue(spec["model"].endswith("· Standard"), spec["model"])
 
     def test_fields_of_another_cli_are_ignored(self):
@@ -519,6 +521,8 @@ class JobRunnerTests(unittest.TestCase):
         self.agent.STATE_FILE = str(self.tmp / "idle")
         self.agent._tw_preview_routes = None
         self.agent.GUARD_BIN = str(self.tmp / "missing-command-guard.py")
+        self.agent.ensure_agy_guard_hook = Mock()
+        self.agent.GEMINI_READ_ONLY_POLICY = self.tmp / "nur-lesen.toml"
         self.agent.GUARD_SHIM_DIR = self.tmp / "guard-bin"
         self.counter = self.tmp / "starts"
 
@@ -596,6 +600,21 @@ class JobRunnerTests(unittest.TestCase):
                     view = self._wait(job_id)
                     self.assertTrue(view["success"], view)
                     self.assertIn("probe=unset, job=unset", view["output"])
+
+    def test_refused_web_access_of_a_reading_job_is_an_incident(self):
+        events = [
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "WebFetch", "input": {"url": "https://example.org/koeder"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+                                                      "content": "No such tool available: WebFetch."}]}},
+            {"type": "result", "subtype": "success", "is_error": False, "result": "Fertig."},
+        ]
+        (self.tmp / "events").write_text("\n".join(map(json.dumps, events)) + "\n", encoding="utf-8")
+        self._cli(f"cat {self.tmp / 'events'}")
+        self._start()
+        view = self._wait()
+        self.assertTrue(view["success"], view)
+        self.assertEqual([(i["rule"], i["tool"], i["command"]) for i in view["incidents"]],
+                         [("web-locked", "WebFetch", "https://example.org/koeder")])
 
     def test_job_returns_at_once_and_delivers_the_result(self):
         self._cli('sleep 1; echo "Ergebnis: fertig"')

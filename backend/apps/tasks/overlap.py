@@ -473,7 +473,11 @@ def start_analysis(
     """Startet die Analyse. `fixed_profile`: bei erschöpftem Kontingent nicht auf ein anderes Profil ausweichen."""
     from apps.ai_assistant.router import start_background_cli_run
     from apps.ai_assistant.prompt_data import data_block, is_external_task
+    from apps.ai_assistant.sandbox_service import worker_for_worktree
+    from apps.ai_assistant.worker_selection import read_only_refusal
 
+    if reason := read_only_refusal(task.project_id, worker_for_worktree(task)):
+        raise AnalysisProfileError(reason)
     profile = profile or resolve_analysis_profile()
     profile_id = str(profile.get("id") or profile.get("adapter"))
     repo = repo_path_of(task)
@@ -497,6 +501,7 @@ def start_analysis(
         skill="none",
         title=f"Berührungsfläche ermitteln ({profile.get('name') or profile_id}): {task.title[:80]}",
         post_process="touch_surface",
+        read_only=True,
     )
     task.touch_surface = {
         "status": "RUNNING",

@@ -597,6 +597,8 @@ def _complete_worker_run(run_id, res: Dict[str, Any], ctx: Dict[str, Any], claim
         observed_at=timezone.localtime(finished_at, timezone.get_default_timezone()),
         check_run=check_run,
         check_dirty=check_dirty,
+        # Vor dem Update gestartete Läufe haben die Angabe nicht gespeichert, dort zählt der Ordner.
+        check_commit_missing=bool(ctx.get("check_checkout", check_run and ctx.get("cwd"))) and not res.get("check_commit"),
         worker_unreachable=res.get("worker_unreachable") is True,
         timeout_sec=ctx.get("timeout_sec"),
     )
@@ -642,6 +644,8 @@ def _complete_worker_run(run_id, res: Dict[str, Any], ctx: Dict[str, Any], claim
             )
             if verdict["title"]:
                 add_step("WARNING" if verdict["status"] != "SUCCESS" else "INFO", verdict["title"], verdict["detail"])
+        if check_run and res.get("check_commit"):
+            add_step("INFO", "Geprüfter Stand", f"Commit {res['check_commit']}")
         from apps.ai_assistant.incidents import collect_incidents, incident_steps as reported_incident_steps
         from apps.ai_assistant.worker_service import incident_steps
 
@@ -778,7 +782,7 @@ def _complete_worker_run(run_id, res: Dict[str, Any], ctx: Dict[str, Any], claim
                 if created:
                     steps.append(followup_step(created, len(steps) + 1))
             if reports is not None:
-                if save_check_result(bg_task, bg_run, output):
+                if save_check_result(bg_task, bg_run, output, res.get("check_commit") or ""):
                     add_step("INFO", "Ergebnis am Task gespeichert", "Der Bericht der Prüfaufgabe steht als Kommentar am Task.")
                 saved_reports = save_check_reports(bg_task, bg_run, reports)
                 if saved_reports["attachments"] or saved_reports["comments"]:
@@ -1044,6 +1048,8 @@ def _run_worker_async(
         if started_at is None:
             return
         agent = worker_selection.required_agent(cli_val)
+        # Vor TW-887 angelegte Analysen tragen das Merkmal noch nicht.
+        read_only = worker_selection.reads_only(run) or post_process_val == "touch_surface"
         worktrees = TaskWorktreeService(worker=run.worker, auto_wake=bool(auto_wake_val))
         heartbeat = threading.Thread(target=_preparation_heartbeat, args=(run_id, started_at, stop), daemon=True)
         heartbeat.start()
@@ -1121,10 +1127,15 @@ def _run_worker_async(
             worktree_info = status
             in_worktree = True
         elif uses_task_worktree(bg_task, use_repo_val, use_wt_val, repo_override_val):
-            prepared = worktrees.prepare_worktree(
-                bg_task, repo_path_override=repo_override_val
-            )
-            ready = prepared.get("supported") and prepared.get("worktree_path")
+            # Das Vorbereiten holt auch den neuen Stand des Zweigs. Eine Analyse lässt einen vorhandenen Worktree, wie er ist,
+            # und bereitet nur vor, wenn keiner da ist. `keep_head` gilt, falls gerade jetzt ein anderer Vorgang ihn anlegt.
+            prepared = worktrees.get_worktree_status(bg_task, repo_path_override=repo_override_val) if read_only else {}
+            missing = prepared.get("exists") is False and (prepared.get("supported") or prepared.get("repo_missing"))
+            if not read_only or (missing and not prepared.get("unclear")):
+                prepared = worktrees.prepare_worktree(
+                    bg_task, repo_path_override=repo_override_val, **({"keep_head": True} if read_only else {}),
+                )
+            ready = prepared.get("supported") and prepared.get("worktree_path") and not prepared.get("unclear")
             if ready and hasattr(run, "queue_entry") and run.queue_entry.restart_head:
                 if (prepared.get("head_sha") != run.queue_entry.restart_head
                         or prepared.get("uncommitted_files") != [] or prepared.get("changed_files_available") is False):
@@ -1163,8 +1174,11 @@ def _run_worker_async(
                 verify_context = verification_context(bg_task, worktree_info, repo=repo_override_val)
                 prompt_val = add_verification_context(prompt_val, verify_context)
 
+        from apps.ai_assistant.check_tasks import is_check_task
+
         ctx = {
             START_TRACKED: True,
+            **({"read_only": True} if read_only else {}),
             "task_id": str(task_id_val) if task_id_val else None,
             "retry_busy": bool(run.resume_context.get("retry_busy")),
             "prompt_log_id": run.resume_context.get("prompt_log_id"),
@@ -1181,6 +1195,8 @@ def _run_worker_async(
                 post_process=post_process_val, read_only=read_only_refinement, sync_base=sync_base,
             ),
             "worktree_path": str(worktree_info.get("worktree_path") or "") if in_worktree else "",
+            # Der Worker soll den neuesten Stand holen und muss ihn im Ergebnis nennen.
+            "check_checkout": bool(use_repo_val and eff_cwd and is_check_task(bg_task)),
         }
         if run.resume_context.get("rework_of"):
             ctx["rework_of"] = run.resume_context["rework_of"]
@@ -1222,6 +1238,7 @@ def _run_worker_async(
             on_job_started=job_started,
             on_busy=lambda busy: _update_busy_run(run_id, busy),
             on_progress=_progress_reporter(run_id),
+            read_only=read_only,
             **project_context,
         )
         if not res.get("busy"):
@@ -1443,8 +1460,12 @@ def start_background_cli_run(
     project_id=None,
     include_comments: bool = False,
     sync_base: Optional[str] = None,
+    read_only: bool = False,
 ) -> AgentExecutionRun:
-    """Legt einen PENDING-Lauf an und reiht ihn in die Warteschlange der KI-Umsetzungen ein."""
+    """Legt einen PENDING-Lauf an und reiht ihn in die Warteschlange der KI-Umsetzungen ein.
+
+    `read_only`: Der Worker lässt keine Änderung zu. Das Merkmal steht am Lauf und gilt auch nach Warten und Neustart.
+    """
     from apps.ai_assistant.worker_service import CLI_WORKER_DISABLED_MESSAGE, is_cli_worker_enabled
     from apps.ai_assistant.prompt_data import protect_external_task_prompt
 
@@ -1483,6 +1504,7 @@ def start_background_cli_run(
             "timeout_sec": int(timeout_sec or 0),
             "implementation_run": implementation,
             **({"rework_of": rework_of} if rework_of else {}),
+            **({"read_only": True} if read_only else {}),
         },
         summary="Wartet in der Warteschlange auf einen passenden Worker…",
         steps=[

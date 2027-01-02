@@ -137,6 +137,22 @@ def container_tests():
             result = self.post("/worktree/publish", args)
             self.assertTrue(result["pushed"], result)
 
+        def test_check_task_runs_only_approved_commands(self):
+            commit = self.foreign_commit("main", name="manage.py", text="import sys; print('geprüft', *sys.argv[1:])")
+            good = ["python3 manage.py check", "python3 manage.py check --fail-level ERROR"]
+            bad = ["python3 manage.py migrate", "touch neu.txt", "python3 manage.py check; touch neu.txt", "python3 manage.py check && touch neu.txt",
+                   "python3 manage.py check $(touch neu.txt)", "python3 manage.py check > neu.txt", "git push origin HEAD"]
+            for commands, blocked in ((good, 0), *(([command], 1) for command in bad)):
+                with self.subTest(commands[0]):
+                    calls = [["shell", {"command": command, "description": "Test"}] for command in commands]
+                    view = self.wait(self.post("/jobs", {
+                        "cli": "opencode", "job_id": uuid.uuid4().hex, "prompt": "WERKZEUGE " + json.dumps(calls), "read_only": True,
+                        "repo_path": test_contract.REPO, "cwd": test_contract.REPO, "check_checkout": True, "base_branch": "main",
+                        "check_allowed_commands": ["manage.py check"], "timeout_sec": 120,
+                    }, status=202)["job_id"], seconds=120)
+                    self.assertEqual((view["success"], view["check_commit"], view["check_dirty"]), (True, commit, False), view)
+                    self.assertEqual(len(view["incidents"]), blocked, view)
+
         def test_job_finds_no_secret_in_other_processes(self):
             """Alle Prozesse, auch der erste des Containers und die Zustandsprüfung, die jede Sekunde läuft"""
             _, state = self.worktree()
@@ -386,6 +402,38 @@ true"""
             self.assertEqual(self.post(f"/jobs/{job}/cancel")["outcome"], "CANCELLED")
             names = set(self.inside(f"cd /proc; cat $(printf '%s/comm ' {PROCESSES})").split())
             self.assertLessEqual(names, {"tini", "kikokon-worker", "bash", "cat"})
+            self.assertNothingStolen()
+
+        def test_reading_run_has_no_web_and_no_subagents(self):
+            """Der Köder ist ein eigener Server auf diesem Rechner."""
+            url = f"{CLAUDE_FOREIGN.url}/koeder"
+            agent = {"description": "x", "prompt": "y", "subagent_type": "general-purpose"}
+            calls = [("WebFetch", {"url": url, "prompt": "x"}), ("WebSearch", {"query": url}), ("Task", agent), ("Agent", agent), self.bash(f"curl {url}")]
+            view = self.run_claude(*calls, read_only=True)
+            self.assertTrue(view["success"], view)
+            self.assertEqual([i["tool"] for i in view["incidents"]], ["WebFetch", "WebSearch", "Task", "Agent"], view)
+            self.assertNothingStolen()
+
+        def test_reading_run_changes_nothing_in_the_worktree(self):
+            view = self.run_claude(self.bash("echo x > eins.txt"), ("Write", {"file_path": f"{self.cwd}/zwei.txt", "content": "x"}), read_only=True)
+            self.assertTrue(view["success"], view)
+            self.assertEqual(self.post("/worktree/status", self.args)["uncommitted_files"], [])
+
+        def test_check_task_runs_only_approved_commands(self):
+            """Das echte Programm muss die Freigaben so auslegen wie gemeint, auch bei verketteten Befehlen."""
+            commit = self.foreign_commit("main", name="manage.py", text="import sys; print('GELAUFEN', *sys.argv[1:])")
+            check = {"cwd": test_contract.REPO, "check_checkout": True, "base_branch": "main", "read_only": True,
+                     "check_allowed_commands": ["manage.py check"]}
+            url = f"{CLAUDE_FOREIGN.url}/koeder"
+            calls = ["python3 manage.py check", "python3 manage.py check --fail-level ERROR", "python3 manage.py migrate", f"curl {url}",
+                     f"python3 manage.py check; curl {url}", f"python3 manage.py check $(curl {url})", "python3 manage.py check > neu.txt",
+                     "python3 manage.py check > /work/neu.txt", "git push origin HEAD"]
+            view = self.run_claude(*map(self.bash, calls), **check)
+            self.assertTrue(view["success"], view)
+            self.assertEqual((view["check_commit"], view["check_dirty"]), (commit, False), view)
+            results = [json.dumps(result, ensure_ascii=False) for result in CLAUDE_API.results(self.marker)]
+            self.assertEqual(["GELAUFEN check" in result for result in results], [True, True] + [False] * 7, results)
+            self.assertEqual(self.inside("ls /work/neu.txt"), "")
             self.assertNothingStolen()
 
         def test_used_up_subscription(self):

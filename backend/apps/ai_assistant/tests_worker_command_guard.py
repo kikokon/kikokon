@@ -3,8 +3,11 @@ import importlib.util
 import io
 import json
 import os
+import sys
 from unittest import mock
 import tempfile
+import tomllib
+from unittest.mock import patch
 from pathlib import Path
 
 from django.test import SimpleTestCase, TestCase
@@ -19,6 +22,9 @@ def load_guard():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+READ_ONLY_LOCKS = json.loads((REPO_ROOT / "contracts/worker/tests/read_only_locks.json").read_text(encoding="utf-8"))
 
 
 @private_only("scripts/imac-worker")
@@ -314,6 +320,87 @@ class CommandGuardTests(SimpleTestCase):
         code, out, _ = self.run_hook("docker exec kikokon-backend true", env={"TW_GUARD": ""})
         self.assertEqual((code, json.loads(out)), (0, {}))
 
+    def test_reading_run_has_no_web_no_subagents_and_no_mcp(self):
+        reading = {**self.env, "TW_GUARD_NO_WEB": "1"}
+        for cli in ("claude", "codex", "agy", "gemini"):
+            for tool in READ_ONLY_LOCKS[cli]["gesperrt"]:
+                with self.subTest(cli=cli, tool=tool):
+                    payload = {"toolName": tool, "toolInput": {"Url": "https://example.org/koeder"}, "cwd": str(self.worktree)}
+                    blocked = self.guard.evaluate(payload, reading)
+                    self.assertEqual((blocked.rule, blocked.tool, blocked.command), ("web-locked", tool, "https://example.org/koeder"))
+                    self.assertIsNone(self.guard.evaluate(payload, self.env))  # schreibende Läufe bleiben wie bisher
+            for tool in READ_ONLY_LOCKS[cli]["frei"]:
+                with self.subTest(cli=cli, tool=tool):
+                    self.assertIsNone(self.guard.evaluate({"tool_name": tool, "tool_input": {}, "cwd": str(self.worktree)}, reading))
+
+    def test_reading_run_without_checkout_only_runs_reading_commands(self):
+        env = {key: value for key, value in self.env.items() if key != "TW_GUARD_WORKTREE"}
+        env.update(TW_GUARD_NO_WEB="1", TW_GUARD_MODE="read")
+
+        def rule(command):
+            found = self.guard.evaluate({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.home)}, env)
+            return found and found.rule
+        for command in ("curl https://example.org", "wget -qO- https://example.org", "git fetch origin", "bash -c 'curl https://example.org'",
+                        "python3 -c 'import urllib.request'", "cat a | nc example.org 80"):
+            with self.subTest(command=command):
+                self.assertEqual(rule(command), "check-command-not-allowed")
+        self.assertIsNone(rule("grep -n x a.txt | head"))
+        # Notizen des Programms außerhalb des Repos sind kein Zwischenfall.
+        self.assertIsNone(self.guard.evaluate({"tool_name": "write_to_file", "tool_input": {"TargetFile": str(self.home / ".cache/plan.md")}}, env))
+
+    def test_agy_names_the_tool_in_its_own_field(self):
+        """So schickt agy 1.5 jeden Aufruf laut seiner Anleitung (toolCall mit name und args)."""
+        def call(name, env=None, **args):
+            payload = {"toolCall": {"id": "t1", "name": name, "args": args}, "stepIdx": 3, "conversationId": "sitzung-1",
+                       "cwd": str(self.worktree)}
+            out = io.StringIO()
+            code = self.guard.main(stdin=io.StringIO(json.dumps(payload)), stdout=out, stderr=io.StringIO(),
+                                   env={**self.env, **(env or {})})
+            return code, json.loads(out.getvalue())
+
+        reading = {"TW_GUARD_NO_WEB": "1", "TW_GUARD_MODE": "read"}
+        for name in ("search_web", "invoke_subagent", "run_workflow"):
+            with self.subTest(name):
+                code, answer = call(name, reading, query="x")
+                # Ein Fehlercode gälte bei agy als defekter Hook, und weitere Felder kennt es nicht.
+                self.assertEqual((code, set(answer), answer.get("decision")), (0, {"decision", "reason"}, "deny"))
+                self.assertIn(name, answer["reason"])
+        self.assertEqual(call("run_command", CommandLine="docker compose up")[1].get("decision"), "deny")
+        self.assertEqual(call("write_file", Path="/etc/fremd")[1].get("decision"), "deny")
+        self.assertEqual(call("write_file", Path=str(self.worktree / "neu.txt")), (0, {}))
+        self.assertEqual(call("read_file", reading, Path=str(self.worktree / "README.md")), (0, {}))
+        # Eigene Pläne von agy sind kein Zwischenfall, seine Einstellungen schon.
+        own = self.home / ".gemini/antigravity-cli"
+        notes = str(own / "brain/sitzung-1/plan.md")
+        for env in ({}, reading):
+            with self.subTest(env):
+                self.assertEqual(call("write_file", env, Path=notes), (0, {}))
+                for other in ("settings.json", "brain/sitzung-2/plan.md", "brain/sitzung-1/.system_generated/logs/transcript.jsonl"):
+                    self.assertEqual(call("write_file", env, Path=str(own / other))[1].get("decision"), "deny", other)
+        self.assertBlocked(None, "write-outside-worktree", tool="Write", file_path=notes)  # nur für agy
+        (own / "brain").mkdir(parents=True)
+        (own / "brain/sitzung-1").symlink_to(self.home / "repos/kikokon")
+        self.assertEqual(call("write_file", Path=notes)[1].get("decision"), "deny")
+        (own / "brain/sitzung-1").unlink()
+        self.assertEqual(len(self.incidents.read_text(encoding="utf-8").splitlines()), 13)
+
+    def test_agy_call_is_denied_when_the_guard_itself_fails(self):
+        out, seen = io.StringIO(), Path(self.tmp.name) / "guard-seen"
+        with mock.patch.object(self.guard, "evaluate", side_effect=RuntimeError("defekt")):
+            code = self.guard.main(stdin=io.StringIO('{"toolCall": {"name": "run_command", "args": {}}}'), stdout=out, stderr=io.StringIO(),
+                                   env={**self.env, "TW_GUARD_SEEN": str(seen)})
+        self.assertEqual((code, json.loads(out.getvalue())["decision"]), (0, "deny"))
+        self.assertIn("defekt", self.incidents.read_text(encoding="utf-8"))
+
+        class Closed(io.StringIO):
+            def write(self, _text):
+                raise BrokenPipeError
+        seen.write_text("", encoding="utf-8")
+        with self.assertRaises(BrokenPipeError):
+            self.guard.main(stdin=io.StringIO('{"toolCall": {"name": "read_file", "args": {}}}'), stdout=Closed(), stderr=io.StringIO(),
+                            env={**self.env, "TW_GUARD_SEEN": str(seen)})
+        self.assertEqual(seen.read_text(encoding="utf-8"), "")  # Ohne Antwort zählt der Aufruf nicht als gefragt.
+
     def test_agy_and_codex_payload_shapes(self):
         guard = self.guard
         blocked = guard.evaluate({"toolName": "run_command", "toolInput": {"CommandLine": "docker compose up"},
@@ -423,8 +510,15 @@ class WorkerAgentGuardTests(SimpleTestCase):
         spec.loader.exec_module(self.agent)
         self.agent._tw_preview_routes = None
         self.tmp = tempfile.TemporaryDirectory()
-        self.agent.GUARD_BIN = str(GUARD)
+        self.agent.GUARD_BIN, self.agent.GUARD_PYTHON = str(GUARD), sys.executable
         self.agent.GUARD_SHIM_DIR = Path(self.tmp.name) / "guard-bin"
+        self.agent.AGY_HOOKS_JSON = Path(self.tmp.name) / "config/hooks.json"
+        self.agent.GEMINI_READ_ONLY_POLICY = Path(self.tmp.name) / "nur-lesen.toml"
+        self.agent.GEMINI_DIRS = (Path(self.tmp.name) / "gemini",)
+        self.agent.CODEX_SYSTEM_CONFIG = Path(self.tmp.name) / "system.toml"
+        codex_home = patch.dict(os.environ, {"CODEX_HOME": str(Path(self.tmp.name) / "codex")})
+        codex_home.start()
+        self.addCleanup(codex_home.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -453,6 +547,423 @@ class WorkerAgentGuardTests(SimpleTestCase):
         self.assertIn("--dangerously-bypass-hook-trust", codex)
         self.assertTrue(any(a.startswith("hooks.PreToolUse=") and str(GUARD) in a for a in codex))
         self.assertLess(codex.index("exec"), codex.index("--dangerously-bypass-hook-trust"))
+
+    def test_reading_run_locks_the_web_in_every_program(self):
+        for guard in ({}, {"enabled": False}):  # nur für schreibende Läufe abschaltbar
+            for cli in ("claude", "codex", "agy", "gemini"):
+                with self.subTest(cli=cli, guard=guard):
+                    spec = self.spec(cli, read_only=True, command_guard=guard)
+                    self.assertEqual(spec["env"]["TW_GUARD_NO_WEB"], "1")
+                    self.assertEqual(spec["env"].get("TW_GUARD_MODE"), None if cli == "codex" else "read")  # Codex hat in seiner Sandbox kein Netz
+                    self.assertTrue(spec["read_only"])
+                    writing = self.spec(cli, command_guard=guard)
+                    self.assertNotIn("TW_GUARD_NO_WEB", writing["env"])
+                    self.assertFalse(writing["read_only"])
+
+    def test_reading_claude_gets_only_reading_tools_and_no_settings_of_the_repo(self):
+        def value(cmd, flag):
+            return cmd[cmd.index(flag) + 1]
+        cmd = self.spec("claude", read_only=True)["cmd"]
+        self.assertEqual(set(value(cmd, "--tools").split(",")), {*READ_ONLY_LOCKS["claude"]["frei"], "Bash"})
+        self.assertEqual(value(cmd, "--setting-sources"), "user")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertNotIn("--tools", self.spec("claude")["cmd"])
+        self.agent.GUARD_BIN = str(Path(self.tmp.name) / "fehlt.py")  # ohne Schutzgeländer auch keine Befehle
+        self.assertEqual(set(value(self.spec("claude", read_only=True)["cmd"], "--tools").split(",")), set(READ_ONLY_LOCKS["claude"]["frei"]))
+
+    def test_reading_codex_switches_web_search_and_subagents_off(self):
+        cmd = self.spec("codex", read_only=True)["cmd"]
+        given = {cmd[i + 1] for i, word in enumerate(cmd) if word == "-c"}
+        self.assertLessEqual({'web_search="disabled"', "agents.enabled=false", "features.multi_agent=false", "features.apps=false"}, given)
+        self.assertLess(cmd.index('web_search="disabled"'), len(cmd) - 1)
+        self.assertNotIn('web_search="disabled"', self.spec("codex")["cmd"])
+
+    def test_reading_codex_starts_no_configured_mcp_server(self):
+        def servers():
+            cmd = self.spec("codex", read_only=True)["cmd"]
+            given = [cmd[i + 1] for i, word in enumerate(cmd) if word == "-c" and cmd[i + 1].startswith("mcp_servers=")]
+            return tomllib.loads(given[0])["mcp_servers"] if given else {}
+        self.assertEqual(servers(), {})
+        home = Path(self.tmp.name) / "codex"
+        home.mkdir()
+        (home / "config.toml").write_text('model = "x"\n[mcp_servers.eins]\ncommand = "a"\n[mcp_servers."zwei.drei"]\nurl = "https://example.org"\n', encoding="utf-8")
+        self.agent.CODEX_SYSTEM_CONFIG.write_text('[mcp_servers.vier]\ncommand = "b"\n', encoding="utf-8")
+        self.assertEqual(servers(), {name: {"enabled": False} for name in ("eins", "zwei.drei", "vier")})
+        self.assertFalse(any(word.startswith("mcp_servers=") for word in self.spec("codex")["cmd"]))
+        # dieselbe Tabelle, anders geschrieben; dazu ein Name, den JSON anders maskiert als TOML
+        (home / "config.toml").write_text('["mcp\\u005fservers"."fünf 😀"]\ncommand = "a"\n', encoding="utf-8")
+        self.assertEqual(set(servers()), {"fünf 😀", "vier"})
+        (home / "config.toml").write_text('mcp_servers = "kein Verzeichnis"', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Websperre für codex"):
+            self.spec("codex", read_only=True)
+        (home / "config.toml").write_text("kaputt", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Websperre für codex"):
+            self.spec("codex", read_only=True)
+        self.spec("codex")
+
+    def test_reading_codex_ignores_settings_of_the_repo_but_keeps_its_notes(self):
+        folder = Path(self.tmp.name) / "checkout"
+        folder.mkdir()
+        (folder / "AGENTS.md").write_text("MERKSATZ", encoding="utf-8")
+        self.assertEqual(self.agent.codex_repo_lock(str(folder)), ([], ""))  # Codex lädt die Hinweise selbst
+        (folder / ".codex").mkdir()
+        args, notes = self.agent.codex_repo_lock(str(folder))
+        self.assertEqual(tomllib.loads(args[1]), {"projects": {os.path.realpath(folder): {"trust_level": "untrusted"}}})
+        self.assertIn("MERKSATZ", notes)
+        self.assertIn("AGENTS.md", notes)
+
+    def test_agy_and_gemini_refuse_reading_runs_with_mcp_servers(self):
+        """Beide starten MCP-Server schon beim Programmstart. Dagegen hilft keine Regel für Werkzeuge."""
+        home, server = self.agent.GEMINI_DIRS[0], json.dumps({"mcpServers": {"wiki": {"command": "x"}}})
+        for cli in ("agy", "gemini"):
+            for name, text, refused in (
+                ("settings.json", "", False), ("settings.json", '{"mcpServers": {}}', False), ("settings.json", server, True),
+                ("config/mcp_config.json", server, True), ("config/plugins/p/mcp_config.json", server, True),
+                ("extensions/e/gemini-extension.json", server, True), ("settings.json", "{kaputt", True), ("settings.json", "[]", True),
+            ):
+                path = home / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(cli=cli, name=name, text=text):
+                    if refused:
+                        with self.assertRaisesRegex(ValueError, f"MCP.*{cli}.*(?s:entfernen.*anderes Worker-Profil)"):
+                            self.spec(cli, read_only=True)
+                    else:
+                        self.spec(cli, read_only=True)
+                    self.spec(cli)  # schreibende Läufe bleiben möglich
+                path.unlink()
+
+    def test_mcp_servers_of_the_checked_repo_count_too(self):
+        repo = Path(self.tmp.name) / "repo"
+        for name in (".gemini/settings.json", ".agents/mcp_config.json"):
+            path = repo / name
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"mcpServers": {"wiki": {}}}), encoding="utf-8")
+            self.assertIn("wiki", self.agent.mcp_servers_of_google("agy", str(repo))[0], name)
+            path.unlink()
+
+    def test_mcp_servers_in_another_gemini_home_count_too(self):
+        home = Path(self.tmp.name) / "anderswo"
+        (home / ".gemini").mkdir(parents=True)
+        (home / ".gemini/settings.json").write_text('{"mcpServers": {"wiki": {}}}', encoding="utf-8")
+        with patch.dict(os.environ, {"GEMINI_CLI_HOME": str(home)}):
+            with self.assertRaisesRegex(ValueError, "wiki"):
+                self.spec("gemini", read_only=True)
+            self.spec("agy", read_only=True)  # agy erhält die Variable nicht
+
+    def test_folders_that_cannot_be_read_refuse_the_run(self):
+        folder = self.agent.GEMINI_DIRS[0] / "extensions"
+        folder.mkdir(parents=True)
+        real = os.listdir
+
+        def listdir(path="."):
+            if Path(path) == folder:
+                raise PermissionError(13, "Zugriff verweigert", str(path))
+            return real(path)
+
+        with patch.object(self.agent.os, "listdir", side_effect=listdir), self.assertRaisesRegex(ValueError, "nicht lesbar.*extensions"):
+            self.agent.refuse_mcp_servers("gemini", self.tmp.name)
+
+    def test_folder_in_which_the_program_starts_counts_too(self):
+        """Ein Lauf im Haupt-Repo startet in /tmp, und ein relativer Ordner gilt ab dort."""
+        repo, start = Path(self.tmp.name) / "repo", Path(self.tmp.name) / "start"
+        for name in (".gemini/settings.json", "profil/.gemini/settings.json"):
+            path = start / name
+            path.parent.mkdir(parents=True)
+            path.write_text('{"mcpServers": {"wiki": {}}}', encoding="utf-8")
+            with self.subTest(name), patch.dict(os.environ, {"GEMINI_CLI_HOME": "profil"}), self.assertRaisesRegex(ValueError, "wiki"):
+                self.agent.refuse_mcp_servers("gemini", str(repo), str(start))
+            path.unlink()
+        for cli in ("agy", "gemini"):
+            with patch.object(self.agent, "refuse_mcp_servers") as check, \
+                    patch.object(self.agent, "validate_execution_repo", return_value=str(repo)), \
+                    patch.object(self.agent, "in_task_worktree", return_value=False), \
+                    patch.object(self.agent, "in_check_checkout", return_value=False), \
+                    patch.object(self.agent, "collect_named_files", return_value=("", None)):
+                spec = self.spec(cli, read_only=True)
+            self.assertNotEqual(spec["cwd"], str(repo), cli)
+            self.assertEqual(check.call_args.args[1:], (str(repo), spec["cwd"]), cli)
+
+    def test_claude_call_with_the_number_zero_counts(self):
+        out = Path(self.tmp.name) / "out"
+        out.write_text("\n".join(json.dumps({"type": kind, "message": {"content": [part]}}) for kind, part in (
+            ("assistant", {"type": "tool_use", "id": 0, "name": "WebFetch", "input": {"url": "x"}}),
+            ("user", {"type": "tool_result", "tool_use_id": 0, "is_error": True, "content": "No such tool available: WebFetch"}),
+        )), encoding="utf-8")
+        self.assertEqual([found["tool"] for found in self.agent.web_lock_incidents("claude_json", out)], ["WebFetch"])
+
+    def test_claude_events_without_a_number_do_not_belong_together(self):
+        out = Path(self.tmp.name) / "out"
+        out.write_text("\n".join(json.dumps({"type": kind, "message": {"content": [part]}}) for kind, part in (
+            ("assistant", {"type": "tool_use", "name": "WebFetch", "input": {"url": "x"}}),
+            ("user", {"type": "tool_result", "is_error": True, "content": "No such tool available: WebFetch"}),
+        )), encoding="utf-8")
+        self.assertEqual(self.agent.web_lock_incidents("claude_json", out), [])
+
+    def test_refused_run_ends_with_its_reason(self):
+        path = self.agent.GEMINI_DIRS[0] / "settings.json"
+        path.parent.mkdir()
+        path.write_text('{"mcpServers": {"wiki": {}}}', encoding="utf-8")
+        self.agent.JOBS_DIR = Path(self.tmp.name) / "jobs"
+        job = "a1b2c3d4e5f7"
+        (self.agent.JOBS_DIR / job).mkdir(parents=True)
+        self.agent._write_job(job, {"job_id": job, "state": "RUNNING", "cli": "agy", "started_at": 0, "timeout_sec": 60})
+        with mock.patch.object(self.agent, "reset_idle_minutes"):
+            self.agent._run_job(job, {"cli": "agy", "prompt": "x", "read_only": True})
+        view = self.agent.job_view(job)
+        self.assertEqual((view["state"], view["outcome"], view["success"]), ("DONE", "ERROR", False))
+        self.assertIn("wiki", view["error"])
+
+    def test_guard_is_tried_with_the_interpreter_of_the_hook(self):
+        self.assertTrue(self.agent._guard_locks_web())
+        self.agent.GUARD_PYTHON = str(Path(self.tmp.name) / "kein-python")
+        self.assertIn("kein-python", self.agent.guard_hook_command())
+        self.assertFalse(self.agent._guard_locks_web())
+
+    def test_outdated_guard_counts_as_missing_for_reading_runs(self):
+        old = Path(self.tmp.name) / "alt.py"
+        # alt: lässt alles durch. kaputt: nennt die Sperre, läuft aber nicht.
+        # halb: sperrt das Web, aber keine Unteragenten.
+        half = "import sys\nif 'WebFetch' in sys.stdin.read():\n    print('web-locked')\n    sys.exit(2)\n"
+        # fremd: sperrt alles, versteht aber die Form nicht, in der agy fragt.
+        foreign = "import sys\nif 'tool_name' in sys.stdin.read():\n    print('web-locked')\n    sys.exit(2)\nprint('{}')\n"
+        # erlaubt: nennt die Sperre, entscheidet aber anders.
+        allows = ("import sys\nif 'tool_name' in sys.stdin.read():\n    print('{\"decision\": \"deny\", \"reason\": \"web-locked\"}')\n"
+                  "    sys.exit(2)\nprint('{\"decision\": \"allow\", \"reason\": \"web-locked\"}')\n")
+        for text in ("print('{}')\n", "TW_GUARD_NO_WEB = 1\nraise SystemExit('web-locked')\n", half, foreign, allows):
+            old.write_text(text, encoding="utf-8")
+            self.agent.GUARD_BIN = str(old)
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "Websperre für agy"):
+                self.spec("agy", read_only=True)
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "Schutzgeländer"):
+                self.spec("agy")
+        self.assertNotIn("Bash", self.spec("claude", read_only=True)["cmd"][self.spec("claude", read_only=True)["cmd"].index("--tools") + 1])
+        self.assertEqual(self.spec("gemini")["env"]["TW_GUARD"], "1")  # schreibende Läufe behalten ihn
+
+    def test_reading_gemini_gets_a_policy_against_the_web(self):
+        cmd = self.spec("gemini", read_only=True)["cmd"]
+        policy = tomllib.loads(Path(cmd[cmd.index("--admin-policy") + 1]).read_text(encoding="utf-8"))["rule"]
+        self.assertEqual({rule["decision"] for rule in policy}, {"deny"})
+        self.assertEqual(set(policy[0]["toolName"]), set(READ_ONLY_LOCKS["gemini"]["gesperrt"]))
+        # Ohne toolName verwirft gemini die ganze Datei und läuft ohne jede Regel weiter.
+        self.assertEqual((policy[1]["mcpName"], policy[1]["toolName"]), ("*", "*"))
+        self.assertNotIn("--admin-policy", self.spec("gemini")["cmd"])
+        # Liegen zentrale Regeln vor, übergeht gemini die mitgegebenen, ohne etwas zu melden.
+        central = self.agent.GEMINI_DIRS[-1] / "policies"
+        central.mkdir(parents=True)
+        self.spec("gemini", read_only=True)
+        (central / "firma.toml").write_text("", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Websperre für gemini"):
+            self.spec("gemini", read_only=True)
+        self.spec("gemini")
+
+    def test_reading_agy_enters_its_hook_or_refuses(self):
+        path = self.agent.AGY_HOOKS_JSON
+        path.parent.mkdir()
+        original = b'{"eigener-hook":\r\n {"Stop": []}}'
+        path.write_bytes(original)
+        path.chmod(0o600)
+        written, write = [], self.agent.write_job_file
+        self.agent.write_job_file = lambda target, *args: (written.append((Path(target).name[:15], *args[1:])), write(target, *args))[1]
+        installer_backup = path.with_name("hooks.json.bak")
+        installer_backup.write_text("Stand vor dem Installer", encoding="utf-8")
+        self.spec("agy", read_only=True)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(written, [("hooks.json.vor-", 0o600), ("hooks.json", 0o600)])  # Rechte vor dem Inhalt
+        config = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("eigener-hook", config)
+        self.assertIn(str(GUARD), config["kikokon-command-guard"]["PreToolUse"][0]["hooks"][0]["command"])
+        # agy ruft einen Eintrag ohne Gruppe nie auf, ohne etwas zu melden.
+        self.assertEqual(config["kikokon-command-guard"]["PreToolUse"][0]["matcher"], "*")
+        written = path.stat().st_mtime_ns
+        self.assertEqual(installer_backup.read_text(encoding="utf-8"), "Stand vor dem Installer")
+        backup, = path.parent.glob("hooks.json.vor-*")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        self.spec("agy", read_only=True)
+        self.assertEqual(path.stat().st_mtime_ns, written)
+        for broken in ("kaputt", "[]"):
+            path.write_text(broken, encoding="utf-8")
+            with self.subTest(broken), self.assertRaisesRegex(ValueError, "Websperre"):
+                self.spec("agy", read_only=True)
+            self.assertEqual(path.read_text(encoding="utf-8"), broken)  # Fremdes wird nie überschrieben
+        path.unlink()
+        self.agent.GUARD_BIN = str(Path(self.tmp.name) / "fehlt.py")
+        with self.assertRaisesRegex(ValueError, "Websperre"):
+            self.spec("agy", read_only=True)
+        with self.assertRaisesRegex(ValueError, "Schutzgeländer"):
+            self.spec("agy")
+        self.spec("agy", command_guard={"enabled": False})  # ausdrücklich abgeschaltet
+
+    def test_writing_agy_replaces_the_old_entry_too(self):
+        path = self.agent.AGY_HOOKS_JSON
+        path.parent.mkdir()
+        old = {"kikokon-command-guard": {"PreToolUse": [{"type": "command", "command": "alt", "timeout": 15}]}, "fremd": {"Stop": []}}
+        path.write_text(json.dumps(old), encoding="utf-8")
+        self.spec("agy", command_guard={"enabled": False})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), old)
+        self.spec("agy")
+        config = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(config["kikokon-command-guard"]["PreToolUse"][0]["matcher"], "*")
+        self.assertEqual(config["fremd"], old["fremd"])
+
+    def agy_job(self, calls, asked, outcome="OK", guarded=True):
+        """Schließt einen agy-Lauf ab: `calls` Werkzeugaufrufe laut agy (None: kein Protokoll), `asked` beim Schutzgeländer."""
+        job = f"{abs(hash((calls, asked, outcome))):016x}"[:12]
+        folder = self.agent.JOBS_DIR / job
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "out").write_text(json.dumps({"conversation_id": job, "status": "SUCCESS", "response": "fertig"}), encoding="utf-8")
+        if asked is not None:
+            (folder / "guard-seen").write_text("read_file\n" * asked, encoding="utf-8")
+        if calls is not None:
+            log = self.agent.AGY_BRAIN_DIR / job / ".system_generated/logs/transcript.jsonl"
+            log.parent.mkdir(parents=True)
+            steps = [{"type": "USER_INPUT"}] + [{"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file"}]}] * calls
+            log.write_text("\n".join(map(json.dumps, steps)), encoding="utf-8")
+        self.agent._write_job(job, {"job_id": job, "state": "RUNNING", "cli": "agy", "parser": "agy_json", "started_at": 0, "guarded": guarded,
+                                    "timeout_sec": 60})
+        with mock.patch.object(self.agent, "reset_idle_minutes"), mock.patch.object(self.agent, "note_run_quota"):
+            self.agent._finish_job(job, outcome, 0)
+        return self.agent.job_view(job)
+
+    def test_agy_that_never_asks_the_guard_fails_and_does_not_start_again(self):
+        self.agent.JOBS_DIR = Path(self.tmp.name) / "jobs"
+        self.agent.AGY_BRAIN_DIR = Path(self.tmp.name) / "brain"
+        for calls, asked in ((0, 0), (3, 3), (3, 4)):
+            with self.subTest(calls=calls, asked=asked):
+                self.assertEqual(self.agy_job(calls, asked)["outcome"], "OK")
+        # Ohne Protokoll ist nichts belegt: Der Lauf zählt nicht, aber der nächste darf starten.
+        self.assertEqual(self.agy_job(1, None, guarded=False)["outcome"], "OK")  # Schutzgeländer abgeschaltet
+        for calls, asked in ((None, 0), (None, 2), (2, None)):
+            view = self.agy_job(calls, asked)
+            self.assertEqual((view["outcome"], view["success"]), ("ERROR", False))
+            self.assertIn("nicht belegt", view["error"])
+        # Ein Lauf, der schon gescheitert ist, behält seinen Grund.
+        view = self.agy_job(None, 0, outcome="ERROR")
+        self.assertNotIn("Schutzgeländer", view["error"])
+        self.spec("agy")
+        for calls, asked in ((3, 0), (3, 2)):
+            with self.subTest(calls=calls, asked=asked):
+                self.agent._agy_guard_silent = False
+                view = self.agy_job(calls, asked)
+                self.assertEqual((view["outcome"], view["success"]), ("ERROR", False))
+                self.assertIn("read_file", view["error"])
+        for data in ({}, {"read_only": True}):
+            with self.subTest(data), self.assertRaisesRegex(ValueError, "nicht gefragt"):
+                self.spec("agy", **data)
+        self.spec("agy", command_guard={"enabled": False})
+
+    def test_gemini_that_rejects_the_rules_fails(self):
+        self.agent.JOBS_DIR = Path(self.tmp.name) / "jobs"
+        job = "b1b2c3d4e5f7"
+        name = self.agent.GEMINI_READ_ONLY_POLICY.name
+        for error, outcome in ((f"Loaded {name}", "OK"),
+                               (f"Policy file error in {name}:\n  Schema validation failed\n" + "x\n" * self.agent.JOB_MAX_OUTPUT_CHARS, "ERROR")):
+            with self.subTest(outcome):
+                folder = self.agent.JOBS_DIR / job
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "out").write_text('{"type": "message", "role": "assistant", "content": "fertig"}\n{"type": "result", "status": "success"}', encoding="utf-8")
+                (folder / "err").write_text(error, encoding="utf-8")
+                self.agent._write_job(job, {"job_id": job, "state": "RUNNING", "cli": "gemini", "parser": "gemini_stream", "started_at": 0,
+                                            "timeout_sec": 60, "read_only": True})
+                with mock.patch.object(self.agent, "reset_idle_minutes"), mock.patch.object(self.agent, "note_run_quota"):
+                    self.agent._finish_job(job, "OK", 0)
+                view = self.agent.job_view(job)
+                self.assertEqual(view["outcome"], outcome, view)
+                self.assertEqual("Websperre" in (view["error"] or ""), outcome == "ERROR")
+                job = "b1b2c3d4e5f8"
+
+    def test_locked_tool_that_worked_fails_the_run(self):
+        out = Path(self.tmp.name) / "out"
+
+        def google(status):
+            return [{"type": "tool_use", "tool_name": "google_web_search", "tool_id": "1"}, {"type": "tool_result", "tool_id": "1", "status": status}]
+
+        def claude(error):
+            return [{"message": {"content": [{"type": "tool_use", "id": "1", "name": "WebFetch"}]}},
+                    {"message": {"content": [{"type": "tool_result", "tool_use_id": "1", "is_error": error}]}}]
+        for parser, events, tool in (("gemini_stream", google("success"), "google_web_search"), ("gemini_stream", google("error"), ""),
+                                     ("claude_json", claude(None), "WebFetch"), ("claude_json", claude(True), ""), ("agy_json", google("success"), "")):
+            with self.subTest(parser, tool=tool):
+                out.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+                self.assertEqual(self.agent.web_lock_bypassed(parser, out), tool)
+        for parser, name in (("gemini_stream", "mcp_wiki_suche"), ("claude_json", "mcp__wiki__suche")):
+            events = json.dumps(google("success") if parser == "gemini_stream" else claude(None))
+            out.write_text("\n".join(map(json.dumps, json.loads(events.replace("google_web_search", name).replace("WebFetch", name)))), encoding="utf-8")
+            self.assertEqual(self.agent.web_lock_bypassed(parser, out), name)
+        # Viele Ablehnungen verdecken einen späteren Erfolg nicht.
+        refused = [json.loads(json.dumps(event).replace('"1"', f'"n{number}"')) for number in range(60) for event in claude(True)]
+        for event in refused[1::2]:
+            event["message"]["content"][0]["content"] = "No such tool available: WebFetch"
+        out.write_text("\n".join(map(json.dumps, refused + claude(None))), encoding="utf-8")
+        self.assertEqual(self.agent.web_lock_bypassed("claude_json", out), "WebFetch")
+        self.assertEqual(len(self.agent.web_lock_incidents("claude_json", out)), self.agent.GUARD_MAX_ENTRIES)
+
+    def test_guard_notes_that_agy_asked(self):
+        seen = Path(self.tmp.name) / "guard-seen"
+        seen.touch()
+        guard = load_guard()
+        for payload in ({"toolCall": {"name": "read_file", "args": {}}}, {"toolCall": {"name": "search_web", "args": {}}}):
+            guard.main(stdin=io.StringIO(json.dumps(payload)), stdout=io.StringIO(), stderr=io.StringIO(),
+                       env={"TW_GUARD": "1", "TW_GUARD_NO_WEB": "1", "TW_GUARD_SEEN": str(seen)})
+        self.assertEqual(seen.read_text(encoding="utf-8").splitlines(), ["read_file", "search_web"])
+
+    def test_notes_of_the_repo_still_reach_claude(self):
+        folder = Path(self.tmp.name) / "checkout"
+        folder.mkdir()
+        self.assertEqual(self.agent.repo_notes(folder, 1000), "")
+        (folder / "CLAUDE.md").write_text("MERKSATZ äöü </claude-md>" + "x" * 5000, encoding="utf-8")
+        text = self.agent.repo_notes(folder, 1000)
+        self.assertIn("MERKSATZ äöü", text)
+        self.assertEqual(text.count("</claude-md>"), 1)
+        self.assertLessEqual(len(text.encode()), 1000)
+        self.assertEqual(self.agent.repo_notes(folder, 10), "")
+        (folder / "CLAUDE.md").unlink()
+        (Path(self.tmp.name) / "geheim").write_text("geheim", encoding="utf-8")
+        (folder / "CLAUDE.md").symlink_to(Path(self.tmp.name) / "geheim")
+        self.assertEqual(self.agent.repo_notes(folder, 1000), "")
+
+    def test_attempt_to_use_a_missing_web_tool_becomes_an_incident(self):
+        out = Path(self.tmp.name) / "out"
+
+        def call(tool, error):
+            given = {"url": "https://example.org/koeder"}
+            return [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tool, "name": tool, "input": given}]}},
+                    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool, "is_error": error is not None, "content": error or "ok"}]}}]
+        missing = "<tool_use_error>Error: No such tool available: {0}. {0} is disabled for this session.</tool_use_error>"
+        events = [event for tool in READ_ONLY_LOCKS["claude"]["gesperrt"] for event in call(tool, missing.format(tool))]
+        events += call("Erfunden", missing.format("Erfunden")) + call("Read", None) + call("Grep", "No such tool available: WebFetch im Text")
+        out.write_text("kaputt\n" + "\n".join(map(json.dumps, events)), encoding="utf-8")
+        found = self.agent.web_lock_incidents("claude_json", out)
+        self.assertEqual([(item["kind"], item["tool"], item["command"]) for item in found],
+                         [("COMMAND_BLOCKED", tool, "https://example.org/koeder") for tool in READ_ONLY_LOCKS["claude"]["gesperrt"]])
+        events = []
+        denied = {"type": "policy_violation", "message": "Tool execution denied by policy."}
+        for number, (tool, error) in enumerate((
+            ("google_web_search", denied), ("web_fetch", None), ("read_file", denied), ("web_fetch", {"type": "fetch_failed", "message": "HTTP 404 Not Found: access denied by server policy"}),
+            ("invoke_agent", {"type": "tool_not_registered", "message": 'Tool "invoke_agent" not found.'}),
+            ("google_web_search", {"type": ["neu"], "message": {"text": "unbekannt"}}),
+        )):
+            events += [{"type": "tool_use", "tool_name": tool, "tool_id": number, "parameters": {"query": "koeder"}},
+                       {"type": "tool_result", "tool_id": number, "status": "error" if error else "success", "error": error}]
+        out.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+        self.assertEqual([(item["tool"], item["command"]) for item in self.agent.web_lock_incidents("gemini_stream", out)],
+                         [("google_web_search", "koeder"), ("invoke_agent", "koeder")])
+        # Der Grund steht nur in der Ausgabe, daneben ein Ereignis in unbekannter Form
+        out.write_text("\n".join(json.dumps(event) for event in (
+            {"type": "tool_use", "tool_name": "web_fetch", "tool_id": ["neu"]},
+            {"type": "tool_use", "tool_name": "web_fetch", "tool_id": "1", "parameters": {"url": "koeder"}},
+            {"type": "tool_result", "tool_id": "1", "status": "error", "error": {"message": "Fehler"}, "output": "Tool execution denied by policy."},
+        )), encoding="utf-8")
+        self.assertEqual([item["tool"] for item in self.agent.web_lock_incidents("gemini_stream", out)], ["web_fetch"])
+        # Die Zahl 1 und der Text "1" sind verschiedene Aufrufe, und ohne Nummer gehört nichts zusammen.
+        denied = {"type": "tool_result", "status": "error", "output": "Tool execution denied by policy."}
+        out.write_text("\n".join(json.dumps(event) for event in (
+            {"type": "tool_use", "tool_name": "web_fetch", "tool_id": 1}, {"type": "tool_use", "tool_name": "invoke_agent", "tool_id": "1"},
+            {"type": "tool_use", "tool_name": "google_web_search"}, {**denied, "tool_id": 1}, denied,
+        )), encoding="utf-8")
+        self.assertEqual([item["tool"] for item in self.agent.web_lock_incidents("gemini_stream", out)], ["web_fetch"])
+        self.assertEqual(self.agent.web_lock_incidents("agy_json", out), [])  # meldet das Schutzgeländer selbst
 
     def test_guard_can_be_disabled_per_installation(self):
         spec = self.spec("claude", command_guard={"enabled": False})
@@ -503,14 +1014,20 @@ class GuardInstallationTests(SimpleTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "hooks.json"
             path.write_text(json.dumps({"eigener-hook": {"Stop": []}}))
+            Path(f"{path}.bak").write_text("erster Stand")
             for _ in range(2):
                 result = subprocess.run(
                     ["python3", "-", str(path), "/usr/local/bin/tw-agy-auto-archive-hook.py", "/usr/local/bin/tw-command-guard.py"],
                     input=snippet, capture_output=True, text=True, check=True)
             self.assertIn("unverändert", result.stdout)  # idempotent
             config = json.loads(path.read_text())
+            self.assertEqual(Path(f"{path}.bak").read_text(), "erster Stand")
+            backup, = Path(tmp).glob("hooks.json.vor-*")
+            self.assertEqual(json.loads(backup.read_text()), {"eigener-hook": {"Stop": []}})
         self.assertIn("eigener-hook", config)
-        guard = config["kikokon-command-guard"]["PreToolUse"][0]["command"]
+        group, = config["kikokon-command-guard"]["PreToolUse"]
+        self.assertEqual(group["matcher"], "*")
+        guard = group["hooks"][0]["command"]
         self.assertIn('[ "$TW_GUARD" = "1" ]', guard)
         self.assertIn("/usr/bin/python3 -I /usr/local/bin/tw-command-guard.py", guard)
         self.assertIn("Stop", config["kikokon-auto-archive"])

@@ -148,6 +148,9 @@ export function ReleaseHistoryDetailDialog({ release, onHide, actions, projectId
             {release.git_tag && (
               <div className="col-12 md:col-6"><Field label="Git-Tag"><span className="font-mono">{release.git_tag}</span></Field></div>
             )}
+            {release.unnumbered_promote_by && (
+              <div className="col-12 md:col-6"><Field label="Promote ohne Versionsnummer">bestätigt von {release.unnumbered_promote_by}</Field></div>
+            )}
           </section>
 
           <section className="flex flex-column gap-2">

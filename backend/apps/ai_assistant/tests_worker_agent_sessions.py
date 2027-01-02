@@ -32,6 +32,8 @@ class HeadlessCliSpecTests(unittest.TestCase):
     def setUp(self):
         self.agent = _load("imac_worker_agent_sessions", AGENT_DIR / "imac-worker-agent.py")
         self.agent._tw_preview_routes = None
+        # Websperre von agy und gemini: tests_worker_command_guard
+        self.agent.ensure_agy_guard_hook = self.agent.gemini_read_only_args = lambda *_: []
 
     def test_claude_runs_without_session_persistence(self):
         spec = self.agent.build_cli_spec({"cli": "claude", "prompt": "Hallo"})

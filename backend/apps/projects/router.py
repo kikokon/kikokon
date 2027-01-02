@@ -29,7 +29,7 @@ from .services_release_deploy import (
 )
 from .models import Project, ProjectStage, ProjectThread, ProjectRelease
 from .models_applications import repo_path_hint
-from . import release_artifacts
+from . import release_artifacts, release_numbers
 from .schemas import (
     ReleaseHistoryArtifactsIn,
     ProjectOut,
@@ -85,7 +85,8 @@ from .schemas_concepts import OrderIn, NextTaskOut
 from apps.tasks.plan_order import release_order_conflicts, release_order_version, sort_release_tasks
 from .schemas_applications import ProjectApplicationLinkOut
 from .applications_router import applications_router
-from .short_links import clean_short_key, next_draft_version, remember_draft_version
+from .repo_paths import resolve_repo_path
+from .short_links import clean_short_key, next_draft_version
 from .design_router import design_guides_router, implementation_templates_router
 
 from . import review_gate
@@ -654,23 +655,6 @@ def _reject_unusable_git_server(git_url: Optional[str], current: Optional[str] =
         raise HttpError(409, f"Das Repo kann nicht verbunden werden: {reason}")
 
 
-def _derive_default_repo_path(name: str, git_url: Optional[str], repo_path: Optional[str]) -> Optional[str]:
-    """Leitet einen Standard-Worker-Pfad ab, wenn git_url gesetzt und repo_path leer ist."""
-    cleaned_repo = (repo_path or "").strip()
-    if cleaned_repo:
-        return cleaned_repo
-    cleaned_git = (git_url or "").strip()
-    if not cleaned_git:
-        return repo_path
-
-    raw_slug = cleaned_git.rstrip("/").rsplit("/", 1)[-1]
-    if raw_slug.endswith(".git"):
-        raw_slug = raw_slug[:-4]
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw_slug or name or "project").strip("-").lower() or "project"
-    base_dir = os.getenv("WORKER_REPOS_BASE_DIR", "/home/runner/repos").rstrip("/")
-    return f"{base_dir}/{slug}"
-
-
 @router.post("/", response=ProjectOut)
 @allow_roles(ROLES_PO_ARCH_ADMIN)
 def create_project(request, payload: ProjectIn):
@@ -699,7 +683,7 @@ def create_project(request, payload: ProjectIn):
     data["test_scopes"] = scopes_val
     if scopes_val:
         require_worker_command_admin(request, field_label="Prüfbereiche des Projekts")
-    data["repo_path"] = _derive_default_repo_path(
+    data["repo_path"] = resolve_repo_path(
         data.get("name", ""),
         data.get("git_url"),
         data.get("repo_path"),
@@ -785,10 +769,12 @@ def update_project(request, project_id: UUID, payload: ProjectIn):
     if "git_url" in data:
         _reject_unusable_git_server(data["git_url"], project.git_url)
     if "git_url" in data or "repo_path" in data:
-        data["repo_path"] = _derive_default_repo_path(
+        data["repo_path"] = resolve_repo_path(
             data.get("name", project.name),
             data.get("git_url", project.git_url),
             data.get("repo_path", project.repo_path),
+            current=project.repo_path,
+            projects=[project],
         )
     for attr, value in data.items():
         setattr(project, attr, value)
@@ -1749,6 +1735,7 @@ def _serialize_release(rel: ProjectRelease) -> ProjectReleaseOut:
         history_captured_at=rel.history_captured_at,
         history_generation_status=release_artifacts.stored_status(rel),
         git_tag=rel.git_tag,
+        unnumbered_promote_by=rel.unnumbered_promote_by,
         forgejo_milestone_id=rel.forgejo_milestone_id,
         deployed_test_at=rel.deployed_test_at,
         deployed_prod_at=rel.deployed_prod_at,
@@ -1781,44 +1768,6 @@ def _serialize_release(rel: ProjectRelease) -> ProjectReleaseOut:
     )
 
 
-def _parse_semver(version: str) -> Optional[tuple[int, int, int]]:
-    import re
-
-    m = re.match(r"^\s*v?(\d+)\.(\d+)\.(\d+)\s*$", version or "", re.IGNORECASE)
-    if not m:
-        return None
-    return int(m.group(1)), int(m.group(2)), int(m.group(3))
-
-
-def _highest_project_semver(project: Project, exclude_release_id: Optional[UUID] = None) -> tuple[int, int, int]:
-    qs = ProjectRelease.objects.filter(_project_releases_q(project)).distinct()
-    if exclude_release_id:
-        qs = qs.exclude(id=exclude_release_id)
-    parsed = [p for r in qs if (p := _parse_semver(r.version)) is not None]
-    if not parsed:
-        return (1, 0, 0)
-    return max(parsed)
-
-
-def _compute_next_semver(project: Project, bump_type: str, exclude_release_id: Optional[UUID] = None) -> str:
-    qs = ProjectRelease.objects.filter(_project_releases_q(project)).distinct()
-    if exclude_release_id:
-        qs = qs.exclude(id=exclude_release_id)
-    parsed = [p for r in qs if (p := _parse_semver(r.version)) is not None]
-    if not parsed:
-        if bump_type == "MAJOR":
-            return "v1.0.0"
-        if bump_type == "MINOR":
-            return "v1.0.0"
-        return "v1.0.1"
-    major, minor, patch = max(parsed)
-    if bump_type == "MAJOR":
-        return f"v{major + 1}.0.0"
-    if bump_type == "MINOR":
-        return f"v{major}.{minor + 1}.0"
-    return f"v{major}.{minor}.{patch + 1}"
-
-
 def _next_draft_version_for_qs(qs) -> str:
     return next_draft_version(qs)
 
@@ -1828,18 +1777,11 @@ def _next_draft_version(project: Project) -> str:
 
 
 @router.get("/{project_id}/releases/semver-preview", response=ReleaseSemverPreviewOut)
-def get_release_semver_preview(request, project_id: UUID):
-    """Liefert die nächste Patch-, Minor- und Major-Version gemäß zentraler SemVer-Regel."""
+def get_release_semver_preview(request, project_id: UUID, release_id: Optional[UUID] = None, stage_id: Optional[UUID] = None):
+    """Nächste Patch-, Minor- und Major-Version. Mit `release_id` zählt dieses Release nicht mit, wie bei der Vergabe."""
     project = get_object_or_404(Project, id=project_id)
-    qs = ProjectRelease.objects.filter(_project_releases_q(project)).distinct()
-    has_semver = any(_parse_semver(r.version) is not None for r in qs)
-    highest = _highest_project_semver(project)
-    return ReleaseSemverPreviewOut(
-        current_highest=f"v{highest[0]}.{highest[1]}.{highest[2]}" if has_semver else "keine",
-        next_patch=_compute_next_semver(project, "PATCH"),
-        next_minor=_compute_next_semver(project, "MINOR"),
-        next_major=_compute_next_semver(project, "MAJOR"),
-    )
+    releases = ProjectRelease.objects.filter(_project_releases_q(project)).distinct()
+    return release_numbers.preview(releases, get_object_or_404(releases, id=release_id) if release_id else None, stage_id)
 
 
 @router.get("/{project_id}/releases/", response=list[ProjectReleaseOut])
@@ -1872,6 +1814,7 @@ def create_release(request, project_id: UUID, payload: ProjectReleaseIn):
         data["version"] = _next_draft_version(project)
     else:
         data["version"] = raw_version
+        release_numbers.check_new(ProjectRelease.objects.filter(_project_releases_q(project)).distinct(), raw_version, data["release_kind"])
     rel = ProjectRelease.objects.create(
         project=project,
         application=project.primary_application,
@@ -1885,29 +1828,11 @@ def create_release(request, project_id: UUID, payload: ProjectReleaseIn):
 @router.post("/{project_id}/releases/{release_id}/assign-version", response=ProjectReleaseOut)
 @allow_roles(ROLES_PO_ARCH_ADMIN)
 def assign_release_version(request, project_id: UUID, release_id: UUID, payload: ReleaseAssignVersionIn):
-    """Vergibt nachträglich eine SemVer-Releasenummer gemäß zentraler Vorgabe (PATCH/MINOR/MAJOR)."""
-    from ninja.errors import HttpError
-
+    """Vergibt eine SemVer-Releasenummer: nächste nach zentraler Vorgabe (PATCH/MINOR/MAJOR) oder eine eigene."""
     project = get_object_or_404(Project, id=project_id)
-    rel = get_object_or_404(
-        ProjectRelease.objects.filter(_project_releases_q(project)).prefetch_related("tasks"),
-        id=release_id,
-    )
-    if rel.status == "DEPLOYED_PROD":
-        raise HttpError(400, "Bereits auf Prod ausgerollte Releases können nicht neu nummeriert werden.")
-
-    if payload.custom_version and payload.custom_version.strip():
-        next_version = payload.custom_version.strip()
-    else:
-        next_version = _compute_next_semver(project, payload.bump_type, exclude_release_id=rel.id)
-
-    if ProjectRelease.objects.filter(_project_releases_q(project)).exclude(id=rel.id).filter(version=next_version).exists():
-        raise HttpError(400, f"Version '{next_version}' existiert in diesem Projekt bzw. dieser Anwendung bereits.")
-
-    remember_draft_version(rel, next_version)
-    rel.version = next_version
-    rel.git_tag = next_version
-    rel.save(update_fields=["version", "draft_version", "git_tag", "updated_at"])
+    releases = ProjectRelease.objects.filter(_project_releases_q(project)).distinct()
+    rel = get_object_or_404(releases.prefetch_related("tasks"), id=release_id)
+    release_numbers.assign(releases, rel, payload.bump_type, payload.custom_version)
     return _serialize_release(rel)
 
 
@@ -2212,12 +2137,15 @@ def execute_release_deploy(
     stage: ProjectStage,
     mark_tasks_done: bool = False,
     close_tasks: bool = False,
+    without_version: bool = False,
+    actor: str = "",
 ) -> ReleaseDeployOut:
     """Gemeinsame Release-Deploy-Logik für Projekt- und Anwendungs-Releases."""
     from .models_applications import resolve_repo
 
     if blocked := release_stage_target_block_reason(rel, stage):
         raise HttpError(400, blocked)
+    release_numbers.require_number(rel, stage, without_version, actor)
     result = deploy_release(rel, stage, mark_tasks_done, close_tasks=close_tasks)
     # Ein noch offener Versuch ist kein Fehlschlag. Seine Bestätigung meldet sich selbst.
     if stage.role == "PROD" and not rel.stage_deployments.filter(stage=stage, status="PENDING").exists():
@@ -2276,6 +2204,8 @@ def deploy_release_to_stage(request, project_id: UUID, release_id: UUID, payload
         stage,
         mark_tasks_done=payload.mark_tasks_done,
         close_tasks=payload.close_tasks,
+        without_version=payload.without_version,
+        actor=actor_name(request),
     )
 
 

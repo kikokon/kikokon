@@ -617,6 +617,13 @@ class WorkerRepairTests(TestCase):
                                      for values in (started[0], run.resume_context))
                 self.assertEqual(context, expected)
 
+    def test_check_task_of_previous_version_needs_its_commit_even_without_a_path(self):
+        project = Project.objects.create(name="P", repo_path="/repos/p", git_url="https://example.org/team/p.git")
+        run = self.legacy(Task.objects.create(title="Prüfen", project=project, task_kind="PRUEFUNG"), use_repo_context=True)
+        for effect in ({"return_value": "/repos/p"}, {"side_effect": ValueError("Pfad")}):
+            with self.subTest(effect), patch("apps.ai_assistant.worker_queue.worker_repo_path", **effect):
+                self.assertIs(worker_queue.recover_context(run)["check_checkout"], True)
+
     def test_unreadable_start_parameters_never_end_as_success(self):
         task, run, done = self.analysis()
         WorkerQueueEntry.objects.filter(run=run).update(start_parameters_enc="kaputt")

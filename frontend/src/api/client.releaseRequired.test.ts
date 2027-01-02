@@ -38,4 +38,17 @@ describe('deployReleaseToStage close_tasks (TW-408)', () => {
       close_tasks: true,
     });
   });
+
+  it('bestätigt den Promote ohne Versionsnummer nur auf Wunsch, am Projekt und an der Anwendung (TW-895)', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ success: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.deployReleaseToStage('p1', 'rel-1', 's-prod', true, { withoutVersion: true });
+    await api.deployApplicationRelease('a1', 'rel-1', 's-prod', false, { withoutVersion: true });
+    for (const [, init] of fetchMock.mock.calls) expect(JSON.parse(String(init?.body))).toMatchObject({ without_version: true });
+    await api.assignReleaseVersion({ kind: 'application', id: 'a1' }, 'rel-1', { custom_version: 'v1.2.3' });
+    await api.assignReleaseVersion({ kind: 'project', id: 'p1' }, 'rel-1', { custom_version: 'v1.2.3' });
+    expect(fetchMock.mock.calls.slice(2).map(([url]) => url.split('/projects/')[1])).toEqual([
+      'applications/a1/releases/rel-1/assign-version', 'p1/releases/rel-1/assign-version',
+    ]);
+  });
 });

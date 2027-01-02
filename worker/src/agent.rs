@@ -67,6 +67,34 @@ pub struct Limits<'a> {
     pub guard: &'a Value,
     /// Ordner des Jobs mit Anhängen und Zwischenablage
     pub folders: &'a [String],
+    /// Befehle, die ein lesender Lauf trotzdem ausführen darf (nur Prüfaufgaben)
+    pub commands: &'a [String],
+}
+
+/// Freigegebene Prüfbefehle als Muster für beide Programme. Nur mit ` *` am Ende sind weitere Angaben erlaubt. Bei npm
+/// fehlt es: `--prefix` oder `--script-shell` führten aus dem Ordner der Prüfaufgabe hinaus.
+pub fn check_commands(list: &Value) -> Result<Vec<String>, String> {
+    let mut result = Vec::new();
+    for command in list.as_array().into_iter().flatten() {
+        let words: Vec<&str> = command.as_str().unwrap_or_default().split_whitespace().collect();
+        let command = words.join(" ");
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b" _./:=@+-".contains(&b);
+        // Alles andere hätte in den Regeln der Programme eine eigene Bedeutung.
+        if command.len() > 300 || !command.bytes().all(allowed) || command.ends_with(':') {
+            return Err(format!("Der freigegebene Prüfbefehl „{command}“ ist auf diesem Worker nicht möglich."));
+        }
+        match words.first() {
+            None => {}
+            Some(&"npm") => result.push(command),
+            Some(&"manage.py") => {
+                for python in ["python", "python3"] {
+                    result.extend([format!("{python} {command}"), format!("{python} {command} *")]);
+                }
+            }
+            Some(_) => result.extend([command.clone(), format!("{command} *")]),
+        }
+    }
+    Ok(result)
 }
 
 /// Modell eines Auftrags; ohne Angabe das erste eingetragene
@@ -136,7 +164,13 @@ fn policies(limits: &Limits) -> Vec<Value> {
         }
     }
     if limits.read_only {
-        rules.extend(["edit:*", "shell:*", "execute:*"].map(deny));
+        let locked = ["edit:*", "shell:*", "execute:*", "webfetch:*", "websearch:*", "subagent:*"];
+        rules.extend(locked.map(deny));
+        rules.extend(limits.commands.iter().map(|command| rule("allow", format!("shell:{command}"))));
+        // Die letzte passende Regel gilt, deshalb noch einmal nach den Freigaben.
+        let never = FORBIDDEN_PROGRAMS.iter().map(|program| format!("shell:{program} *"));
+        let never = never.chain(["shell:git push *".into()]).filter(|_| !limits.commands.is_empty());
+        rules.extend(never.map(|resource| rule("deny", resource)));
     }
     rules
 }
@@ -203,7 +237,8 @@ pub fn transcript(lines: impl Iterator<Item = String>) -> Transcript {
             "tool_use" => {
                 let (tool, state) = (part["tool"].as_str().unwrap_or_default(), &part["state"]);
                 let input = &state["input"];
-                let command = ["command", "filePath", "path", "pattern"].iter().find_map(|key| input[key].as_str());
+                let keys = ["command", "filePath", "path", "pattern", "url", "query", "description"];
+                let command = keys.iter().find_map(|key| input[key].as_str());
                 let command = crate::procs::head(command.unwrap_or_default(), 500);
                 result.progress.push_str(&format!("\n[{tool}] {command}"));
                 let reason = state["error"].as_str().unwrap_or_default();
@@ -225,4 +260,20 @@ pub fn transcript(lines: impl Iterator<Item = String>) -> Transcript {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn check_commands_are_kept_completely_or_refused() {
+        let many: Vec<String> = (0..150).map(|n| format!("npm run pruefung{n}")).collect();
+        assert_eq!(check_commands(&json!(many)).unwrap(), many);
+        assert_eq!(check_commands(&json!([" git   diff "])).unwrap(), ["git diff", "git diff *"]);
+        for command in ["git diff | sh", "echo $HOME", "git *", "git diff:", "a\nb;c"] {
+            assert!(check_commands(&json!([command])).is_err(), "{command}");
+        }
+    }
 }

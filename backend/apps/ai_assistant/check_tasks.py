@@ -131,7 +131,7 @@ def detect_blocked_check_report(output: str) -> Optional[str]:
     return None
 
 
-def save_check_result(task, run, output: str) -> bool:
+def save_check_result(task, run, output: str, commit: str = "") -> bool:
     """Speichert das Ergebnis einer Prüfaufgabe als Kommentar am Task. Fehler hier kosten nie den Lauf."""
     text = (output or "").strip()
     if not is_check_task(task) or not text:
@@ -139,6 +139,8 @@ def save_check_result(task, run, output: str) -> bool:
     try:
         if len(text) > MAX_RESULT_COMMENT_CHARS:
             text = text[: MAX_RESULT_COMMENT_CHARS - 1].rstrip() + "…\n\n_Gekürzt. Der ganze Bericht steht im KI-Lauf._"
+        if commit:
+            text = f"Geprüfter Commit: `{commit}`\n\n{text}"
         model = (getattr(run, "model_name", "") or "").strip()
         _add_comment(task, model, f"**Ergebnis der Prüfung**{f' ({model})' if model else ''}\n\n{text}")
         return True

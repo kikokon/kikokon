@@ -46,11 +46,11 @@ class WorkerFallbackTests(TestCase):
         self.request = self.enterContext(patch.object(WorkerService, "_request", return_value=(503, {})))
         self.wake = self.enterContext(patch.object(WorkerService, "wake", autospec=True))
 
-    def enqueue(self, task=None):
+    def enqueue(self, task=None, **options):
         return router.start_background_cli_run(
             task=task, cli="agy", prompt="Aufgabe", timeout_sec=90, auto_wake=True,
             use_repo_context=True, use_isolated_worktree=bool(task and task.task_kind != "PRUEFUNG"),
-            cwd=None, repo_override=self.project.repo_path, actor="po-test",
+            cwd=None, repo_override=self.project.repo_path, actor="po-test", **options,
         )
 
     def execute(self):
@@ -195,6 +195,16 @@ class WorkerFallbackTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(worker_for_worktree(self.task), self.other)
         self.background.assert_called_once()
+
+    def test_restart_on_another_worker_stays_reading(self):
+        Worker.objects.update(capabilities=["jobs", "read_only"])
+        worker_queue.bind_task(self.task, self.old)
+        run = self.enqueue(self.task, read_only=True)
+        with patch("apps.tasks.services_forgejo.get_branch_head", return_value=HEAD):
+            response = self.post(f"/api/v1/ai/runs/{run.pk}/restart-on-worker")
+        self.assertEqual(response.status_code, 200, response.content)
+        run.refresh_from_db()
+        self.assertIs(run.resume_context["read_only"], True)
 
     def test_loss_before_job_without_wake_allows_later_wake(self):
         worker_queue.bind_task(self.task, self.old)
@@ -353,7 +363,7 @@ class WorkerFallbackTests(TestCase):
         online = (200, {"capabilities": capabilities})
         self.request.side_effect = [(503, {}), online, online]
         with patch.object(WorkerService, "_post_job", return_value={
-            "state": "DONE", "success": True, "output": "OK",
+            "state": "DONE", "success": True, "output": "OK", "check_commit": "a" * 40,
         }) as start:
             self.execute()
         self.wake.assert_called_once()
@@ -361,7 +371,7 @@ class WorkerFallbackTests(TestCase):
         return run, start
 
     def test_unknown_capabilities_after_wake_allow_check(self):
-        run, start = self.check_after_wake(["jobs", "read_only"])
+        run, start = self.check_after_wake(["jobs", "read_only", "check_checkout"])
         self.assertEqual(run.status, "SUCCESS", run.summary)
         start.assert_called_once()
 
@@ -375,7 +385,7 @@ class WorkerFallbackTests(TestCase):
         worker_queue.tick()
         self.background.assert_not_called()
         self.wake.assert_called_once()
-        self.request.return_value = (200, {"capabilities": ["jobs", "read_only"]})
+        self.request.return_value = (200, {"capabilities": ["jobs", "read_only", "check_checkout"]})
         worker_queue.tick()
         self.background.assert_called_once()
         self.wake.assert_called_once()

@@ -65,6 +65,8 @@ class RepoSetup(unittest.TestCase):
 class SharedCaseTests(RepoSetup):
     def setUp(self):
         super().setUp()
+        # Websperre von agy und gemini: tests_worker_command_guard
+        self.agent.ensure_agy_guard_hook = self.agent.gemini_read_only_args = lambda *_: []
         self.commit = build_repo(self.repo)
 
     def test_shared_cases(self):

@@ -183,7 +183,9 @@ const workers = ['A', 'B'].map((name, index) => ({
   hold_reasons: [] as { code: string; text: string; blocks_off: boolean }[],
   wol_mac: '', wol_broadcast: null, project_ids: [], access_refusal: '', token_rejected: false,
   token_set: true, token_set_at: '2026-12-01T10:00:00Z',
-  agents: index === 0 ? [{ label: 'Claude Code CLI', installed: true }, { label: 'Codex CLI', installed: false }] : [],
+  agents: [true, false, null].map((installed, n) => (
+    { label: ['Claude Code CLI', 'Codex CLI', 'Gemini CLI'][n], installed: index === 0 ? installed : null }
+  )),
   capabilities: index === 0 ? ['jobs'] : [], cached_models: { cli: [{ id: 'test', label: `Modell ${name}` }] },
 }));
 
@@ -244,8 +246,8 @@ describe('Worker-Verwaltung (TW-628)', () => {
 
   it('zeigt je Worker die gemeldeten Agenten (TW-819)', async () => {
     renderArea('anwendung/worker');
-    expect(await screen.findByText('Agenten · Claude Code CLI · Nicht installiert: Codex CLI')).toBeInTheDocument();
-    expect(screen.getByText('Agenten · Noch nicht gemeldet')).toBeInTheDocument();
+    expect(await screen.findByText('Agenten · Claude Code CLI · Nicht installiert: Codex CLI · Unbekannt: Gemini CLI')).toBeInTheDocument();
+    expect(screen.getByText('Agenten · unbekannt')).toBeInTheDocument();
   });
 
   it('leert einen Worker erst nach Bestätigung und kehrt ohne Rückfrage zurück (TW-766)', async () => {

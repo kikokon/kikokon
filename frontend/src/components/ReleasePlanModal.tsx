@@ -19,6 +19,7 @@ import { MarkdownEditor } from './MarkdownEditor';
 import { PlanningSessionPanel } from './PlanningSessionPanel';
 import { ReleaseAutomationPanel } from './ReleaseAutomationPanel';
 import { ReleaseGatePanel } from './ReleaseGatePanel';
+import { ReleaseNumberForm } from './ReleaseNumberForm';
 import { MainBuildStatusPanel } from './MainBuildStatusPanel';
 import { ReleaseHistoryDetailDialog } from './ReleaseHistoryDetailDialog';
 import { ReleaseHistoryList } from './ReleaseHistoryList';
@@ -136,13 +137,6 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
   const [structureDraft, setStructureDraft] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [semverPreview, setSemverPreview] = useState<{
-    current_highest: string;
-    next_patch: string;
-    next_minor: string;
-    next_major: string;
-  } | null>(null);
-
   const activeReleases = useMemo(
     () =>
       releases
@@ -307,10 +301,9 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
     const requestId = ++loadRequest.current;
     setLoading(true);
     try {
-      const [rels, tasks, semver] = await Promise.all([
+      const [rels, tasks] = await Promise.all([
         applicationId ? api.getApplicationReleases(applicationId) : api.getProjectReleases(ownerId),
         api.getTasks(applicationId ? { application_id: applicationId } : { project_id: ownerId }),
-        applicationId ? Promise.resolve(null) : api.getReleaseSemverPreview(ownerId).catch(() => null),
       ]);
       if (requestId !== loadRequest.current) return false;
       const releaseApplicationIds = applicationId ? [] : Array.from(new Set(
@@ -326,7 +319,6 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
       setReleases(rels);
       setProjectTasks(tasks);
       setApplicationTasks(Object.fromEntries(appTasks));
-      setSemverPreview(semver);
       const activeOnly = rels.filter((r) => r.status !== 'DEPLOYED_PROD');
       setSelectedReleaseId((previous) =>
         activeOnly.some((r) => r.id === previous) ? previous : activeOnly[0]?.id ?? null
@@ -431,22 +423,10 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
     }
   };
 
-  const handleAssignVersion = async (bumpType: 'PATCH' | 'MINOR' | 'MAJOR') => {
-    if (!project || !selectedRelease) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const updated = await api.assignReleaseVersion(project.id, selectedRelease.id, {
-        bump_type: bumpType,
-      });
-      setFeedback(`Releasenummer nach SemVer (${bumpType}) auf ${updated.version} festgelegt.`);
-      await loadData();
-      onUpdated?.();
-    } catch (err: unknown) {
-      setFeedback(`Fehler bei Versionsvergabe: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
+  const handleVersionAssigned = async (updated: ProjectRelease) => {
+    setFeedback(`Releasenummer auf ${updated.version} festgelegt.`);
+    await loadData();
+    onUpdated?.();
   };
 
   const toggleTask = (taskId: string) => {
@@ -866,7 +846,8 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
         </form>}
 
         {/* Release-Auswahl (nur aktive Releases) */}
-        {loading ? (
+        {/* Beim Neuladen bleibt der Inhalt stehen, sonst schlösse sich der offene Promote-Dialog. */}
+        {loading && releases.length === 0 ? (
           <div className="text-sm text-500 py-3">Lade Releaseplan...</div>
         ) : activeReleases.length === 0 ? (
           <div className="text-sm text-500 py-3">
@@ -924,50 +905,12 @@ export const ReleasePlanModal: React.FC<ReleasePlanModalProps> = ({
 
             {selectedRelease && releaseActions(selectedRelease)}
 
-            {selectedRelease && semverPreview && selectedRelease.status !== 'DEPLOYED_PROD' && (
-              <div className="surface-50 p-2 border-round border-1 surface-border flex flex-wrap align-items-center justify-content-between gap-2 text-xs">
-                <div className="flex flex-column gap-1">
-                  <span className="font-bold text-800">
-                    <i className="pi pi-tag mr-1 text-purple-600" />
-                    Releasenummer nach zentraler SemVer-Vorgabe vergeben
-                    <span className="font-normal text-500 ml-2">
-                      (bisher höchstes Release: <code className="font-mono">{semverPreview.current_highest}</code>)
-                    </span>
-                  </span>
-                  <span className="text-600">
-                    <strong>Patch</strong> = Bugfix/Hotfix · <strong>Minor</strong> = neues Feature (abwärtskompatibel) · <strong>Major</strong> = Breaking Change / Architekturumbau
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="small"
-                    outlined
-                    severity="secondary"
-                    label={`Patch → ${semverPreview.next_patch}`}
-                    onClick={() => handleAssignVersion('PATCH')}
-                    loading={busy}
-                  />
-                  <Button
-                    type="button"
-                    size="small"
-                    outlined
-                    severity="info"
-                    label={`Minor → ${semverPreview.next_minor}`}
-                    onClick={() => handleAssignVersion('MINOR')}
-                    loading={busy}
-                  />
-                  <Button
-                    type="button"
-                    size="small"
-                    outlined
-                    severity="warning"
-                    label={`Major → ${semverPreview.next_major}`}
-                    onClick={() => handleAssignVersion('MAJOR')}
-                    loading={busy}
-                  />
-                </div>
-              </div>
+            {ownerId && selectedRelease && selectedRelease.status !== 'DEPLOYED_PROD' && (
+              <ReleaseNumberForm
+                owner={{ kind: applicationId ? 'application' : 'project', id: ownerId }}
+                release={selectedRelease}
+                onAssigned={handleVersionAssigned}
+              />
             )}
 
             {selectedRelease && (

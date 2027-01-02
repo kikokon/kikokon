@@ -1286,6 +1286,27 @@ class WorktreeDiffTests(SimpleTestCase):
             },
         )
 
+    def test_link_to_another_worktree_of_the_repo_is_not_this_worktree(self):
+        mod = _load()
+        place = Path("/repos/.kikokon-worktrees/repo-tw-1")
+        main = Path("/repos/repo")
+        for target, expected in ((place, True), (main, False)):
+            def resolve(path, strict=False, target=target):
+                return target if path == place else path
+
+            def git(cwd, args, timeout=60, env=None, target=target):
+                lines = [target, main / ".git"] if "--show-toplevel" in args else [main / ".git"]
+                return 0, "\n".join(map(str, lines)), ""
+
+            with self.subTest(target=target), mock.patch.object(Path, "resolve", resolve), \
+                 mock.patch.object(mod, "_git", side_effect=git):
+                self.assertEqual(mod._is_worktree_of(main, place), expected)
+
+    def test_file_in_place_of_the_worktree_folder_is_unclear(self):
+        mod = _load()
+        with mock.patch.object(Path, "lstat", side_effect=NotADirectoryError):
+            self.assertTrue(mod._lies_there(Path("/repos/.threadweaver-worktrees/repo-tw-1")))
+
     def test_changed_files_marks_unavailable_when_git_diff_or_status_fails_preview_routes(self):
         mod = _load()
         with tempfile.TemporaryDirectory() as tmp:
@@ -1306,6 +1327,7 @@ class WorktreeDiffTests(SimpleTestCase):
                 return 0, "", ""
 
             with mock.patch.object(mod, "_git", side_effect=fake_git_diff_fails), \
+                 mock.patch.object(mod, "_is_worktree_of", return_value=True), \
                  mock.patch.object(mod, "_remote_branch_sha", return_value=""), \
                  mock.patch.object(mod, "_build_profile", return_value=""):
                 status = mod.worktree_status_git(repo, "tw-711", "ai/tw-711", "main")
@@ -1324,6 +1346,7 @@ class WorktreeDiffTests(SimpleTestCase):
                 return 0, "", ""
 
             with mock.patch.object(mod, "_git", side_effect=fake_git_status_fails), \
+                 mock.patch.object(mod, "_is_worktree_of", return_value=True), \
                  mock.patch.object(mod, "_remote_branch_sha", return_value=""), \
                  mock.patch.object(mod, "_build_profile", return_value=""):
                 status = mod.worktree_status_git(repo, "tw-711", "ai/tw-711", "main")

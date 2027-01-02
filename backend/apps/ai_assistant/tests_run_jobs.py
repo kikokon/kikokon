@@ -569,6 +569,21 @@ class RunLifecycleTests(TestCase):
                     execute.assert_not_called()
                     self.assertEqual(run.status, "FAILED")
 
+    def test_check_task_in_the_repo_needs_the_commit_it_read(self):
+        repo = self.project.repo_path
+        Task.objects.filter(pk=self.task.pk).update(task_kind="PRUEFUNG")
+        for use_repo, commit, status in ((True, "a" * 40, "SUCCESS"), (True, "", "FAILED"), (False, "", "SUCCESS")):
+            answer = {"success": True, "output": "Alles geprüft.", "check_commit": commit}
+            with self.subTest(use_repo=use_repo, commit=commit), patch.object(
+                ai_router, "_ensure_task_ready_for_ai_implementation",
+            ), patch.object(WorkerService, "execute_cli", return_value=answer):
+                run = self._run()
+                ai_router._run_worker_async(
+                    run.id, self.task.id, "claude", "Prüfung", 1200, False, use_repo, False, repo if use_repo else None, repo, "",
+                )
+                run.refresh_from_db()
+                self.assertEqual(run.status, status, run.summary)
+
     def test_quota_error_ends_as_pause_and_keeps_the_task(self):
         self.task.status = "IN_PROGRESS"
         self.task.save()

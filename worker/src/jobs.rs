@@ -25,7 +25,7 @@ use crate::http::{App, Reply, fail};
 use crate::origin;
 use crate::procs::{self, Scope, tail};
 use crate::providers;
-use crate::worktree::text;
+use crate::worktree::{self, text};
 
 const KEEP_SECONDS: f64 = 7.0 * 86_400.0;
 const MAX_OUTPUT: usize = 400_000;
@@ -151,6 +151,12 @@ struct State {
     /// Dateien, die das Modell mitbekommen hat (nur lesende Läufe im Haupt-Klon)
     #[serde(default)]
     context: Option<Value>,
+    /// Commit, auf dem eine Prüfaufgabe im eigenen Ordner gelaufen ist
+    #[serde(default)]
+    check_commit: Option<String>,
+    /// Die Prüfaufgabe hat Dateien oder HEAD in ihrem Ordner verändert
+    #[serde(default)]
+    check_dirty: bool,
     /// Nur für den Worker, nie Teil einer Antwort
     internal: Internal,
 }
@@ -163,6 +169,15 @@ struct Internal {
     repo: PathBuf,
     /// Arbeitet in einem Repo oder Worktree, nicht in einem leeren Ordner
     in_repo: bool,
+    /// Prüfaufgabe: `cwd` entsteht erst vor dem Start auf dem neuesten Stand dieses Zielbranches und verschwindet danach.
+    #[serde(default)]
+    checkout: Option<String>,
+    /// Den Ordner der Prüfaufgabe hat dieser Job angelegt, also räumt er ihn auch weg.
+    #[serde(default)]
+    owns_checkout: bool,
+    /// Freigegebene Prüfbefehle einer Prüfaufgabe
+    #[serde(default)]
+    commands: Vec<String>,
     writes: bool,
     head: String,
     /// Nummer der Hülle. Fassungen vor TW-856 kennen nur sie, auch nach einem Rücksprung.
@@ -398,6 +413,8 @@ impl State {
             stderr: None,
             changed_files: None,
             context: None,
+            check_commit: None,
+            check_dirty: false,
             internal: Internal::default(),
         }
     }
@@ -550,7 +567,7 @@ pub fn start(app: &Arc<App>, body: &Value) -> Reply {
     // Zwischen Prüfung und Eintragen des Jobs kann ein Merge den Worktree entfernt haben.
     let repo_lock = state.internal.in_repo.then(|| app.git.lock(&state.internal.repo));
     let _guard = repo_lock.as_ref().map(|lock| locked(lock));
-    if state.internal.in_repo && !state.internal.cwd.is_dir() {
+    if state.internal.in_repo && state.internal.checkout.is_none() && !state.internal.cwd.is_dir() {
         return fail(409, "Arbeitsordner wurde inzwischen entfernt.");
     }
     let job = Job::new(dir, state, false);
@@ -637,12 +654,17 @@ fn check(app: &App, body: &Value, id: &str, dir: &Path) -> Result<(State, Order)
         }
         // Vor dem Lauf merken, damit eine Änderung danach auffällt. Unbestätigte Adressen lehnt erst der Netzzugriff ab.
         let _ = origin::address(app, &repo);
+        if body["check_checkout"] == true && body["read_only"] != false && cli != "verify" && internal.cwd == repo {
+            internal.cwd = git::checkout_path(&repo, id);
+            internal.checkout = Some(text(body, "base_branch").into());
+            internal.commands = agent::check_commands(&body["check_allowed_commands"])?;
+        }
         internal.repo = repo;
     }
     let mut named = String::new();
     let mut report = None;
     let mut room = usize::MAX;
-    if cli != "verify" && internal.in_repo && !in_worktree {
+    if cli != "verify" && internal.in_repo && !in_worktree && internal.checkout.is_none() {
         let limit = context::limit(body);
         let (files, sent) = context::collect(&internal.cwd, text(body, "prompt"), &body["context_files"], limit)?;
         room = context::room_for_notes(&sent, limit);
@@ -674,7 +696,7 @@ fn check(app: &App, body: &Value, id: &str, dir: &Path) -> Result<(State, Order)
         }
         _ => return Err(format!("Der Agent „{cli}“ wird von diesem Worker nicht unterstützt.")),
     };
-    if cli == "claude" {
+    if cli == "claude" && internal.checkout.is_none() {
         let notes = claude::repo_notes(&internal.cwd, room);
         order.prompt.insert_str(0, &notes);
         if let Some(report) = &mut report {
@@ -741,7 +763,12 @@ fn agent_order(app: &App, body: &Value, dir: &Path, model: &str, internal: &Inte
     }
     let folder = |name: &str| dir.join(name).to_string_lossy().into_owned();
     let folders = [folder("tmp"), folder("anhang")];
-    let limits = Limits { read_only: !internal.writes, guard: &body["command_guard"], folders: &folders };
+    let limits = Limits {
+        read_only: !internal.writes,
+        guard: &body["command_guard"],
+        folders: &folders,
+        commands: &internal.commands,
+    };
     if for_claude {
         let choice = claude::Choice { model: text(body, "model"), fallback: text(body, "fallback_model"), effort };
         if [choice.model, choice.fallback].iter().any(|name| !name.is_empty() && !providers::valid_model(name)) {
@@ -788,8 +815,51 @@ fn attachments(body: &Value, dir: &Path) -> Vec<Attachment> {
     result
 }
 
-fn launch(app: &App, job: &Job, order: Order) {
-    match spawn(app, job, &order) {
+/// Der Ordner einer Prüfaufgabe entsteht erst hier, denn das Holen kann dauern und die Anfrage wäre so lange offen.
+fn prepare_checkout(app: &App, job: &Job, order: &mut Order) -> Result<(), End> {
+    let state = locked(&job.state).clone();
+    let Some(base) = &state.internal.checkout else { return Ok(()) };
+    let created = || {
+        let mut state = locked(&job.state);
+        state.internal.owns_checkout = true;
+        job.save(&state).map_err(|e| e.to_string())
+    };
+    let commit = worktree::add_checkout(app, &state.internal.repo, &state.internal.cwd, base, created)
+        .map_err(|error| End::new("ERROR", format!("Die Prüfaufgabe bekam nicht den neuesten Stand: {error}")))?;
+    if state.cli == "claude" {
+        order.prompt.insert_str(0, &claude::repo_notes(&state.internal.cwd, usize::MAX));
+    }
+    locked(&job.state).check_commit = Some(commit);
+    Ok(())
+}
+
+/// Hält fest, was eine Prüfaufgabe verändert hat, und entfernt ihren Ordner.
+fn close_checkout(app: &App, state: &mut State) -> Result<Vec<String>, String> {
+    let cwd = state.internal.cwd.clone();
+    let mut files = Vec::new();
+    let mut audited = Ok(());
+    if let Some(commit) = state.check_commit.as_ref().filter(|_| cwd.is_dir()) {
+        audited = git::audit(&cwd);
+        let moved = audited.is_ok() && git::line(&cwd, &["rev-parse", "HEAD"]) != *commit;
+        files = if audited.is_ok() { git::uncommitted(&cwd) } else { Vec::new() };
+        state.check_dirty = moved || !files.is_empty();
+        if state.check_dirty {
+            let what = if moved { "den Commit gewechselt" } else { "Dateien verändert" };
+            let listed = files.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+            state.incidents.get_or_insert_default().push(json!({
+                "kind": "CHECK_REPO_MODIFIED", "rule": "check-repo-dirty", "tool": "git", "command": listed, "at": now(),
+                "reason": format!("Die Prüfaufgabe hat in ihrem Ordner {what}."),
+            }));
+        }
+    }
+    if state.internal.owns_checkout {
+        worktree::remove_checkout(app, &state.internal.repo, &cwd, remove_tree);
+    }
+    audited.map(|()| files)
+}
+
+fn launch(app: &App, job: &Job, mut order: Order) {
+    match prepare_checkout(app, job, &mut order).and_then(|()| spawn(app, job, &order)) {
         Ok(child) => supervise(app, job, Some(child)),
         Err(end) => finish(app, job, end, None),
     }
@@ -1112,13 +1182,15 @@ fn finish(app: &App, job: &Job, mut end: End, child: Option<Child>) {
         error = "Der Agent hat keine Antwort geliefert.".into();
     }
     let mut success = end.outcome == "OK" && end.code == Some(0) && !output.trim().is_empty();
+    let checked = if state.internal.checkout.is_some() { close_checkout(app, &mut state) } else { Ok(Vec::new()) };
     let audited = if state.internal.writes { git::audit(&state.internal.cwd) } else { Ok(()) };
     let writes = state.internal.writes && audited.is_ok();
     let untouched = if state.internal.in_repo { origin::unchanged(app, &state.internal.repo) } else { Ok(()) };
-    if let Err(message) = audited.and(untouched) {
+    let (changed, checked) = checked.map_or_else(|error| (Vec::new(), Err(error)), |files| (files, Ok(())));
+    if let Err(message) = audited.and(checked).and(untouched) {
         (success, error) = (false, message);
     }
-    let mut files = if writes { git::uncommitted(&state.internal.cwd) } else { Vec::new() };
+    let mut files = if writes { git::uncommitted(&state.internal.cwd) } else { changed };
     if writes && !state.internal.head.is_empty() {
         let range = ["diff", "--name-only", "-z", "--no-renames", &state.internal.head, "HEAD"];
         files.extend(git::entries(&git::git(&state.internal.cwd, &range).out));

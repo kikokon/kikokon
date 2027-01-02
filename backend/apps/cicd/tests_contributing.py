@@ -41,6 +41,12 @@ class GitHubPrWorkflowTests(SimpleTestCase):
         self.text = PR_CHECK.read_text(encoding="utf-8")
         self.workflow = yaml.safe_load(self.text)
 
+    def test_git_trusts_the_checkout_before_anything_uses_it(self):
+        """Im Container gehört der Checkout einem anderen Benutzer. Git verweigert ihn ohne diese Freigabe."""
+        steps = self.workflow["jobs"]["backend-tests"]["steps"]
+        self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
+        self.assertEqual(steps[1]["run"], 'git config --global --add safe.directory "$GITHUB_WORKSPACE"')
+
     def test_only_pull_request_trigger_with_read_permissions(self):
         self.assertEqual(set(self.workflow[True]), {"pull_request"})
         self.assertNotRegex(self.text, r"(?m)^\s*pull_request_target\s*:")
@@ -351,7 +357,7 @@ class CommunityFilesTests(SimpleTestCase):
         import json
 
         self.assertEqual(VERSION_FILE, REPO_ROOT / "backend" / "VERSION")
-        self.assertEqual(APP_VERSION, "1.2.0")
+        self.assertEqual(APP_VERSION, "1.2.1")
         package = json.loads(self._read("frontend/package.json"))
         lock = json.loads(self._read("frontend/package-lock.json"))
         self.assertEqual(package["version"], APP_VERSION)

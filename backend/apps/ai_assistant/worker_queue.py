@@ -205,6 +205,8 @@ def recover_context(run):
             read_only=read_only, sync_base=kwargs.get("sync_base"),
         ),
         "worktree_path": (run.worktree_path or "") if in_worktree else "",
+        # Auch wenn sich der Pfad nicht mehr ermitteln lässt, braucht die Prüfung ihren Commit.
+        "check_checkout": bool(use_repo and is_check_task(task)),
     }
     if run.worker_id and use_repo:
         try:
@@ -357,9 +359,13 @@ def _direct_target(
                 worker_selection.agent_missing_message(agent, [current], bound=True),
             )
         return current  # Ein abgelehnter Worker nennt beim Aufruf seinen Grund.
-    required = ({worker_selection.required_capability(cli, task, purpose)} - {""} if cli else set()) | set(needs)
-    if cli and cli != "verify" and is_check_task(task):
-        required.add("read_only")
+    required = set(needs)
+    if cli:
+        required |= worker_selection.required_for(worker_selection.required_capability(cli, task, purpose), None)
+        if cli != "verify" and is_check_task(task):
+            required |= worker_selection.required_for("", task)
+            if reason := worker_selection.cannot_read(allowed, required):
+                raise worker_selection.NoSuitableWorker(reason)
     accepting = [
         worker for worker in allowed if worker.accepts_run() and usable(worker) and not lacks(worker)
         and (worker.status_checked_at is None or required.issubset(worker.capabilities))
@@ -540,6 +546,7 @@ def open_work(workers):
     )
     for entry in waiting.select_related("run__task").only(
         "project_id", "worker_id", "worker_bound", "required_capability", "required_agent", "run__task__task_kind",
+        "run__resume_context",
     ):
         if entry.worker_id:
             own.add(entry.worker_id)
@@ -664,7 +671,9 @@ def _dispatch():
             worker_id = None
         claimed = AgentExecutionRun.objects.filter(pk=run.pk, status="PENDING", started_at__isnull=True).update(
             worker_id=worker_id, poll_heartbeat_at=now,
-            **({"summary": ASSIGNED_SUMMARY} if entry.held_at or worker_selection.AGENT_REMEDY in run.summary else {}),
+            **({"summary": ASSIGNED_SUMMARY} if entry.held_at or any(
+                remedy in run.summary for remedy in (worker_selection.AGENT_REMEDY, worker_selection.READ_REMEDY)
+            ) else {}),
         )
         if not claimed:
             continue

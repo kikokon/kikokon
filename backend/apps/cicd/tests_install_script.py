@@ -40,6 +40,7 @@ def connect(**given):
 
 FAKE_DOCKER = r"""#!/bin/sh
 echo "$*" >> "$FAKE/aufrufe"
+drop() { sed "/$1/d" "$2" > "$2.tmp" && mv "$2.tmp" "$2"; }
 case "$*" in
   "compose version --short") [ -e "$FAKE/ohne-compose" ] && exit 1; cat "$FAKE/version" ;;
   "volume ls"*) [ -e "$FAKE/kein-dienst" ] && exit 1; cat "$FAKE/volumes" ;;
@@ -52,8 +53,8 @@ case "$*" in
     [ -e "$FAKE/postgres-start" ] && exit 1; exit 0 ;;
   "exec kikokon-postgres pg_isready "*) [ -e "$FAKE/postgres-ungesund" ] && exit 1; exit 0 ;;
   "exec -i kikokon-postgres psql "*) cat >> "$FAKE/sql"; [ -e "$FAKE/postgres-sql" ] && exit 3; exit 0 ;;
-  "rm -f -v kikokon-postgres") sed -i /kikokon-postgres/d "$FAKE/container" ;;
-  "volume rm kikokon_pgdata") sed -i /kikokon_pgdata/d "$FAKE/volumes" ;;
+  "rm -f -v kikokon-postgres") drop kikokon-postgres "$FAKE/container" ;;
+  "volume rm kikokon_pgdata") drop kikokon_pgdata "$FAKE/volumes" ;;
   "run --rm -i --entrypoint python "*)
     cat >> "$FAKE/pruefung"
     [ -e "$FAKE/datenbank" ] && { echo "Keine Verbindung: timeout" >&2; exit 1; }
@@ -73,8 +74,8 @@ case "$*" in
     [ -e "$FAKE/forgejo-token" ] && exit 1; cat "$FAKE/token" ;;
   "exec -i kikokon-forgejo curl "*)
     cat > "$FAKE/api-eingabe"; [ -e "$FAKE/forgejo-organisation" ] && exit 22; exit 0 ;;
-  "rm -f -v kikokon-forgejo") sed -i /kikokon-forgejo/d "$FAKE/container" ;;
-  "volume rm kikokon_forgejo") sed -i /kikokon_forgejo/d "$FAKE/volumes" ;;
+  "rm -f -v kikokon-forgejo") drop kikokon-forgejo "$FAKE/container" ;;
+  "volume rm kikokon_forgejo") drop kikokon_forgejo "$FAKE/volumes" ;;
   *" up -d"*)
     env > "$FAKE/umgebung"
     echo kikokon_data >> "$FAKE/volumes"; echo kikokon-backend >> "$FAKE/container"

@@ -40,6 +40,8 @@ class StreamJsonParserTests(unittest.TestCase):
     def setUp(self):
         self.agent = _load()
         self.agent._tw_preview_routes = None
+        # Websperre von agy und gemini: tests_worker_command_guard
+        self.agent.ensure_agy_guard_hook = self.agent.gemini_read_only_args = lambda *_: []
 
     def test_claude_spec_uses_stream_json_verbose_and_keeps_guard(self):
         spec = self.agent.build_cli_spec({"cli": "claude", "prompt": "Hallo"})

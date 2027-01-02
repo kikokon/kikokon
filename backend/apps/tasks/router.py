@@ -1300,7 +1300,10 @@ def analyze_task_overlap(
         extra = {PENDING_KEY: _pending(task, actor)}
     if AgentExecutionRun.objects.filter(task=task, status="PENDING").exists():
         raise HttpError(409, "Für diesen Task läuft bereits ein KI-Lauf.")
-    start_analysis(task, actor=actor, profile=worker_profile, fixed_profile=fixed, extra=extra)
+    try:
+        start_analysis(task, actor=actor, profile=worker_profile, fixed_profile=fixed, extra=extra)
+    except AnalysisProfileError as exc:
+        raise HttpError(409, str(exc)) from exc
     return overlap_state(task, with_worktrees=False)
 
 

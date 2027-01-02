@@ -18,8 +18,13 @@ use crate::{context, procs};
 
 const MODELS: [(&str, &str); 3] =
     [("opus", "Opus (neuestes)"), ("sonnet", "Sonnet (neuestes)"), ("haiku", "Haiku (neuestes)")];
-const READING: &str = "Read,Glob,Grep,WebFetch,WebSearch,Task";
+/// Nur-Lese-Läufe: kein Web und keine Unteragenten, damit Inhalte eines geprüften Repos nirgends hingelangen
+const READING: &str = "Read,Glob,Grep";
+/// Im schreibenden Lauf ohne Rückfrage erlaubt. Edit und Write fehlen: Sie gelten nur im Worktree und hinter --add-dir.
+const ALLOWED_WRITING: &str = "Read,Glob,Grep,WebFetch,WebSearch,Task,Bash";
 const WRITING: &str = "Read,Glob,Grep,WebFetch,WebSearch,Task,Bash,Edit,Write,NotebookEdit";
+/// Ein Aufruf dieser Werkzeuge in einem Lauf ohne sie ist ein Zwischenfall. Claude Code meldet dafür keine Sperre, nur einen Fehler.
+const LOCKED: [&str; 4] = ["WebFetch", "WebSearch", "Task", "Agent"];
 /// Grenze für `CLAUDE.md`; der Text geht in jeden Auftrag ein
 const MAX_NOTES: usize = 64 << 10;
 /// So weit wird sie auf Zugangsdaten geprüft, auch hinter der Kürzung
@@ -99,21 +104,26 @@ pub fn arguments(config: &Config, choice: &Choice, limits: &Limits) -> Vec<Strin
         }
     }
     let guarded = limits.guard["enabled"] != false;
-    let tools = if limits.read_only { READING } else { WRITING };
+    let approved = if limits.read_only { limits.commands } else { &[] };
+    let tools = match () {
+        () if !limits.read_only => WRITING.into(),
+        () if approved.is_empty() => READING.to_string(),
+        () => format!("{READING},Bash"),
+    };
     let mode = match () {
         () if limits.read_only => "dontAsk",
         () if guarded => "acceptEdits",
         () => "bypassPermissions",
     };
-    call.extend(["--tools", tools, "--permission-mode", mode].map(String::from));
+    call.extend(["--tools", &tools, "--permission-mode", mode].map(String::from));
     if mode != "bypassPermissions" {
-        // Edit und Write fehlen hier: Sie gelten nur im Worktree und in den Ordnern hinter --add-dir.
-        let free = if limits.read_only { "" } else { ",Bash" };
-        call.extend(["--allowedTools".into(), format!("{READING}{free}")]);
+        let allowed = if limits.read_only { READING } else { ALLOWED_WRITING };
+        call.extend(["--allowedTools", allowed].map(String::from));
+        call.extend(approved.iter().map(|command| format!("Bash({command})")));
     }
     // Veröffentlichen ist allein Sache des Workers.
     call.extend(["--disallowedTools", "Bash(git push *)"].map(String::from));
-    if guarded {
+    if guarded || !approved.is_empty() {
         call.extend(FORBIDDEN_PROGRAMS.iter().map(|program| format!("Bash({program} *)")));
     }
     call.push("--add-dir".into());
@@ -221,10 +231,15 @@ impl Quota {
     }
 }
 
+/// Nummer eines Aufrufs. Ohne Nummer gehört nichts zusammen, und die Zahl 1 ist nicht der Text "1".
+fn number(id: &Value) -> Option<String> {
+    (!id.is_null()).then(|| id.to_string())
+}
+
 /// Liest die Ereignisse von `--output-format stream-json`; Unbekanntes wird übergangen.
 pub fn transcript(lines: impl Iterator<Item = String>) -> Transcript {
     let mut result = Transcript::default();
-    let mut commands: HashMap<String, String> = HashMap::new();
+    let mut calls: HashMap<String, (String, String)> = HashMap::new();
     let mut reset = None;
     for line in lines {
         let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
@@ -233,7 +248,8 @@ pub fn transcript(lines: impl Iterator<Item = String>) -> Transcript {
             ("system", "init") => result.model = event["model"].as_str().map(String::from),
             ("system", "api_retry") => result.retrying = format!("HTTP {}: {}", event["error_status"], field("error")),
             ("system", "permission_denied") => {
-                let command = commands.get(field("tool_use_id")).map_or("", String::as_str);
+                let call = number(&event["tool_use_id"]).and_then(|number| calls.get(&number));
+                let command = call.map_or("", |(_, command)| command);
                 if result.incidents.len() < 50 {
                     result.incidents.push(incident(field("message"), field("tool_name"), command, &Value::Null));
                 }
@@ -260,7 +276,22 @@ pub fn transcript(lines: impl Iterator<Item = String>) -> Transcript {
                         let command = keys.iter().find_map(|key| input[key].as_str()).unwrap_or_default();
                         let command = procs::head(command, 500).to_string();
                         result.progress.push_str(&format!("\n[{tool}] {command}"));
-                        commands.insert(part["id"].as_str().unwrap_or_default().into(), command);
+                        if let Some(number) = number(&part["id"]) {
+                            calls.insert(number, (tool.into(), command));
+                        }
+                    }
+                }
+            }
+            ("user", _) => {
+                for part in event["message"]["content"].as_array().into_iter().flatten() {
+                    let call = number(&part["tool_use_id"]).and_then(|number| calls.get(&number));
+                    let Some((tool, command)) = call else { continue };
+                    let missing = part["is_error"] == true
+                        && LOCKED.contains(&tool.as_str())
+                        && part["content"].to_string().contains(&format!("No such tool available: {tool}"));
+                    if missing && result.incidents.len() < 50 {
+                        let reason = format!("{tool} ist in diesem Lauf gesperrt.");
+                        result.incidents.push(incident(&reason, tool, command, &Value::Null));
                     }
                 }
             }
@@ -295,6 +326,23 @@ fn wait(until: i64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let minutes = until.cast_unsigned().saturating_sub(now).div_ceil(60).max(1);
     format!("{}h {}m", minutes / 60, minutes % 60)
+}
+
+#[test]
+fn events_only_belong_together_by_a_real_number() {
+    let missed = |call: Value, answer: Value| {
+        let call = json!({"type": "tool_use", "name": "WebFetch", "id": call, "input": {"url": "x"}});
+        let text = "No such tool available: WebFetch";
+        let answer = json!({"type": "tool_result", "is_error": true, "tool_use_id": answer, "content": text});
+        let events = [("assistant", call), ("user", answer)];
+        let lines = events.map(|(kind, part)| json!({"type": kind, "message": {"content": [part]}}).to_string());
+        transcript(lines.into_iter()).incidents.len()
+    };
+    assert_eq!(missed(json!("a"), json!("a")), 1);
+    assert_eq!(missed(json!(0), json!(0)), 1);
+    assert_eq!(missed(json!(1), json!("1")), 0);
+    assert_eq!(missed(json!(1), json!(2)), 0);
+    assert_eq!(missed(Value::Null, Value::Null), 0);
 }
 
 #[test]

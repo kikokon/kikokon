@@ -836,6 +836,21 @@ export interface ReleaseAssignTasksResult extends ProjectRelease {
   removed_task_keys: string[];
 }
 
+/** Projekt oder Anwendung, zu der ein Release gehört */
+export interface ReleaseOwner {
+  kind: 'project' | 'application';
+  id: string;
+}
+
+export interface ReleaseSemverPreview {
+  current_highest: string;
+  next_patch: string;
+  next_minor: string;
+  next_major: string;
+  /** Version im Code des Stands, der auf Prod ginge; leer ohne Versionsdatei */
+  code_version: string;
+}
+
 export interface ProjectRelease {
   id: string;
   project_id?: string | null;
@@ -865,6 +880,8 @@ export interface ProjectRelease {
   history_captured_at?: string | null;
   history_generation_status?: ReleaseArtifactsGenerationStatus;
   git_tag: string;
+  /** Wer den Promote ohne Versionsnummer bestätigt hat */
+  unnumbered_promote_by?: string;
   deployed_test_at?: string | null;
   deployed_prod_at?: string | null;
   /** Commit, der mit diesem Release auf Prod läuft (Basis für einen Hotfix). */
@@ -1464,7 +1481,7 @@ export interface ManagedWorker extends Omit<WorkerSettingsInput, 'token'> {
   /** null: noch nicht geprüft */
   reachable: boolean | null;
   /** Agenten, zu denen sich der Worker geäußert hat. Fehlt einer, ist unbekannt, ob er installiert ist (TW-819). */
-  agents?: { label: string; installed: boolean }[];
+  agents?: { label: string; installed: boolean | null }[];
   capabilities: string[];
   cached_models: Record<string, { id: string; label: string }[]>;
 }
@@ -1481,7 +1498,7 @@ export interface WorkerStatus {
   /** Dauerhaft laufender Worker, den der Hintergrundtakt noch nie abgefragt hat. */
   not_checked?: boolean;
   status_detail?: string;
-  /** null = unbekannt (bei dauerhaft laufenden Workern nicht gespeichert). */
+  /** null = unbekannt (nicht gemeldet oder nicht gespeichert). */
   cpu_temp_c: number | null;
   idle_minutes: number | null;
   idle_threshold_minutes: number | null;

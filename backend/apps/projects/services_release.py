@@ -8,6 +8,7 @@ from django.utils import timezone
 from ninja.errors import HttpError
 
 from apps.projects.models import ProjectRelease, ProjectStage
+from apps.projects.release_numbers import check_edit
 from apps.projects.schemas import ProjectReleaseUpdateIn, ReleaseAssignTasksIn, ReleaseOrderIn
 from apps.projects.short_links import remember_draft_version
 from apps.tasks.models import Task
@@ -43,6 +44,8 @@ def update_release_metadata(release: ProjectRelease, payload: ProjectReleaseUpda
         updates_info = []
     if "base_release_id" in updates:
         validate_base_release_id(updates["base_release_id"], current_release_id=release.id)
+
+    check_edit(release, updates)
 
     nullable_fields = {"order", "target_date", "base_release_id"}
     changed_fields = ["updated_at", *updates_info]

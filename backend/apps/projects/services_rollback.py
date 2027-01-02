@@ -154,7 +154,7 @@ def image_exists(tag: str) -> Optional[bool]:
     namespace = (getattr(settings, "REGISTRY_NAMESPACE", "") or "").strip().strip("/")
     if not base or not namespace:
         return None
-    token = getattr(settings, "REGISTRY_TOKEN", "") or getattr(settings, "FORGEJO_API_TOKEN", "")
+    token = getattr(settings, "REGISTRY_TOKEN", "")
     username = getattr(settings, "REGISTRY_USERNAME", "") or namespace
     try:
         for image in self_images():

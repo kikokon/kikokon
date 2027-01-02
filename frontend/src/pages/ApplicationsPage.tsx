@@ -7,6 +7,7 @@ import { Dropdown } from 'primereact/dropdown';
 import { IconField } from 'primereact/iconfield';
 import { InputIcon } from 'primereact/inputicon';
 import { InputText } from 'primereact/inputtext';
+import RepoPathField, { repoPathError } from '../components/RepoPathField';
 import { InputTextarea } from 'primereact/inputtextarea';
 import { Message } from 'primereact/message';
 import { Checkbox } from 'primereact/checkbox';
@@ -17,6 +18,7 @@ import { ReleasePlanModal } from '../components/ReleasePlanModal';
 import { EapBuildFields } from '../components/EapBuildFields';
 import { ShortKeyField } from '../components/ShortKeyField';
 import { StageDeployKindDialog } from '../components/StageDeployKindDialog';
+import { PromoteNumberCheck } from '../components/PromoteNumberCheck';
 import { PreviewSharesButton } from '../components/PreviewSharesButton';
 import { StageDummyModeFields } from '../components/StageDummyModeFields';
 import {
@@ -74,6 +76,7 @@ import { TargetPipelineStatus } from '../components/TargetPipelineStatus';
 import { MainBuildStatusPanel } from '../components/MainBuildStatusPanel';
 import SbomComponentsDialog from '../components/SbomComponentsDialog';
 import { MobileTableSortBar, type MobileSortOption } from '../components/MobileTableSortBar';
+import { lacksVersionNumber, promoteCheckKey, wasOnProd } from '../utils/releaseVersion';
 import { normalizeSort, type SortOrderValue } from '../utils/tableSort';
 
 const CATALOG_SORT_OPTIONS: MobileSortOption[] = [
@@ -171,6 +174,10 @@ export const ApplicationsPage: React.FC = () => {
   const [depsLoadingId, setDepsLoadingId] = useState<string | null>(null);
   const [deployingStageId, setDeployingStageId] = useState<string | null>(null);
   const [deployingReleaseId, setDeployingReleaseId] = useState<string | null>(null);
+  // Promote eines Entwurfs: fragt zuerst nach der Versionsnummer.
+  const [promote, setPromote] = useState<{ app: Application; rel: ProjectRelease; stages: ProjectStage[] } | null>(null);
+  const [withoutVersion, setWithoutVersion] = useState(false);
+  const [versionChecked, setVersionChecked] = useState('');
   const [draftingReleaseId, setDraftingReleaseId] = useState<string | null>(null);
   const [selectedStageForRelease, setSelectedStageForRelease] = useState<Record<string, string>>({});
 
@@ -220,6 +227,7 @@ export const ApplicationsPage: React.FC = () => {
   const [formTechnicalOwner, setFormTechnicalOwner] = useState('');
   const [formGitUrl, setFormGitUrl] = useState('');
   const [formRepoPath, setFormRepoPath] = useState('');
+  const [pathError, setPathError] = useState('');
   const [eapBuild, setEapBuild] = useState<EapBuild | null>(null);
   const [formHandbookUrl, setFormHandbookUrl] = useState('');
   const [formExternalId, setFormExternalId] = useState('');
@@ -403,6 +411,7 @@ export const ApplicationsPage: React.FC = () => {
     setFormTechnicalOwner('');
     setFormGitUrl('');
     setFormRepoPath('');
+    setPathError('');
     setEapBuild(null);
     setFormHandbookUrl('');
     setFormExternalId('');
@@ -426,6 +435,7 @@ export const ApplicationsPage: React.FC = () => {
     setFormTechnicalOwner(app.technical_owner || '');
     setFormGitUrl(app.git_url || '');
     setFormRepoPath(app.repo_path || '');
+    setPathError('');
     setEapBuild(app.eap_build ?? null);
     setFormHandbookUrl(app.handbook_url || '');
     setFormExternalId(app.external_id || '');
@@ -479,7 +489,9 @@ export const ApplicationsPage: React.FC = () => {
       await loadApplications();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Speichern fehlgeschlagen.';
-      notify.error(msg, 'Anwendung nicht gespeichert');
+      const invalid = repoPathError(err);
+      setPathError(invalid);
+      if (!invalid) notify.error(msg, 'Anwendung nicht gespeichert');
     } finally {
       setSavingApp(false);
     }
@@ -767,15 +779,24 @@ export const ApplicationsPage: React.FC = () => {
     }
   };
 
-  const handleDeployRelease = async (app: Application, rel: ProjectRelease, stages: ProjectStage[]) => {
+  const handleDeployRelease = async (app: Application, rel: ProjectRelease, stages: ProjectStage[], confirmed = false) => {
     const targetStageId = selectedStageForRelease[rel.id] || stages[0]?.id || '';
     if (!targetStageId) {
       notify.warn('Bitte zuerst eine Ziel-Stage für diese Anwendung anlegen.', 'Release-Deploy');
       return;
     }
+    const isProd = stages.find((stage) => stage.id === targetStageId)?.role === 'PROD';
+    // Vor dem ersten Promote auf Prod: fehlende Nummer vergeben, abweichende Version im Code nennen.
+    if (isProd && !(lacksVersionNumber(rel.version) ? wasOnProd(rel) : rel.deployed_prod_at) && !confirmed) {
+      setWithoutVersion(false);
+      setPromote({ app, rel, stages });
+      return;
+    }
     setDeployingReleaseId(rel.id);
     try {
-      const res = await api.deployApplicationRelease(app.id, rel.id, targetStageId, false);
+      const res = confirmed && lacksVersionNumber(rel.version)
+        ? await api.deployApplicationRelease(app.id, rel.id, targetStageId, false, { withoutVersion: true })
+        : await api.deployApplicationRelease(app.id, rel.id, targetStageId, false);
       if (res.success) {
         notify.success(res.message, `Release ${rel.version}`);
       } else {
@@ -1329,6 +1350,8 @@ export const ApplicationsPage: React.FC = () => {
       </div>
     );
   };
+
+  const promoteStageId = promote ? selectedStageForRelease[promote.rel.id] || promote.stages[0]?.id || '' : '';
 
   return (
     <div className="flex flex-column gap-3 pb-4">
@@ -1907,12 +1930,15 @@ export const ApplicationsPage: React.FC = () => {
               <label htmlFor="app-repo-path" className="block text-xs font-bold mb-1">
                 Lokaler Repo-Pfad Worker (optional)
               </label>
-              <InputText
+              <RepoPathField
                 id="app-repo-path"
                 value={formRepoPath}
-                onChange={(e) => setFormRepoPath(e.target.value)}
+                error={pathError}
+                onChange={(value) => {
+                  setPathError('');
+                  setFormRepoPath(value);
+                }}
                 placeholder="z. B. /srv/repos/beispiel-app"
-                className="w-full p-inputtext-sm"
               />
             </div>
           </div>
@@ -2338,6 +2364,46 @@ export const ApplicationsPage: React.FC = () => {
             <Button type="submit" size="small" icon="pi pi-check" label="Release anlegen" loading={savingRelease} />
           </div>
         </form>
+      </Dialog>
+
+      <Dialog
+        header={promote ? `Release ${promote.rel.version} auf Prod ausrollen` : ''}
+        visible={Boolean(promote)}
+        onHide={() => setPromote(null)}
+        modal
+        style={{ width: '640px', maxWidth: '94vw' }}
+        footer={promote && (
+          <div className="flex justify-content-end gap-2">
+            <Button type="button" text severity="secondary" label="Abbrechen" onClick={() => setPromote(null)} />
+            <Button
+              type="button"
+              label="Jetzt promoten"
+              disabled={lacksVersionNumber(promote.rel.version) ? !withoutVersion : versionChecked !== promoteCheckKey(promote.rel, promoteStageId)}
+              onClick={() => {
+                setPromote(null);
+                void handleDeployRelease(promote.app, promote.rel, promote.stages, true);
+              }}
+            />
+          </div>
+        )}
+      >
+        {promote && (
+          <PromoteNumberCheck
+            owner={{ kind: 'application', id: promote.app.id }}
+            release={promote.rel}
+            stageId={promoteStageId}
+            onChecked={setVersionChecked}
+            withoutVersion={withoutVersion}
+            onWithoutVersion={setWithoutVersion}
+            onAssigned={(updated) => {
+              setPromote({ ...promote, rel: updated });
+              setReleasesByAppId((prev) => ({
+                ...prev,
+                [promote.app.id]: (prev[promote.app.id] || []).map((rel) => (rel.id === updated.id ? updated : rel)),
+              }));
+            }}
+          />
+        )}
       </Dialog>
     </div>
   );

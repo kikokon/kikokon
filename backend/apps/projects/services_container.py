@@ -874,14 +874,16 @@ def _scope_stages(release, *, dummy_off_only: bool = False):
     return stages.filter(pk__in=target_stage_ids(release, stages))
 
 
-def tested_image(release) -> Dict[str, Any]:
+def tested_image(release, *, expire: bool = True) -> Dict[str, Any]:
     """Genau der Digest, der für dieses Release auf einer Container-Teststage zuletzt lief und grün getestet wurde.
 
     Rückgabe {"image_ref", "commit", "job"} oder {"reason"}. Ein grüner Lauf für einen älteren Digest genügt nicht:
     maßgeblich ist der jüngste abgeschlossene Lauf, und die Teststage muss diesen Digest noch immer fahren.
     Vorschau-Stages (dummy_mode != 'off') und Läufe mit aktiven Dummy-Schaltern qualifizieren Prod nicht.
+    `expire=False` ändert nichts, für reine Anzeigen.
     """
-    expire_stale()
+    if expire:
+        expire_stale()
     stages = _scope_stages(release, dummy_off_only=True)
     last = (ContainerJob.objects.filter(release=release, kind__in=("DEPLOY", "ROLLBACK"), stage__in=stages)
             .exclude(status="RUNNING").order_by("-created_at").first())

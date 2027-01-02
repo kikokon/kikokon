@@ -85,7 +85,7 @@ class ReleaseMetadataTests(TestCase):
                                                     name="Test")
                 deployment = ReleaseStageDeployment.objects.create(release=release, stage=stage, deployed_image="test:1")
                 test_body = self._put(url, {"status": "DEPLOYED_TEST"})
-                prod_body = self._put(url, {"status": "DEPLOYED_PROD", "prod_commit_sha": "f" * 40})
+                prod_body = self._put(url, {"version": "v1.0.0", "status": "DEPLOYED_PROD", "prod_commit_sha": "f" * 40})
                 self.assertIsNotNone(test_body["deployed_test_at"])
                 self.assertIsNotNone(prod_body["deployed_prod_at"])
                 self.assertEqual(prod_body["deployed_test_at"], test_body["deployed_test_at"])

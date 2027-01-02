@@ -23,8 +23,8 @@ class LiteLLMService:
     def __init__(self, user_token: Optional[str] = None):
         base_url = default_target("litellm_base_url")
         approvals = {}
-        default_model = os.getenv("LITELLM_DEFAULT_MODEL", "bedrock/anthropic.claude-3-5-sonnet")
-        audit_model = os.getenv("LITELLM_AUDIT_MODEL", default_model)
+        default_model = os.getenv("LITELLM_DEFAULT_MODEL") or "bedrock/anthropic.claude-3-5-sonnet"
+        audit_model = os.getenv("LITELLM_AUDIT_MODEL") or default_model
         try:
             from apps.system_settings.models import SystemSettings
             cfg = SystemSettings.get_solo()

@@ -418,7 +418,7 @@ def _rebind(original, branch, head, actor):
         run.pk, "INFO", "Neubeginn auf anderem Worker",
         f"{actor} hat den Neubeginn auf {target.name} ab Commit {head} veranlasst.",
         worker_id=target.pk, worktree_path=None, resume_context={
-            key: run.resume_context.get(key) for key in ("timeout_sec", "implementation_run", "rework_of")
+            key: run.resume_context.get(key) for key in ("timeout_sec", "implementation_run", "rework_of", "read_only")
             if key in run.resume_context
         },
     )

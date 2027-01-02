@@ -388,7 +388,7 @@ def _trigger_ai_response(user_comment: Comment, task, thread, mentions: List[str
     )
     context_prompt = "\n\n".join(context_parts)
 
-    ai_provider = os.getenv("AI_PROVIDER", "auto").lower()
+    ai_provider = (os.getenv("AI_PROVIDER") or "auto").lower()
     run_failed = False
     try:
         from apps.system_settings.models import SystemSettings
@@ -404,9 +404,9 @@ def _trigger_ai_response(user_comment: Comment, task, thread, mentions: List[str
         if (gateway_mentioned or (ai_provider == "litellm" and worker_profile is None)) and litellm.is_configured():
             target_model = None
             if 'bedrock' in mentions:
-                target_model = os.getenv("LITELLM_BEDROCK_MODEL", "bedrock/anthropic.claude-3-5-sonnet")
+                target_model = os.getenv("LITELLM_BEDROCK_MODEL") or "bedrock/anthropic.claude-3-5-sonnet"
             elif 'azure' in mentions:
-                target_model = os.getenv("LITELLM_AZURE_MODEL", "azure/gpt-4o")
+                target_model = os.getenv("LITELLM_AZURE_MODEL") or "azure/gpt-4o"
 
             messages = [
                 {"role": "system", "content": "Du bist der intelligente Software-Architektur- und Support-Assistent in KIKokon Enterprise."},

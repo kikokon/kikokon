@@ -606,6 +606,8 @@ class ProjectRelease(models.Model):
     # TW-418: nachträgliche KI-Erzeugung von Bericht und Diagramm (Verweis auf den KI-Lauf, später Ergebnis oder Fehler)
     history_generation = models.JSONField(default=dict, blank=True, verbose_name="KI-Erzeugung Release-Artefakte")
     git_tag = models.CharField(max_length=100, blank=True, default="", verbose_name="Git-Tag")
+    unnumbered_promote_by = models.CharField(
+        max_length=150, blank=True, default="", db_default="", verbose_name="Promote ohne Versionsnummer bestätigt von")
     forgejo_milestone_id = models.PositiveIntegerField(null=True, blank=True, verbose_name="Forgejo Milestone-ID")
     deployed_test_at = models.DateTimeField(null=True, blank=True)
     deployed_prod_at = models.DateTimeField(null=True, blank=True)

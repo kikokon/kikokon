@@ -48,6 +48,11 @@ for line in prompt.splitlines():
     elif word == "GESPERRT":
         event("assistant", message={"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": rest}}]}, parent_tool_use_id=None)
         event("system", subtype="permission_denied", tool_name="Bash", tool_use_id="t1", message="Permission to use Bash has been denied.")
+    elif word == "FEHLT":  # Werkzeug, das dieser Lauf nicht hat
+        tool, _, url = rest.partition(" ")
+        event("assistant", message={"content": [{"type": "tool_use", "id": "t2", "name": tool, "input": {"url": url}}]}, parent_tool_use_id=None)
+        text = f"<tool_use_error>Error: No such tool available: {tool}. {tool} is disabled for this session, in subagents as well as here.</tool_use_error>"
+        event("user", message={"role": "user", "content": [{"type": "tool_result", "content": text, "is_error": True, "tool_use_id": "t2"}]})
     elif word == "LIMIT":
         event("rate_limit_event", rate_limit_info={"status": "rejected", "resetsAt": int(time.time() + float(rest)), "rateLimitType": "seven_day"})
         text = "You've hit your weekly limit · resets Dec 31, 3pm (UTC)"

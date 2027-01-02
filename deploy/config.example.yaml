@@ -11,7 +11,7 @@
 #
 # Sicherheitshinweis:
 #   Zugangsdaten und Geheimnisse (DJANGO_SECRET_KEY, FORGEJO_API_TOKEN, GITHUB_API_TOKEN, WEBHOOK_SECRET,
-#   WATCHTOWER_API_TOKEN, WORKER_TOKEN, PI_DIAGNOSE_TOKEN, RELEASE_DEPLOY_TOKEN,
+#   WATCHTOWER_API_TOKEN, WORKER_TOKEN, PI_DIAGNOSE_TOKEN, RELEASE_DEPLOY_TOKEN, KIKOKON_METRICS_TOKEN,
 #   REGISTRY_TOKEN, LITELLM_API_KEY, KIKOKON_SECRETS_KEY) gehören NICHT ins Git-Repository, sondern
 #   in geschützte Umgebungsvariablen bzw. Portainer-/OpenShift-Secrets.
 #   Im Profil "organisation" wird der Schlüssel für gespeicherte Zugangsdaten ausschließlich
@@ -106,3 +106,5 @@ CONCEPT_INVENTORY_GIT_URL: ""
 
 # Optionale lesende Host-Diagnose (Token nur über Umgebungsvariable PI_DIAGNOSE_TOKEN)
 PI_DIAGNOSE_URL: ""
+
+# Kennzahlen unter /api/v1/health/operations für eine Überwachung: Lese-Token nur über Umgebungsvariable KIKOKON_METRICS_TOKEN setzen

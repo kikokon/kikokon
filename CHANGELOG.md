@@ -9,6 +9,50 @@ version badge and the release images carry it as `org.opencontainers.image.versi
 
 ## [Unreleased]
 
+## [1.2.1] - 2027-01-02
+
+From this version on, concept chats, help, planning and checks can no longer search the web on the worker. Paste or attach what
+the AI should know from there. Runs that change code are not affected.
+
+### Security
+
+- TW-886: In read-only runs (check tasks, analyses) the AI programs of both workers no longer get web tools, sub-agents or
+  MCP servers. Approved check commands can still use the network. Refused attempts that the worker can see appear as incidents
+  on the run. Claude Code and Codex no longer apply settings from the checked repository in these runs; its `CLAUDE.md` or
+  `AGENTS.md` still counts. If the worker finds that the lock is not possible, the run does not start and names the reason.
+  For `agy` the command guard now also takes effect in writing runs. After a finished run the worker compares whether
+  `agy` asked the guard for every call; otherwise the run counts as failed. Once the worker is updated, it replaces the
+  older hook entry itself.
+- TW-887: "Determine affected files" can no longer change the task's working copy, even if the model tries to write. This also
+  holds after waiting in the queue or a restart. If no suitable worker supports read-only runs, the analysis does not start and
+  names the reason.
+
+### Fixed
+
+- TW-907: The button for promoting a release stays locked until the comparison with the version in the code is finished. Before, it was free
+  for a moment after assigning a version number, and a click at that time could get lost.
+- TW-888: Check tasks on the container worker read the newest commit of the target branch in a folder of their own, and the
+  result names that commit. Clones and other tasks stay untouched. Check tasks only go to workers that support this. A
+  result that does not name its commit no longer counts. Of all commands the container worker runs only the approved check
+  commands, and it refuses a target branch it cannot use instead of reading another one.
+- TW-889: An empty repository path now follows the repository root of the worker, so new projects work on the container worker
+  without editing the path. A relative path or one outside that root is refused with a message at the field. Existing paths
+  stay as they are. Errors in the repository assignment appear as a message instead of HTTP 500.
+- TW-890: The worker status no longer claims that AI programs are installed when the worker has not reported them. Such values
+  are now unknown.
+- TW-896: The Compose templates pass on every setting the backend reads, for example `WORKER_MAC`, `REGISTRY_*`, `CORS_ALLOWED_ORIGINS` and
+  `KIKOKON_METRICS_TOKEN`. Before, such entries had no effect. Empty values count as not set. Watchtower can sign in to a private
+  registry with `REPO_USER` and `REPO_PASS`. The Forgejo token is now only used for the registry of Forgejo itself; a registry at
+  another address needs `REGISTRY_TOKEN`.
+- TW-905: The tests of the install script also run on macOS. External contribution, public pull request 2. The check of pull requests
+  on GitHub no longer fails because of the owner of the checked-out files.
+- TW-895: Before the first promotion of a release without a version number (`DRAFT-…` or another free name) to production, KIKokon asks for one. You can take the next
+  patch, minor or major version or enter your own, also in the release plan. A number must be free and not lower than
+  the highest one deployed, except for hotfixes. The same applies when you create or edit a
+  release. Once deployed to production, a release keeps its number and tag. Going ahead without a number needs a confirmation, which is noted at the release.
+  If the number differs from the version in the code (`backend/VERSION` or `VERSION`), a warning appears. Suggested and assigned
+  numbers are now always the same.
+
 ## [1.2.0] - 2027-01-02
 
 Versions 1.0 and 1.1 were used internally only and never published.

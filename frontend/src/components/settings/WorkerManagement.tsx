@@ -198,10 +198,11 @@ const STATE_ACTIONS: { state: WorkerOperatingState; label: string; from: WorkerO
 ];
 
 const agentsText = ({ agents = [] }: ManagedWorker) => {
-  const names = (installed: boolean) => agents.filter((agent) => agent.installed === installed)
+  const names = (installed: boolean | null) => agents.filter((agent) => agent.installed === installed)
     .map((agent) => agent.label).join(', ');
-  const missing = names(false);
-  return [names(true), missing && `Nicht installiert: ${missing}`].filter(Boolean).join(' · ') || 'Noch nicht gemeldet';
+  const [present, missing, unknown] = [names(true), names(false), names(null)];
+  if (!present && !missing) return 'unbekannt';
+  return [present, missing && `Nicht installiert: ${missing}`, unknown && `Unbekannt: ${unknown}`].filter(Boolean).join(' · ');
 };
 
 function HoldReasons({ worker }: { worker: ManagedWorker }) {

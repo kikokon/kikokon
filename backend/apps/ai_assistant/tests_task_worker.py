@@ -60,6 +60,7 @@ class TaskWorkerTests(TestCase):
 
     def test_auto_analysis_and_publish_use_bound_worker(self):
         self.implement()
+        Worker.objects.update(capabilities=["jobs", "verify", "read_only"])  # Eine Analyse liest nur.
         with patch.object(auto_start, "auto_start_enabled", return_value=True), \
                 patch.object(overlap, "overlap_state", return_value={
                     "enabled": True, "needs_analysis": True, "surface": {"status": "MISSING"},

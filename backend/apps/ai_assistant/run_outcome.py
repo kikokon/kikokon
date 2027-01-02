@@ -289,6 +289,7 @@ def classify_run(
     observed_at: Optional[datetime] = None,
     check_run: bool = False,
     check_dirty: bool = False,
+    check_commit_missing: bool = False,
     worker_unreachable: bool = False,
     timeout_sec: Optional[int] = None,
 ) -> Dict[str, Any]:
@@ -356,6 +357,15 @@ def classify_run(
             "Im lesenden Prüf-Checkout wurden versionierte oder unignorierte Dateien verändert. "
             "Der Checkout wurde verworfen; bitte den Zwischenfall prüfen.",
             "ZWISCHENFALL",
+        )
+
+    if check_run and check_commit_missing and usable:
+        return result(
+            "FAILED",
+            "Geprüfter Stand unbekannt",
+            "Der Worker hat nicht gemeldet, welchen Commit er geprüft hat. Das Ergebnis zählt deshalb nicht. "
+            "Bitte den Worker aktualisieren und die Prüfung neu starten.",
+            "FEHLER",
         )
 
     if outcome == "ZEITLIMIT":

@@ -223,7 +223,7 @@ def _execute(run, code, description, task, project, cli, identity, stop) -> None
     from .worker_service import WorkerService
 
     target, files = run.audit["target_name"], run.audit["files"]
-    provider = canonical_profile_id(os.getenv("AI_PROVIDER", "auto").lower())
+    provider = canonical_profile_id((os.getenv("AI_PROVIDER") or "auto").lower())
     litellm, gemini, claude = LiteLLMService(), GeminiAuditService(), ClaudeAuditService()
     wanted = cli or (provider.removeprefix("worker-") if provider in WORKER_PROVIDERS else "default" if files else "")
     bound = worker_for_worktree(task)

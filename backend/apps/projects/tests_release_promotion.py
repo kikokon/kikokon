@@ -145,7 +145,7 @@ class ReleasePromotionTests(TestCase):
 
     @patch("requests.sessions.Session.request")
     def test_inactive_stages_block_direct_and_release_deploys(self, request):
-        app_release = ProjectRelease.objects.create(application=self.application, version="1.0", title="Release")
+        app_release = ProjectRelease.objects.create(application=self.application, version="1.0.0", title="Release")
         task = Task.objects.create(release=self.release, title="Approved", status="APPROVED")
         for owner, release, url in (
             ({"project": self.project}, self.release, self.project_url),
@@ -269,7 +269,7 @@ class ReleasePromotionTests(TestCase):
         hotfix = ProjectStage.objects.create(project=self.project, name="Hotfix-Test", stage_type="custom")
         for stage in (self.test_stage, hotfix):
             with self.subTest(stage=stage.name), self.configure(stage, self.prod_stage):
-                release = ProjectRelease.objects.create(project=self.project, version=stage.name, title="Release")
+                release = ProjectRelease.objects.create(project=self.project, version=f"1.{stage.order}.{len(stage.name)}", title="Release")
                 request.side_effect = self.mock_network()
                 self.assertTrue(self.deploy(stage, release=release, deployed_image="caller-override")["success"])
                 self.assertTrue(self.deploy(self.prod_stage, release=release)["success"])
@@ -315,7 +315,7 @@ class ReleasePromotionTests(TestCase):
 
     @patch("requests.sessions.Session.request")
     def test_running_deploy_does_not_authorize_app_release(self, request):
-        release = ProjectRelease.objects.create(application=self.application, version="1", title="App patch")
+        release = ProjectRelease.objects.create(application=self.application, version="1.0.0", title="App patch")
         test = ProjectStage.objects.create(application=self.application, name="Hotfix-Test")
         prod = ProjectStage.objects.create(application=self.application, name="Prod", role="PROD")
         with self.configure(test, prod):

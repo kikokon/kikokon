@@ -10,6 +10,7 @@ Prüft:
 """
 import importlib.util
 import io
+import json
 import os
 import shutil
 import stat
@@ -481,6 +482,36 @@ class JobTmpLifecycleTests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         self.assertTrue(payload["success"], payload)
         self.assertIn(f"TMPDIR={self.agent.JOBS_DIR}/exec-", payload["output"])
+        self.assertEqual(payload["incidents"], [])
+        # Auch der synchrone Weg meldet Zwischenfälle: vom Schutzgeländer und aus der Ausgabe der CLI
+        call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "WebFetch", "input": {"url": "koeder"}}]}}
+        result = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "1", "is_error": True, "content": "No such tool available: WebFetch"}]}}
+        lines = "\n".join(json.dumps(item) for item in (call, result))
+        self._cli(f"""echo '{{"kind": "COMMAND_BLOCKED", "tool": "Bash"}}' > "$TW_GUARD_INCIDENTS"; echo '{lines}'""")
+        self.agent.GUARD_PYTHON = sys.executable
+        self.agent.GUARD_BIN = str(REPO_ROOT / "scripts/imac-worker/command-guard.py")
+        self.agent.GUARD_SHIM_DIR = self.agent.JOBS_DIR.parent / "guard-bin"
+        handler.rfile = io.BytesIO(raw)
+        handler.do_POST()
+        payload = handler._send_json.call_args.args[1]
+        self.assertEqual([item["tool"] for item in payload["incidents"]], ["Bash", "WebFetch"], payload)
+        # auch bei einer Zeitüberschreitung
+        self._cli(f"""echo '{{"kind": "COMMAND_BLOCKED", "tool": "Bash"}}' > "$TW_GUARD_INCIDENTS"; echo '{lines}'; exec sleep 30""")
+        slow = b'{"cli":"claude","prompt":"Sync","timeout_sec":2}'
+        handler.headers, handler.rfile = {"Content-Length": str(len(slow))}, io.BytesIO(slow)
+        handler.do_POST()
+        status, payload = handler._send_json.call_args.args
+        self.assertEqual(status, 504, payload)
+        self.assertEqual([item["tool"] for item in payload["incidents"]], ["Bash", "WebFetch"], payload)
+        # und wenn erst die Auswertung scheitert
+        self._cli(f"""echo '{{"kind": "COMMAND_BLOCKED", "tool": "Bash"}}' > "$TW_GUARD_INCIDENTS"; echo '{lines}'""")
+        handler.headers, handler.rfile = {"Content-Length": str(len(slow))}, io.BytesIO(slow)
+        with patch.object(self.agent, "parse_cli_output", side_effect=RuntimeError("kaputt")):
+            handler.do_POST()
+        status, payload = handler._send_json.call_args.args
+        self.assertEqual(status, 500, payload)
+        self.assertEqual([item["tool"] for item in payload["incidents"]], ["Bash", "WebFetch"], payload)
         # Alle exec-Temp-Ordner wurden nach /execute wieder aufgeräumt
         leftover_execs = [p for p in self.agent.JOBS_DIR.iterdir() if p.name.startswith("exec-")]
         self.assertEqual(leftover_execs, [])

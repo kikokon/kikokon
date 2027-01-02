@@ -19,6 +19,7 @@ from .design_import import (
     parse_design_bundle,
 )
 from .models_applications import Application, DesignGuide, ImplementationTemplate
+from .repo_paths import resolve_repo_path
 from .schemas_design import (
     DesignBundleImportIn,
     DesignBundleImportOut,
@@ -384,8 +385,6 @@ def list_implementation_templates(
 @allow_roles(ROLES_PO_ARCH_ADMIN)
 def create_implementation_template(request, payload: ImplementationTemplateIn):
     """Neue Umsetzungsvorlage anlegen."""
-    from .router import _derive_default_repo_path
-
     clean_name = payload.name.strip()
     if not clean_name:
         raise HttpError(400, "Der Name der Umsetzungsvorlage darf nicht leer sein.")
@@ -397,7 +396,7 @@ def create_implementation_template(request, payload: ImplementationTemplateIn):
     pinned_commit = _clean_pinned_commit(payload.pinned_commit, payload.status)
     skill_id = _validate_skill_id(payload.skill_id)
     git_url = (payload.git_url or "").strip()
-    repo_path = _derive_default_repo_path(clean_name, git_url, payload.repo_path) or ""
+    repo_path = resolve_repo_path(clean_name, git_url, payload.repo_path) or ""
 
     try:
         tpl = ImplementationTemplate.objects.create(
@@ -431,8 +430,6 @@ def get_implementation_template(request, template_id: UUID):
 @allow_roles(ROLES_PO_ARCH_ADMIN)
 def update_implementation_template(request, template_id: UUID, payload: ImplementationTemplateUpdateIn):
     """Umsetzungsvorlage aktualisieren."""
-    from .router import _derive_default_repo_path
-
     tpl = get_object_or_404(ImplementationTemplate.objects.select_related("design_guide"), id=template_id)
     updates = payload.model_dump(exclude_unset=True)
 
@@ -453,6 +450,7 @@ def update_implementation_template(request, template_id: UUID, payload: Implemen
         tpl.technology = updates["technology"].strip()
     if "git_url" in updates and updates["git_url"] is not None:
         tpl.git_url = updates["git_url"].strip()
+    old_path = tpl.repo_path
     if "repo_path" in updates and updates["repo_path"] is not None:
         tpl.repo_path = updates["repo_path"].strip()
     if "template_path" in updates and updates["template_path"] is not None:
@@ -466,7 +464,7 @@ def update_implementation_template(request, template_id: UUID, payload: Implemen
     target_commit = updates["pinned_commit"] if "pinned_commit" in updates else tpl.pinned_commit
     tpl.pinned_commit = _clean_pinned_commit(target_commit, target_status)
     tpl.status = target_status
-    tpl.repo_path = _derive_default_repo_path(tpl.name, tpl.git_url, tpl.repo_path) or ""
+    tpl.repo_path = resolve_repo_path(tpl.name, tpl.git_url, tpl.repo_path, current=old_path) or ""
 
     tpl.save()
     return _serialize_template(tpl)

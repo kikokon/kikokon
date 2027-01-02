@@ -163,7 +163,7 @@ describe('ProjectsPage Anwendungs-Verknüpfung (TW-84)', () => {
     apiMock.getProject.mockResolvedValue(SAMPLE_PROJECTS[0]);
     apiMock.getTasks.mockResolvedValue([task]);
     apiMock.getProjectReleases.mockResolvedValue([]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
 
     render(
       <PrimeReactProvider>
@@ -183,7 +183,7 @@ describe('ProjectsPage Anwendungs-Verknüpfung (TW-84)', () => {
     const rel = (id: string, title: string) => ({ id, title, version: id, status: 'PLANNED', release_notes_user: `Bericht ${id}`, created_at: '2026-12-02T10:00:00Z', tasks: [], tasks_total: 0, tasks_merged: 0 });
     apiMock.getTasks.mockResolvedValue([]);
     apiMock.getProjectReleases.mockResolvedValue([rel('DRAFT-1', 'Erstes'), rel('DRAFT-2', 'Zweites')]);
-    apiMock.getReleaseSemverPreview.mockResolvedValue(null);
+    apiMock.getReleaseSemverPreview.mockResolvedValue({ current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '' });
     render(
       <PrimeReactProvider>
         <MemoryRouter initialEntries={['/projects?project=proj-plain&release=DRAFT-2']}>
@@ -206,6 +206,26 @@ describe('ProjectsPage Anwendungs-Verknüpfung (TW-84)', () => {
     fireEvent.change(screen.getByLabelText('Kürzel'), { target: { value: 'kasse' } });
     fireEvent.click(screen.getByRole('button', { name: 'Anlegen' }));
     await waitFor(() => expect(apiMock.createProject).toHaveBeenCalledWith(expect.objectContaining({ short_key: 'KASSE' })));
+  });
+
+  it('zeigt einen unpassenden Repo-Pfad am Feld statt als Hinweis am Rand (TW-889)', async () => {
+    apiMock.createProject.mockRejectedValueOnce(
+      Object.assign(new Error('API Fehler (422)'), { code: 'repo_path_invalid', detail: 'Der Repo-Pfad muss absolut sein.' })
+    );
+    render(
+      <PrimeReactProvider>
+        <MemoryRouter><ProjectsPage /></MemoryRouter>
+      </PrimeReactProvider>
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Neues Projekt/ }));
+    fireEvent.change(await screen.findByPlaceholderText('z. B. Transkription POC'), { target: { value: 'Kasse' } });
+    const field = screen.getByLabelText('Lokaler Repo-Pfad (Worker)');
+    fireEvent.change(field, { target: { value: 'kasse' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Anlegen' }));
+    expect(await screen.findByText('Der Repo-Pfad muss absolut sein.')).toBeInTheDocument();
+    expect(notifyMock.error).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '/srv/repos/kasse' } });
+    expect(screen.queryByText('Der Repo-Pfad muss absolut sein.')).not.toBeInTheDocument();
   });
 
   it('zeigt im Releaseplan die effektive Ziel-Anwendung einer Task-Übergabe', async () => {

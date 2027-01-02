@@ -80,6 +80,8 @@ impl App {
             "cancel",
             "worktree_sync",
             "context_files",
+            "keep_head",
+            "check_checkout",
         ];
         if self.opencode.is_some() {
             capabilities.push("opencode");

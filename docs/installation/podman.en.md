@@ -7,8 +7,8 @@ AI run. Everything runs without root. You do not need Docker, Compose or Watchto
 work, it only calls `podman`. Its messages are in German.
 
 > **What we tested:** the whole procedure with Podman 5.4 on Debian 13 on x86-64, also through the Podman interface that macOS uses.
-> **We have not yet tested it on macOS or Windows themselves, on ARM64 or with SELinux.** Those steps follow the Podman
-> documentation. If something does not work, please send us your operating system, `podman version` and the message.
+> On macOS, updating from 0.2.1 to 1.2.0 has been tested successfully. **We have not yet tested the other steps on macOS, nor Windows,
+> ARM64 or SELinux.** They follow the Podman documentation. If something does not work, please send us your operating system, `podman version` and the message.
 
 ## 1. Prepare Podman
 
@@ -173,6 +173,8 @@ After about half a minute, KIKokon shows „Worker: Wach“ (awake) at the top. 
 ```bash
 grep '^WORKER_TOKEN=' ../kikokon-config/kikokon.env
 ```
+
+You can leave the repository path of a project empty. KIKokon then fills it in below the *Repo-Wurzel*, for example `/work/repos/example`.
 
 2. Create the profile as described in [Connecting an AI worker, step 6](worker.md#6-profil-anlegen) and click *Profil testen*.
 

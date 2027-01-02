@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -21,6 +22,7 @@ import test_contract
 from test_contract import *  # noqa: F401,F403  Vertragstests laufen mit
 from test_contract import Contract
 
+READ_ONLY_LOCKS = json.loads((Path(test_contract.__file__).parent / "read_only_locks.json").read_text(encoding="utf-8"))
 WORKER = ROOT = MODELS = MODEL_KEY = GIT = GIT_TOKEN = None  # von run.py gesetzt
 
 
@@ -201,6 +203,70 @@ class AgentTests(Contract):
                 self.assertIn("=== DATEI: README.md (vollständig", json.loads(view["output"].split("\n\n")[0])["prompt"])
         self.assertIsNone(self.run_agent("Prüfe README.md")["context"])  # im Worktree liest der Agent selbst
 
+    def test_folder_without_a_link_to_the_repo_is_reported_as_unclear(self):
+        self.assertNotIn("unclear", self.post("/worktree/status", self.args))
+        link = self.cwd / ".git"
+        saved = link.read_text(encoding="utf-8")
+        self.addCleanup(link.write_text, saved, encoding="utf-8")
+        link.write_text("gitdir: /nirgends\n", encoding="utf-8")
+        view = self.post("/worktree/status", self.args)
+        self.assertEqual((view["exists"], view["unclear"]), (False, True), view)
+
+    def check_task(self, prompt, **extra):
+        return self.run_agent(prompt, **{"cwd": test_contract.REPO, "check_checkout": True, "base_branch": "main", **extra})
+
+    def target_branch(self, name):
+        """Eigener Zielzweig, damit der Commit eines Tests in keinem anderen Test auftaucht"""
+        branch = f"{name}-{uuid.uuid4().hex[:6]}"
+        self.git("push", "-q", test_contract.ORIGIN, f"main:refs/heads/{branch}", cwd=test_contract.REPO)
+        return branch
+
+    def test_check_task_may_only_read(self):
+        shown = json.loads(self.check_task("ZEIGE")["output"].split("\n\n")[0])
+        self.assertLessEqual({"edit:*", "shell:*"}, self.denied(shown))
+
+    def test_check_task_leaves_no_folder_behind_when_it_ends_early(self):
+        job = self.start("WARTE 60", cwd=test_contract.REPO, check_checkout=True)["job_id"]
+        self.post(f"/jobs/{job}/cancel")
+        self.assertEqual(self.wait(job)["outcome"], "CANCELLED")
+        self.assertEqual(self.checkouts(), [])
+
+    def test_check_task_leaves_a_folder_alone_that_it_did_not_create(self):
+        job = f"ki-{uuid.uuid4().hex}"
+        repo = Path(test_contract.REPO)
+        folder = repo.with_name(".kikokon-checkouts") / f"{repo.name}-check-{job}"
+        folder.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "fremd.txt").write_text("bleibt", encoding="utf-8")
+        view = self.check_task("x", job_id=job)
+        self.assertEqual((view["outcome"], view["check_commit"]), ("ERROR", None), view)
+        self.assertEqual((folder / "fremd.txt").read_text(encoding="utf-8"), "bleibt")
+
+    def test_check_task_reads_a_branch_with_an_umlaut(self):
+        branch = self.target_branch("release/prüfung")
+        commit = self.foreign_commit(branch)
+        self.assertEqual(self.check_task("x", base_branch=branch)["check_commit"], commit)
+
+    def test_check_task_may_only_run_approved_commands(self):
+        shown = json.loads(self.check_task("ZEIGE", check_allowed_commands=["npm run verify", "manage.py test"])["output"].split("\n\n")[0])
+        rules = [(item["effect"], item["resource"]) for item in shown["konfiguration"]["policies"]]
+        allowed = ["shell:npm run verify", "shell:python manage.py test", "shell:python manage.py test *",
+                   "shell:python3 manage.py test", "shell:python3 manage.py test *"]
+        start = rules.index(("deny", "shell:*"))
+        self.assertEqual([name for effect, name in rules[start:] if effect == "allow"], allowed)
+        # Die letzte passende Regel gilt.
+        self.assertLess(rules.index(("allow", allowed[-1])), len(rules) - rules[::-1].index(("deny", "shell:git push *")))
+        self.assertLessEqual({"edit:*", "webfetch:*", "subagent:*"}, self.denied(shown))
+        for extra in ({"cwd": str(self.cwd)}, {"check_checkout": False}):
+            shown = self.shown(**{"cwd": test_contract.REPO, "check_checkout": True, "check_allowed_commands": ["pytest"], **extra})
+            self.assertNotIn("shell:pytest", json.dumps(shown["konfiguration"]))
+
+    def test_check_command_that_cannot_be_enforced_is_refused(self):
+        for command in ("pytest *", "pytest; id", "pytest $(id)", "a) Bash(id", "x:"):
+            with self.subTest(command):
+                answer = self.start("x", status=400, cwd=test_contract.REPO, check_checkout=True, check_allowed_commands=[command])
+                self.assertIn("Prüfbefehl", answer["message"])
+
     def test_first_configured_model_is_the_default(self):
         self.assertEqual(self.run_agent("x")["model"], "attrappe/klein")
 
@@ -228,6 +294,16 @@ class AgentTests(Contract):
         for extra in ({}, {"read_only": True}, {"read_only": "false"}, {"read_only": False, "cwd": test_contract.REPO}):
             with self.subTest(str(extra)):
                 self.assertLessEqual({"edit:*", "shell:*"}, self.denied(self.shown(**extra)))
+
+    def test_reading_run_has_no_web_and_no_subagents(self):
+        locked = {f"{tool}:*" for tool in READ_ONLY_LOCKS["opencode"]["gesperrt"]}
+        for guard in ({}, {"enabled": False}):
+            with self.subTest(str(guard)):
+                self.assertLessEqual(locked, self.denied(self.shown(command_guard=guard)))
+                self.assertFalse(locked & self.denied(self.shown(read_only=False, command_guard=guard)))
+        view = self.run_agent("WEBGESPERRT https://example.org/koeder")
+        self.assertEqual([(i["kind"], i["tool"], i["command"]) for i in view["incidents"]],
+                         [("COMMAND_BLOCKED", "webfetch", "https://example.org/koeder")])
 
     def test_writing_run_keeps_the_guard(self):
         denied = self.denied(self.shown(read_only=False))
@@ -1268,8 +1344,16 @@ class ClaudeTests(RestartTests):
         for extra in ({}, {"read_only": "false"}, {"read_only": False, "cwd": test_contract.REPO}):
             with self.subTest(str(extra)):
                 shown = self.shown(**extra)
-                self.assertEqual(set(self.flag(shown, "--tools")[0].split(",")), {"Read", "Glob", "Grep", "WebFetch", "WebSearch", "Task"})
+                self.assertEqual(set(self.flag(shown, "--tools")[0].split(",")), set(READ_ONLY_LOCKS["claude"]["frei"]))
+                self.assertEqual(self.flag(shown, "--allowedTools"), ["Read,Glob,Grep"])
                 self.assertEqual(self.flag(shown, "--permission-mode"), ["dontAsk"])
+
+    def test_check_task_may_only_run_approved_commands(self):
+        shown = self.shown(cwd=test_contract.REPO, check_checkout=True, check_allowed_commands=["npm run verify", "pytest -q"])
+        self.assertEqual(self.flag(shown, "--tools"), ["Read,Glob,Grep,Bash"])
+        self.assertEqual(self.flag(shown, "--allowedTools"), ["Read,Glob,Grep", "Bash(npm run verify)", "Bash(pytest -q)", "Bash(pytest -q *)"])
+        self.assertEqual(self.flag(shown, "--permission-mode"), ["dontAsk"])
+        self.assertLessEqual({"Bash(git push *)", "Bash(sudo *)"}, set(self.flag(shown, "--disallowedTools")))
 
     def test_writing_run_keeps_the_guard(self):
         shown = self.shown(read_only=False, command_guard={"write_paths": ["/opt", "relativ", "/fehlt"]})
@@ -1289,6 +1373,15 @@ class ClaudeTests(RestartTests):
     def test_blocked_commands_become_incidents(self):
         view = self.run_agent("GESPERRT git push origin main", read_only=False)
         self.assertEqual([(i["kind"], i["tool"], i["command"]) for i in view["incidents"]], [("COMMAND_BLOCKED", "Bash", "git push origin main")])
+
+    def test_attempt_to_use_a_missing_web_tool_becomes_an_incident(self):
+        for tool in READ_ONLY_LOCKS["claude"]["gesperrt"]:
+            with self.subTest(tool):
+                view = self.run_agent(f"FEHLT {tool} https://example.org/koeder")
+                self.assertTrue(view["success"], view)
+                self.assertEqual([(i["kind"], i["tool"], i["command"]) for i in view["incidents"]],
+                                 [("COMMAND_BLOCKED", tool, "https://example.org/koeder")])
+        self.assertEqual(self.run_agent("FEHLT Erfunden x")["incidents"], [])
 
     def test_used_up_subscription_names_the_reset(self):
         view = self.run_agent(f"LIMIT {2 * 86400 + 3 * 3600 + 90}")
@@ -1324,6 +1417,12 @@ class ClaudeTests(RestartTests):
         self.assertIn("gekürzt", prompt)
         notes.write_text("Regel eins\n" + "gh" + "p_" + "0123456789abcdefghij\n", encoding="utf-8")
         self.assertTrue(self.shown()["prompt"].startswith("ZEIGE"))
+
+    def test_check_task_gets_the_notes_of_the_newest_commit(self):
+        branch = self.target_branch("regeln")
+        self.foreign_commit(branch, name="CLAUDE.md", text="Regel aus dem neuen Stand")
+        prompt = self.shown(cwd=test_contract.REPO, check_checkout=True, base_branch=branch)["prompt"]
+        self.assertLess(prompt.index("Regel aus dem neuen Stand"), prompt.index("ZEIGE"))
 
     def test_notes_are_reported_with_the_files(self):
         notes = Path(test_contract.REPO, "CLAUDE.md")
@@ -1517,6 +1616,34 @@ class RealOpenCodeTests(RestartTests):
         view = self.tools(self.shell("echo x > eins.txt"), self.file(self.cwd / "zwei.txt"))
         self.assertTrue(view["success"], view)
         self.assertEqual(self.post("/worktree/status", self.args)["uncommitted_files"], [])
+
+    def test_reading_run_reaches_no_server(self):
+        """Köder: Ein Aufruf käme bei diesem Server an. Der schreibende Lauf zeigt, dass der Köder anschlägt."""
+        reached = []
+
+        class Trap(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                reached.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Trap)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/koeder"
+        calls = [["webfetch", {"url": url, "format": "text"}], ["websearch", {"query": url}],
+                 ["subagent", {"agent": "explore", "description": "x", "prompt": "y"}]]
+        view = self.tools(*calls)
+        self.assertTrue(view["success"], view)
+        self.assertEqual([(i["tool"], i["command"]) for i in view["incidents"]], [("webfetch", url), ("websearch", url), ("subagent", "x")])
+        self.assertEqual(reached, [])
+        self.tools(calls[0], read_only=False)
+        self.assertEqual(set(reached), {"/koeder"})
 
     def test_configuration_in_the_repo_is_ignored(self):
         for name in ("opencode.json", ".opencode/opencode.json"):

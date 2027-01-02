@@ -445,6 +445,8 @@ class ReleaseSemverPreviewOut(Schema):
     next_patch: str
     next_minor: str
     next_major: str
+    # Version im Code des Stands, der auf Prod ginge; leer ohne Versionsdatei
+    code_version: str = ""
 
 
 class ProjectReleaseUpdateIn(Schema):
@@ -505,6 +507,7 @@ class ProjectReleaseOut(Schema):
     history_captured_at: Optional[datetime] = None
     history_generation_status: str = "NONE"
     git_tag: str = ""
+    unnumbered_promote_by: str = ""
     forgejo_milestone_id: Optional[int] = None
     deployed_test_at: Optional[datetime] = None
     deployed_prod_at: Optional[datetime] = None
@@ -586,6 +589,7 @@ class ReleaseDeployIn(Schema):
     stage_id: UUID
     mark_tasks_done: bool = False
     close_tasks: bool = False
+    without_version: bool = Field(default=False, description="Bestätigt den Promote eines Entwurfs ohne Versionsnummer")
     deployed_image: Optional[str] = Field(
         default=None, deprecated=True, description="Kompatibilitätsfeld. Der Server ermittelt den Image-Stand.",
     )

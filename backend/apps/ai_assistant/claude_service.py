@@ -20,7 +20,7 @@ class ClaudeAuditService:
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or os.getenv('ANTHROPIC_API_KEY', '')
         self.api_url = f"{ANTHROPIC_API_BASE}/messages"
-        self.model = os.getenv('CLAUDE_AUDIT_MODEL', 'claude-3-5-sonnet-20241022')
+        self.model = os.getenv('CLAUDE_AUDIT_MODEL') or 'claude-3-5-sonnet-20241022'
 
     def is_configured(self) -> bool:
         return bool(self.api_key)

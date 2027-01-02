@@ -65,7 +65,11 @@ pub fn git(cwd: &Path, args: &[&str]) -> Output {
 pub fn git_env(cwd: &Path, args: &[&str], environment: &[(&str, &str)]) -> Output {
     let mut command = procs::command("git");
     clean_environment(command.current_dir(cwd));
-    for setting in ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.quotePath=false"] {
+    // Eine Abfrage trägt sonst nebenbei Dateizeiten in den Index ein und hält ihn dafür kurz gesperrt.
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+    for setting in
+        ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.quotePath=false", "diff.autoRefreshIndex=false"]
+    {
         command.args(["-c", setting]);
     }
     procs::run(command.args(args).envs(environment.iter().copied()), Duration::from_secs(300))
@@ -105,7 +109,7 @@ pub fn audit_nested(cwd: &Path) -> Result<(), String> {
 }
 
 /// Aufruf mit Netzzugriff auf `url`. Freigegebene Server erreicht Git über den Vermittler, der die Anmeldung einsetzt.
-pub fn remote(app: &App, cwd: &Path, url: &str, args: &[&str], push: Option<Push>) -> Result<(), String> {
+pub fn remote(app: &App, cwd: &Path, url: &str, args: &[&str], push: Option<Push>) -> Result<String, String> {
     let access = gitproxy::open(app, url, push)?;
     let mut settings = vec!["http.followRedirects=false".to_string(), "credential.helper=".into()];
     if let Some(access) = &access {
@@ -115,7 +119,7 @@ pub fn remote(app: &App, cwd: &Path, url: &str, args: &[&str], push: Option<Push
     all.extend(args);
     let result = git(cwd, &all);
     if result.ok() {
-        return Ok(());
+        return Ok(result.out);
     }
     let error = access.as_ref().map_or(result.err.clone(), |access| result.err.replace(&access.local, &access.server));
     Err(tail(error.trim(), 400).into())
@@ -163,6 +167,12 @@ pub fn audited_repo(config: &Config, raw: &str) -> Result<PathBuf, String> {
 pub fn worktree_path(repo: &Path, slug: &str) -> PathBuf {
     let name = repo.file_name().unwrap_or_default().to_string_lossy();
     repo.with_file_name(".kikokon-worktrees").join(format!("{name}-{slug}"))
+}
+
+/// Eigener Ordner einer Prüfaufgabe, getrennt von den Worktrees der Tasks
+pub fn checkout_path(repo: &Path, job_id: &str) -> PathBuf {
+    let name = repo.file_name().unwrap_or_default().to_string_lossy();
+    repo.with_file_name(".kikokon-checkouts").join(format!("{name}-check-{job_id}"))
 }
 
 /// Gehört der Ordner nachweislich als Worktree zu diesem Repo?

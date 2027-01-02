@@ -492,14 +492,22 @@ restarts and is briefly unavailable. Only containers with the label `com.century
 | `GITHUB_API_BASE_URL`, `GITHUB_API_TOKEN` | Only with `GIT_SERVER=github`: https address of the GitHub API (with GitHub Enterprise ending in `/api/v3`) and a fine-grained token with access to the repositories. Permissions: read Metadata, write Contents, Pull requests and Issues, read Actions and Commit statuses |
 | `FORGEJO_BASE_URL` | Address of your Forgejo instance |
 | `REGISTRY_BASE_URL`, `REGISTRY_NAMESPACE` | Address and namespace of the container registry |
+| `REGISTRY_USERNAME`, `REGISTRY_TOKEN` | Login for this registry. Empty: the namespace and, for the registry of Forgejo, `FORGEJO_API_TOKEN`. Any other registry needs its own token |
+| `REGISTRY_ALLOWED_HOSTS` | Additional hosts images may come from |
 | `WORKER_HOST`, `WORKER_TOKEN` | Address and token of the AI worker |
 | `WORKER_ALLOWED_URLS` | Addresses of further workers KIKokon may contact, separated by commas, for example `http://worker-1.example.org:8100`. Empty: the list from the YAML file (`KIKOKON_CONFIG_FILE`), without one only the worker from `WORKER_HOST` ([details](installation/worker.md#5-kikokon-den-worker-nennen), German) |
 | `WORKER_MAC`, `WORKER_BROADCAST` | only for a worker that is woken via Wake-on-LAN |
 | `WATCHTOWER_API_URL`, `WATCHTOWER_API_TOKEN` | Address and token of Watchtower |
 | `WATCHTOWER_IMAGES` | Only for test stages with their own Watchtower: images KIKokon has updated there, separated by commas. It does not affect the automatic updates of KIKokon |
 | `DEPLOY_ALLOWED_HOSTS` | Additional hosts that may deploy a stage |
+| `CORS_ALLOWED_ORIGINS` | Other web addresses that may call the API in the browser. Usually empty |
+| `KIKOKON_METRICS_TOKEN` | Read-only token for a monitoring system that queries `/api/v1/health/operations` |
+| `PI_DIAGNOSE_URL`, `PI_DIAGNOSE_TOKEN` | Address and token of the read-only host diagnosis (`deploy/pi-diagnose/README.md`) |
 | `WEBHOOK_SECRET` | Shared secret for all incoming webhooks |
-| `WEBHOOK_SECRET_OPTIONAL` | `true` allows webhooks without a secret, for local development only |
+| `WEBHOOK_SECRET_OPTIONAL` | `true` allows webhooks without a secret, for local development only. Has no effect through the Compose templates |
+
+`deploy/compose.env.example` lists every variable of the Compose templates with an explanation (German). Empty values count as not set: the
+YAML file, the profile and the defaults then apply.
 
 ### 3.6 After the installation (all options)
 
@@ -754,7 +762,8 @@ WATCHTOWER_API_TOKEN=<random-value>
 
 Watchtower then looks for new images every 5 minutes. Run `$KIKOKON_COMPOSE up -d` or update the stack in Portainer. If Watchtower was already running, add `COMPOSE_PROFILES=updates`
 **before** the next update. Without it a running Watchtower stays for the time being but does not start again after `docker compose down`.
-If a token is set and Watchtower cannot be reached, the backend log says so one minute after startup. To switch it off, remove the entry
+If a token is set and Watchtower cannot be reached, the backend log says so one minute after startup. If the images are in a private registry, enter the
+username in `REPO_USER` and a read-only token in `REPO_PASS`. Leave both empty for the public images. To switch it off, remove the entry
 and run `docker rm -f kikokon-watchtower` (Portainer: `watchtower`).
 
 **Permissions:** backend and frontend work without root, the backend as user `10001`, the frontend as `101`. At the first start the files in

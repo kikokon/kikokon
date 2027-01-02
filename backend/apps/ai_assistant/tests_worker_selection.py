@@ -8,7 +8,7 @@ from apps.projects.models import Project, ProjectThread
 from apps.system_settings.models import SystemSettings
 from apps.tasks.models import Task
 
-from . import automation_overview, concept_service, router, worker_queue
+from . import automation_overview, concept_service, router, worker_queue, worker_selection
 from .models import AgentExecutionRun, PromptLog, Worker, WorkerQueueEntry
 from .worker_service import WorkerService
 
@@ -200,7 +200,7 @@ class WorkerSelectionTests(TestCase):
     def test_check_with_profile_requires_both_adapter_and_read_only(self):
         self.configure_opencode()
         Worker.objects.filter(pk=self.first.pk).update(capabilities=["jobs", "opencode"])
-        Worker.objects.filter(pk=self.second.pk).update(capabilities=["jobs", "opencode", "read_only"])
+        Worker.objects.filter(pk=self.second.pk).update(capabilities=["jobs", "opencode", "read_only", "check_checkout"])
         task = Task.objects.create(title="Prüfung", project=self.project, task_kind="PRUEFUNG")
         run = self.enqueue(cli="test", task=task)
         self.assertEqual(run.queue_entry.required_capability, "opencode")
@@ -248,8 +248,25 @@ class WorkerSelectionTests(TestCase):
 
     def test_check_without_worktree_requires_read_only(self):
         task = Task.objects.create(title="Prüfung", project=self.project, task_kind="PRUEFUNG")
-        Worker.objects.filter(pk=self.second.pk).update(capabilities=["jobs", "read_only"])
+        Worker.objects.filter(pk=self.second.pk).update(capabilities=["jobs", "read_only", "check_checkout"])
         self.assertEqual(self.enqueue(task=task).worker_id, self.second.pk)
+
+    def test_check_never_goes_to_a_worker_that_would_read_an_old_state(self):
+        """Ohne check_checkout läse die Prüfaufgabe den Stand vom ersten Klonen."""
+        task = Task.objects.create(title="Prüfung", project=self.project, task_kind="PRUEFUNG")
+        Worker.objects.update(capabilities=["jobs", "read_only"], status_checked_at=timezone.now())
+        run = self.enqueue(task=task)
+        self.background.assert_not_called()
+        self.assertEqual(run.queue_entry.state, WorkerQueueEntry.State.WAITING)
+        worker_queue.dispatch()
+        run.refresh_from_db()
+        self.assertIn("check_checkout", run.summary)
+        with self.assertRaisesRegex(worker_selection.NoSuitableWorker, "check_checkout"):
+            worker_queue.worker_for_new_run(self.project, start=True, ai=True, cli="claude", task=task)
+        Worker.objects.filter(pk=self.second.pk).update(capabilities=["jobs", "read_only", "check_checkout"])
+        worker_queue.dispatch()
+        run.refresh_from_db()
+        self.assertEqual(run.worker_id, self.second.pk)
 
     def test_409_retries_on_next_worker_without_error_or_duplicate_log(self):
         run = self.enqueue()

@@ -34,7 +34,7 @@ def _profile(*_args, **_kwargs):
 class _Base(TestCase):
     def setUp(self):
         self.project = Project.objects.create(name="TW")
-        self.release = ProjectRelease.objects.create(project=self.project, version="1.0", title="Winter", goal="Stabil")
+        self.release = ProjectRelease.objects.create(project=self.project, version="1.0.0", title="Winter", goal="Stabil")
         self.a = Task.objects.create(title="Anmeldung reparieren", project=self.project, release=self.release, category="BUGFIX")
         self.b = Task.objects.create(title="Filter", project=self.project, release=self.release)
         TaskLink.objects.create(source_task=self.a, target_task=self.b, link_type="BLOCKS")

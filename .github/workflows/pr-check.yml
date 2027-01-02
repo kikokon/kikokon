@@ -56,6 +56,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Im Container gehört der Checkout einem anderen Benutzer, ohne Freigabe verweigert Git jeden Befehl
+      - name: Checkout für Git freigeben
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Unveränderliche Build-Referenzen prüfen (TW-467)
         run: python3 scripts/ci_build_pins.py
 
@@ -73,7 +77,6 @@ jobs:
           PIP_DEFAULT_TIMEOUT: "120"
         run: |
           set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           /tmp/venv/bin/pip install --only-binary=:all: --require-hashes -r requirements.lock
           /tmp/venv/bin/python manage.py check
           /tmp/venv/bin/python manage.py test --parallel auto

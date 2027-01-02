@@ -124,7 +124,7 @@ def resolve_release_images(sources, platform, registry_base=None, credentials=No
     try:
         for component, (repo, reference) in parsed_sources.items():
             if credentials is None:
-                token = settings.REGISTRY_TOKEN or settings.FORGEJO_API_TOKEN
+                token = settings.REGISTRY_TOKEN
                 username = settings.REGISTRY_USERNAME
             else:
                 username, token = credentials

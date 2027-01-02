@@ -10,7 +10,7 @@ from unittest.mock import patch
 import yaml
 from django.test import SimpleTestCase
 
-from apps.projects.router import _derive_default_repo_path
+from apps.projects.repo_paths import resolve_repo_path
 from config.outbound_http import valid_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -287,8 +287,9 @@ class WorkerVariablesTests(SimpleTestCase):
         self.assertTrue(valid_url(address))
         self.assertEqual(config["WORKER_ALLOWED_URLS"], address)
         self.assertEqual(config["WORKER_REPOS_BASE_DIR"], self.env[PREFIX + "REPO_ROOTS"])
-        with patch.dict(os.environ, {"WORKER_REPOS_BASE_DIR": config["WORKER_REPOS_BASE_DIR"]}):
-            path = _derive_default_repo_path("Test", "https://git.example.org/team/projekt.git", "")
+        with patch.dict(os.environ, {"WORKER_REPOS_BASE_DIR": config["WORKER_REPOS_BASE_DIR"]}), \
+                patch("apps.projects.repo_paths._worker_for", return_value=(None, False)):
+            path = resolve_repo_path("Test", "https://git.example.org/team/projekt.git", "")
         self.assertEqual(path, "/work/repos/projekt")
 
 

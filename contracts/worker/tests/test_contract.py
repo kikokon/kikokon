@@ -174,6 +174,30 @@ class Contract(unittest.TestCase):
             time.sleep(0.2)
         self.fail(f"Job nicht fertig: {view}")
 
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                              cwd=cwd or tempfile.gettempdir(), check=True, capture_output=True, text=True).stdout
+
+    def checkouts(self):
+        """Was von Prüfaufgaben noch da ist: Ordner und ihre Einträge in Git"""
+        folder = Path(REPO).parent / ".kikokon-checkouts"
+        listed = self.git("worktree", "list", "--porcelain", cwd=REPO)
+        return [*(folder.iterdir() if folder.is_dir() else []), *(line for line in listed.splitlines() if ".kikokon-checkouts" in line)]
+
+    def foreign_commit(self, branch, rewrite=False, name="fremd.txt", text="fremd"):
+        """Fremder Commit auf dem Task-Zweig; rewrite ersetzt dabei den letzten Commit."""
+        if not ORIGIN:
+            self.skipTest("CONTRACT_ORIGIN nicht gesetzt")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            self.git("clone", "-q", "-b", branch, ORIGIN, tmp)
+            if rewrite:
+                self.git("reset", "-q", "--hard", "HEAD~1", cwd=tmp)
+            (Path(tmp) / name).write_text(text, encoding="utf-8")
+            self.git("add", "-A", cwd=tmp)
+            self.git("commit", "-qm", "fremder Commit", cwd=tmp)
+            self.git("push", "-q", "--force", "origin", branch, cwd=tmp)
+            return self.git("rev-parse", "HEAD", cwd=tmp).strip()
+
 
 class AccessTests(Contract):
     def test_every_protected_route_rejects_missing_and_wrong_token(self):
@@ -505,6 +529,86 @@ ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[platform.machine()], 0) 
         self.assertNotIn(TOKEN, view["output"])
 
 
+class CheckTaskTests(Contract):
+    """Prüfaufgaben im eigenen Ordner, mit einem Attrappen-Agenten (Zeile `BEFEHL …` führt einen Shell-Befehl aus)."""
+
+    def setUp(self):
+        self.need("jobs")
+        self.args, self.state = self.worktree()
+
+    def check_task(self, prompt, **extra):
+        job = self.post("/jobs", {
+            "cli": AGENT, "job_id": f"ct-{uuid.uuid4().hex}", "prompt": prompt, "repo_path": REPO, "cwd": REPO, "read_only": True,
+            "check_checkout": True, "base_branch": "main", "timeout_sec": 60, **extra}, status=202)
+        return self.wait(job["job_id"])
+
+    def test_reads_the_newest_commit_and_names_it(self):
+        self.assertIn("check_checkout", self.call("GET", "/status")["capabilities"])
+        before = self.git("rev-parse", "HEAD", cwd=REPO).strip()
+        merged = self.foreign_commit("main", text=uuid.uuid4().hex)
+        seen = Path(self.enterContext(tempfile.TemporaryDirectory())) / "gesehen"
+        view = self.check_task(f"BEFEHL (git rev-parse HEAD; pwd) > {seen}")
+        self.assertEqual(view["check_commit"], merged, view)
+        head, folder = seen.read_text(encoding="utf-8").split()
+        self.assertEqual((head, Path(folder).parent.name), (merged, ".kikokon-checkouts"))
+        self.assertFalse(view.get("check_dirty"), view)
+        # Haupt-Klon und der Worktree des anderen Tasks bleiben, wie sie sind, und der eigene Ordner ist wieder weg.
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=REPO).strip(), before)
+        self.assertEqual(self.post("/worktree/status", self.args)["head_sha"], self.state["head_sha"])
+        self.assertEqual(self.checkouts(), [])
+
+    def test_without_a_branch_the_default_branch_of_origin_counts(self):
+        """Der Standardbranch kann seit dem Klonen gewechselt haben."""
+        if not ORIGIN:
+            self.skipTest("CONTRACT_ORIGIN nicht gesetzt")
+        branch = f"standard-{uuid.uuid4().hex[:6]}"
+        self.git("push", "-q", ORIGIN, f"main:refs/heads/{branch}", cwd=REPO)
+        commit = self.foreign_commit(branch)
+        self.addCleanup(self.git, "symbolic-ref", "HEAD", "refs/heads/main", cwd=ORIGIN)
+        self.git("symbolic-ref", "HEAD", f"refs/heads/{branch}", cwd=ORIGIN)
+        self.assertEqual(self.check_task("x", base_branch="")["check_commit"], commit)
+
+    def test_a_narrow_clone_still_reads_the_newest_commit(self):
+        """Der Klon holt von sich aus nur main, kennt den Zweig aber von früher."""
+        if not ORIGIN:
+            self.skipTest("CONTRACT_ORIGIN nicht gesetzt")
+        branch = f"release-{uuid.uuid4().hex[:6]}"
+        self.git("push", "-q", ORIGIN, f"main:refs/heads/{branch}", cwd=REPO)
+        self.git("fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=REPO)
+        setting = "remote.origin.fetch"
+        before = self.git("config", setting, cwd=REPO).strip()
+        self.addCleanup(self.git, "config", setting, before, cwd=REPO)
+        self.git("config", setting, "+refs/heads/main:refs/remotes/origin/main", cwd=REPO)
+        commit = self.foreign_commit(branch)
+        self.assertEqual(self.check_task("x", base_branch=branch)["check_commit"], commit)
+
+    def test_a_local_branch_never_replaces_a_missing_one_at_origin(self):
+        branch = f"nur-lokal-{uuid.uuid4().hex[:6]}"
+        self.git("branch", branch, "main", cwd=REPO)
+        self.addCleanup(self.git, "branch", "-D", branch, cwd=REPO)
+        view = self.check_task("x", base_branch=branch)
+        self.assertEqual((view["outcome"], view["success"], view["check_commit"]), ("ERROR", False, None), view)
+
+    def test_changed_files_are_reported(self):
+        view = self.check_task("BEFEHL echo x > neu.txt")
+        self.assertEqual((view["check_dirty"], view["changed_files"]), (True, ["neu.txt"]), view)
+        self.assertEqual([(i["kind"], i["rule"]) for i in view["incidents"]], [("CHECK_REPO_MODIFIED", "check-repo-dirty")])
+        self.assertEqual(self.checkouts(), [])
+
+    def test_never_reads_another_branch_than_requested(self):
+        for branch in ("gibt-es-nicht", "main~1", "main..main", "-main", "x" * 300):
+            with self.subTest(branch[:20]):
+                view = self.check_task("x", base_branch=branch)
+                self.assertEqual((view["outcome"], view["success"], view["check_commit"]), ("ERROR", False, None), view)
+        self.assertEqual(self.checkouts(), [])
+
+    def test_does_not_disturb_another_run_in_the_same_repo(self):
+        other = self.verify(self.state["worktree_path"], ["sleep 2", "echo x > a.txt"])["job_id"]
+        self.assertTrue(self.check_task("x")["success"])
+        self.assertEqual(self.wait(other)["outcome"], "OK")
+        self.assertEqual(self.post("/worktree/status", self.args)["uncommitted_files"], ["a.txt"])
+
+
 class RepoTests(Contract):
     def setUp(self):
         self.need("repo")
@@ -569,10 +673,6 @@ class WorktreeTests(Contract):
     def setUp(self):
         self.need("worktree")
 
-    def git(self, *args, cwd=None):
-        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
-                              cwd=cwd or tempfile.gettempdir(), check=True, capture_output=True, text=True).stdout
-
     def git_in_worktree(self, state, *calls):
         """Wie write(): auf demselben Rechner direkt, sonst über einen Prüflauf im Worktree"""
         if SAME_HOST:
@@ -630,19 +730,59 @@ class WorktreeTests(Contract):
             self.assertIn(expected, changed, f"Erwartet {expected} in {sorted(changed)}")
         self.assertFalse(any(" -> " in item for item in changed), f"Umbennungs-Pfeil in {sorted(changed)}")
 
-    def foreign_commit(self, branch, rewrite=False):
-        """Fremder Commit auf dem Task-Zweig; rewrite ersetzt dabei den letzten Commit."""
-        if not ORIGIN:
-            self.skipTest("CONTRACT_ORIGIN nicht gesetzt")
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            self.git("clone", "-q", "-b", branch, ORIGIN, tmp)
-            if rewrite:
-                self.git("reset", "-q", "--hard", "HEAD~1", cwd=tmp)
-            (Path(tmp) / "fremd.txt").write_text("fremd", encoding="utf-8")
-            self.git("add", "-A", cwd=tmp)
-            self.git("commit", "-qm", "fremder Commit", cwd=tmp)
-            self.git("push", "-q", "--force", "origin", branch, cwd=tmp)
-            return self.git("rev-parse", "HEAD", cwd=tmp).strip()
+    def test_something_else_in_place_of_the_worktree_is_not_a_missing_one(self):
+        if not SAME_HOST:
+            self.skipTest("nur auf demselben Rechner")
+        args, state = self.worktree()
+        other = {**args, "slug": args["slug"] + "-datei", "branch": args["branch"] + "-datei"}
+        self.assertNotIn("unclear", self.post("/worktree/status", other))
+        place = Path(state["worktree_path"] + "-datei")
+        place.write_text("kein Ordner", encoding="utf-8")
+        self.addCleanup(place.unlink)
+        view = self.post("/worktree/status", other)
+        self.assertEqual((view["exists"], view.get("unclear")), (False, True), view)
+
+    def test_empty_folder_counts_as_not_cloned(self):
+        if not SAME_HOST:
+            self.skipTest("nur auf demselben Rechner")
+        empty = Path(REPO + "-leer")
+        empty.mkdir()
+        self.addCleanup(empty.rmdir)
+        view = self.post("/worktree/status", {"repo_path": str(empty), "slug": "ct-leer", "branch": "ai/ct-leer"})
+        self.assertEqual(view["message"], f"Repository unter {empty} noch nicht geklont.")
+
+    def test_foreign_folder_and_broken_link_are_unclear(self):
+        if not SAME_HOST:
+            self.skipTest("nur auf demselben Rechner")
+        args, state = self.worktree()
+        place = Path(state["worktree_path"])
+        for name, create, remove in (("ordner", Path.mkdir, Path.rmdir), ("link", lambda path: path.symlink_to(path.parent / "fehlt"), Path.unlink),
+                                     ("haupt", lambda path: path.symlink_to(REPO), Path.unlink)):
+            with self.subTest(name):
+                other = {**args, "slug": f"{args['slug']}-{name}", "branch": f"{args['branch']}-{name}"}
+                target = place.parent.with_name(".kikokon-worktrees") / f"{place.name}-{name}"
+                target.parent.mkdir(exist_ok=True)
+                create(target)
+                self.addCleanup(remove, target)
+                view = self.post("/worktree/status", other)
+                self.assertEqual((view["exists"], view.get("unclear")), (False, True), view)
+
+    def test_asking_for_the_state_writes_nothing(self):
+        args, state = self.worktree()
+        cwd = Path(state["worktree_path"])
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=cwd).strip())
+        os.utime(cwd / "README.md", (1, 1))  # Sonst gäbe es für Git nichts nachzutragen.
+        before = index.read_bytes()
+        self.assertTrue(self.post("/worktree/status", args)["exists"])
+        self.assertEqual(index.read_bytes(), before)
+
+    def test_prepare_can_leave_an_existing_worktree_as_it_is(self):
+        self.assertIn("keep_head", self.call("GET", "/status")["capabilities"])
+        args, _ = self.published()
+        state = self.post("/worktree/status", args)
+        self.foreign_commit(args["branch"])
+        kept = self.post("/worktree/prepare", {**args, "keep_head": True})
+        self.assertEqual((kept["exists"], kept["head_sha"]), (True, state["head_sha"]), kept)
 
     def remote_head(self, branch):
         return self.git("ls-remote", ORIGIN, f"refs/heads/{branch}").split()[0]

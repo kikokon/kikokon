@@ -43,7 +43,7 @@ class TransitionalProdPromoteTests(TestCase):
         self.project = Project.objects.create(name="ThreadWeaver", is_self=True)
         self.prod = ProjectStage.objects.create(project=self.project, name="raspberry-pi", stage_type="production")
         self.assertEqual(self.prod.role, "PROD")
-        self.release = ProjectRelease.objects.create(project=self.project, version="DRAFT-4", title="Winter", order=1)
+        self.release = ProjectRelease.objects.create(project=self.project, version="v0.4.0", title="Winter", order=1)
         self.task = Task.objects.create(project=self.project, release=self.release, title="Fertig", status="APPROVED")
         Task.objects.filter(pk=self.task.pk).update(forgejo_pr_merged=True)
         self.build = BuildRun.objects.create(project=self.project, commit_sha=MAIN_SHA, branch="main", status="SUCCESS", image_tag="r/backend:staging")
@@ -84,7 +84,7 @@ class TransitionalProdPromoteTests(TestCase):
         self.prod.refresh_from_db()
         self.assertEqual((self.release.status, self.release.prod_commit_sha), ("DEPLOYED_PROD", MAIN_SHA))
         self.assertIsNotNone(self.release.deployed_prod_at)
-        self.assertEqual(self.prod.current_release_version, "DRAFT-4")
+        self.assertEqual(self.prod.current_release_version, "v0.4.0")
         attempt = ReleaseStageDeployment.objects.get(release=self.release, stage=self.prod)
         self.assertEqual((attempt.status, attempt.deployed_image), (ReleaseStageDeployment.Status.UNVERIFIED, "staging@888888888888"))
         self.assertEqual(attempt.covered_task_ids, [str(self.task.pk)])
@@ -94,7 +94,7 @@ class TransitionalProdPromoteTests(TestCase):
         self.assertEqual(self.task.status, "DONE")
         # Die Hotfix-Vorschau baut jetzt auf genau diesem Stand auf
         preview = self.client.get(f"/api/v1/projects/{self.project.id}/hotfix-release").json()
-        self.assertEqual((preview["base_version"], preview["prod_commit_sha"]), ("DRAFT-4", MAIN_SHA))
+        self.assertEqual((preview["base_version"], preview["prod_commit_sha"]), ("v0.4.0", MAIN_SHA))
 
     def test_watchdog_retries_and_confirms_release_update_after_restart(self, post, status):
         from datetime import timedelta
@@ -247,7 +247,7 @@ class TransitionalProdPromoteTests(TestCase):
         body = self._stage_button(other, stage)
         self.assertFalse(body["success"])
         self.assertIn("nur über ein Release", body["message"])
-        rel = ProjectRelease.objects.create(project=other, version="1.0", title="X", order=1)
+        rel = ProjectRelease.objects.create(project=other, version="1.0.0", title="X", order=1)
         res = self.client.post(
             f"/api/v1/projects/{other.id}/releases/{rel.id}/deploy",
             data=json.dumps({"stage_id": str(stage.id)}), content_type="application/json",

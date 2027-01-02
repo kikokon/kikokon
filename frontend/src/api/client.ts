@@ -161,6 +161,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}, retried =
   return response.json();
 }
 
+const releasesPath = ({ kind, id }: import('../types').ReleaseOwner) =>
+  `/projects/${kind === 'application' ? 'applications/' : ''}${id}/releases`;
+
 function sbomBasePath(kind: 'project' | 'application', ownerId: string): string {
   const id = encodeURIComponent(ownerId);
   return kind === 'application' ? `/projects/applications/${id}` : `/projects/${id}`;
@@ -1167,22 +1170,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  getReleaseSemverPreview: (projectId: string) =>
-    request<{ current_highest: string; next_patch: string; next_minor: string; next_major: string }>(
-      `/projects/${projectId}/releases/semver-preview`
+  /** Vorschläge für das genannte Release; es zählt dabei selbst nicht mit. */
+  getReleaseSemverPreview: (owner: import('../types').ReleaseOwner, releaseId: string, stageId?: string) =>
+    request<import('../types').ReleaseSemverPreview>(
+      `${releasesPath(owner)}/semver-preview?release_id=${encodeURIComponent(releaseId)}${stageId ? `&stage_id=${encodeURIComponent(stageId)}` : ''}`
     ),
   assignReleaseVersion: (
-    projectId: string,
+    owner: import('../types').ReleaseOwner,
     releaseId: string,
     data: { bump_type?: 'MAJOR' | 'MINOR' | 'PATCH'; custom_version?: string }
   ) =>
-    request<import('../types').ProjectRelease>(
-      `/projects/${projectId}/releases/${releaseId}/assign-version`,
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    ),
+    request<import('../types').ProjectRelease>(`${releasesPath(owner)}/${releaseId}/assign-version`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   updateProjectRelease: (
     projectId: string,
     releaseId: string,
@@ -1313,7 +1314,7 @@ export const api = {
     releaseId: string,
     stageId: string,
     markTasksDone = false,
-    options?: string | { deployedImage?: string; closeTasks?: boolean }
+    options?: string | { deployedImage?: string; closeTasks?: boolean; withoutVersion?: boolean }
   ) => {
     const deployedImage = typeof options === 'string' ? options : options?.deployedImage;
     const closeTasks = typeof options === 'object' ? Boolean(options?.closeTasks) : false;
@@ -1326,6 +1327,7 @@ export const api = {
           mark_tasks_done: markTasksDone,
           close_tasks: closeTasks,
           ...(deployedImage ? { deployed_image: deployedImage } : {}),
+          ...(typeof options === 'object' && options.withoutVersion ? { without_version: true } : {}),
         }),
       }
     );
@@ -1571,7 +1573,7 @@ export const api = {
     releaseId: string,
     stageId: string,
     markTasksDone = false,
-    options?: string | { deployedImage?: string; closeTasks?: boolean }
+    options?: string | { deployedImage?: string; closeTasks?: boolean; withoutVersion?: boolean }
   ) => {
     const deployedImage = typeof options === 'string' ? options : options?.deployedImage;
     const closeTasks = typeof options === 'object' ? Boolean(options?.closeTasks) : false;
@@ -1584,6 +1586,7 @@ export const api = {
           mark_tasks_done: markTasksDone,
           close_tasks: closeTasks,
           ...(deployedImage ? { deployed_image: deployedImage } : {}),
+          ...(typeof options === 'object' && options.withoutVersion ? { without_version: true } : {}),
         }),
       }
     );

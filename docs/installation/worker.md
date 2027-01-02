@@ -140,6 +140,10 @@ Oben in KIKokon steht jetzt „Worker: Wach“ mit der Version von OpenCode. Dam
 zusätzlich unter *Worker hinzufügen* ein: Adresse `http://kikokon-worker:8099`, dasselbe Token, Repo-Wurzel `/work/repos` und
 *Fehlende Repos automatisch anlegen* eingeschaltet.
 
+Den Repo-Pfad im Projekt kannst du leer lassen. KIKokon trägt ihn dann unter der Repo-Wurzel ein, zum Beispiel `/work/repos/beispiel`.
+Ein eigener Pfad muss absolut sein und unter der Repo-Wurzel liegen, sonst zeigt KIKokon beim Speichern eine Meldung am Feld. Hat ein
+älteres Projekt noch einen Pfad, der nicht zum Worker passt, leere das Feld und speichere.
+
 ## 6. Profil anlegen
 
 1. *Einstellungen → Worker und Vorschauen → CLI-Profil hinzufügen*
@@ -184,4 +188,13 @@ hinterlege einen neuen und ersetze danach das Token jedes Workers in der Worker-
 
 Jobs laufen im Container ohne Root und ohne Docker. An die Schlüssel kommen sie nicht heran, wohl aber an die Klone anderer
 Jobs im selben Worker. Repositories, die einander nicht vertrauen, brauchen getrennte Worker. Schütze den Hauptzweig
-zusätzlich auf dem Git-Server. Alle Schutzmaßnahmen und Grenzen stehen im [Aufbau des Workers](../../worker/README.md#schutz).
+zusätzlich auf dem Git-Server.
+
+Läufe, die nur lesen (Prüfaufgaben, Analysen), haben kein Web, keine Unteragenten und keine MCP-Server. Ein Versuch erscheint
+als Zwischenfall im Lauf. Die Sperre gilt für die Werkzeuge der KI-Programme, nicht für den Container: Der Dienst des Modells
+bleibt erreichbar. Schreibende Läufe sind nicht eingeschränkt.
+
+Prüfaufgaben lesen den neuesten Stand des Zielbranches in einem eigenen Ordner; der geprüfte Commit steht im Lauf. Befehle
+führt der Container-Worker dabei nicht aus, auch nicht die freigegebenen Prüfbefehle aus den Einstellungen.
+
+Alle Schutzmaßnahmen und Grenzen stehen im [Aufbau des Workers](../../worker/README.md#schutz).

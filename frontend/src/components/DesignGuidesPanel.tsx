@@ -6,6 +6,7 @@ import { DataTable } from 'primereact/datatable';
 import { Dialog } from 'primereact/dialog';
 import { Dropdown } from 'primereact/dropdown';
 import { InputText } from 'primereact/inputtext';
+import RepoPathField, { repoPathError } from './RepoPathField';
 import { InputTextarea } from 'primereact/inputtextarea';
 import { Tag } from 'primereact/tag';
 import { api } from '../api/client';
@@ -72,6 +73,7 @@ export const DesignGuidesPanel: React.FC<DesignGuidesPanelProps> = ({ onChanged 
   const [tplComponentLib, setTplComponentLib] = useState('');
   const [tplGitUrl, setTplGitUrl] = useState('');
   const [tplRepoPath, setTplRepoPath] = useState('');
+  const [pathError, setPathError] = useState('');
   const [tplPath, setTplPath] = useState('');
   const [tplSkillId, setTplSkillId] = useState('none');
   const [tplCommit, setTplCommit] = useState('');
@@ -251,6 +253,7 @@ export const DesignGuidesPanel: React.FC<DesignGuidesPanelProps> = ({ onChanged 
     setTplComponentLib('');
     setTplGitUrl('');
     setTplRepoPath('');
+    setPathError('');
     setTplPath('');
     setTplSkillId('none');
     setTplCommit('');
@@ -268,6 +271,7 @@ export const DesignGuidesPanel: React.FC<DesignGuidesPanelProps> = ({ onChanged 
     setTplComponentLib(t.component_library || '');
     setTplGitUrl(t.git_url || '');
     setTplRepoPath(t.repo_path || '');
+    setPathError('');
     setTplPath(t.template_path || '');
     setTplSkillId(t.skill_id || 'none');
     setTplCommit(t.pinned_commit || '');
@@ -308,7 +312,9 @@ export const DesignGuidesPanel: React.FC<DesignGuidesPanelProps> = ({ onChanged 
       await loadData();
       onChanged?.();
     } catch (err: unknown) {
-      notify.error(err instanceof Error ? err.message : 'Umsetzungsvorlage konnte nicht gespeichert werden.');
+      const invalid = repoPathError(err);
+      setPathError(invalid);
+      if (!invalid) notify.error(err instanceof Error ? err.message : 'Umsetzungsvorlage konnte nicht gespeichert werden.');
     } finally {
       setSavingTpl(false);
     }
@@ -804,12 +810,15 @@ export const DesignGuidesPanel: React.FC<DesignGuidesPanelProps> = ({ onChanged 
               <label htmlFor="tpl-repo-path" className="block text-xs font-bold mb-1">
                 Lokaler Repo-Pfad Worker (optional)
               </label>
-              <InputText
+              <RepoPathField
                 id="tpl-repo-path"
                 value={tplRepoPath}
-                onChange={(e) => setTplRepoPath(e.target.value)}
+                error={pathError}
+                onChange={(value) => {
+                  setPathError('');
+                  setTplRepoPath(value);
+                }}
                 placeholder="z. B. /srv/repos/beispiel-vorlage"
-                className="w-full p-inputtext-sm"
               />
             </div>
           </div>

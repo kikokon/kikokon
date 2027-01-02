@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PrimeReactProvider } from 'primereact/api';
+import { disabledChanges } from '../test-utils/disabledChanges';
 import { MemoryRouter } from 'react-router-dom';
 import type { Application } from '../types';
 
@@ -45,6 +46,8 @@ const SAMPLE_APPS: Application[] = [
 ];
 
 const apiMock = vi.hoisted(() => ({
+  getReleaseSemverPreview: vi.fn(),
+  assignReleaseVersion: vi.fn(),
   getApplications: vi.fn(),
   getApplication: vi.fn(),
   getAllApplicationDependencies: vi.fn(),
@@ -143,6 +146,8 @@ describe('ApplicationsPage (/applications)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMock.getReleaseSemverPreview.mockResolvedValue(
+      { current_highest: 'v2.3.1', next_patch: 'v2.3.2', next_minor: 'v2.4.0', next_major: 'v3.0.0', code_version: '' });
     apiMock.getApplications.mockResolvedValue(SAMPLE_APPS);
     apiMock.getApplicationDependencies.mockResolvedValue({
       outgoing: [],
@@ -355,6 +360,84 @@ describe('ApplicationsPage (/applications)', () => {
     await waitFor(() => {
       expect(apiMock.setApplicationDependencyStatus).toHaveBeenCalledWith('dep-1', 'CONFIRMED');
     });
+  });
+
+  it('fragt vor dem Ausrollen eines Entwurfs auf Prod nach der Versionsnummer (TW-895)', async () => {
+    const [sample] = await apiMock.getApplicationReleases();
+    const [stage] = await apiMock.getApplicationStages();
+    apiMock.getApplicationStages.mockResolvedValue([{ ...stage, role: 'PROD' }]);
+    const draft = { ...sample, version: 'DRAFT-7', deployed_prod_at: null };
+    apiMock.getApplicationReleases.mockResolvedValue([draft]);
+    apiMock.assignReleaseVersion.mockResolvedValue({ ...draft, version: 'v2.5.0' });
+    apiMock.deployApplicationRelease.mockResolvedValue({ success: true, message: 'ok' });
+    render(<PrimeReactProvider><MemoryRouter><ApplicationsPage /></MemoryRouter></PrimeReactProvider>);
+    await screen.findByText('Login-Modul');
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ausrollen' }));
+    expect(await screen.findByRole('button', { name: 'Jetzt promoten' })).toBeDisabled();
+    expect(apiMock.deployApplicationRelease).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Eigene Nummer'), { target: { value: 'v2.5.0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Vergeben' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+    expect(apiMock.assignReleaseVersion).toHaveBeenCalledWith({ kind: 'application', id: 'app-1' }, draft.id, { custom_version: 'v2.5.0' });
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
+    await waitFor(() => expect(apiMock.deployApplicationRelease).toHaveBeenCalledWith('app-1', draft.id, expect.any(String), false));
+  });
+
+  it('gibt den Promote nach der Vergabe erst frei, wenn der Vergleich mit dem Code fertig ist (TW-895)', async () => {
+    const [sample] = await apiMock.getApplicationReleases();
+    const [stage] = await apiMock.getApplicationStages();
+    apiMock.getApplicationStages.mockResolvedValue([{ ...stage, role: 'PROD' }]);
+    const draft = { ...sample, version: 'DRAFT-7', deployed_prod_at: null };
+    apiMock.getApplicationReleases.mockResolvedValue([draft]);
+    apiMock.assignReleaseVersion.mockResolvedValue({ ...draft, version: 'v2.5.0' });
+    render(<PrimeReactProvider><MemoryRouter><ApplicationsPage /></MemoryRouter></PrimeReactProvider>);
+    await screen.findByText('Login-Modul');
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ausrollen' }));
+    const button = await screen.findByRole('button', { name: 'Jetzt promoten' });
+    fireEvent.change(screen.getByLabelText('Eigene Nummer'), { target: { value: 'v2.5.0' } });
+    let answer: (preview: object) => void = () => undefined;
+    apiMock.getReleaseSemverPreview.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const changes = disabledChanges(button);
+    fireEvent.click(screen.getByRole('button', { name: 'Vergeben' }));
+    await waitFor(() => expect(screen.queryByTestId('release-number-form')).not.toBeInTheDocument());
+    expect(button).toBeDisabled();
+    expect(changes()).toBe(0);
+    answer({ code_version: '2.5.0' });
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
+  it('warnt auch bei einer vergebenen Nummer, wenn im Code eine andere Version steht (TW-895)', async () => {
+    const [sample] = await apiMock.getApplicationReleases();
+    const [stage] = await apiMock.getApplicationStages();
+    apiMock.getApplicationStages.mockResolvedValue([{ ...stage, role: 'PROD' }]);
+    apiMock.getReleaseSemverPreview.mockResolvedValue(
+      { current_highest: 'keine', next_patch: 'v1.0.1', next_minor: 'v1.0.0', next_major: 'v1.0.0', code_version: '2.3.0' });
+    apiMock.deployApplicationRelease.mockResolvedValue({ success: true, message: 'ok' });
+    render(<PrimeReactProvider><MemoryRouter><ApplicationsPage /></MemoryRouter></PrimeReactProvider>);
+    await screen.findByText('Login-Modul');
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ausrollen' }));
+    expect(await screen.findByText(/Im Code des Zielstands steht Version 2\.3\.0/)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Jetzt promoten' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Jetzt promoten' }));
+    await waitFor(() => expect(apiMock.deployApplicationRelease).toHaveBeenCalledWith('app-1', sample.id, expect.any(String), false));
+  });
+
+  it.each([['DRAFT-3', false], ['v1.0.0', true]])('fragt bei %s ohne Zeitpunkt auf Prod: %s (TW-895)', async (version, asks) => {
+    const [sample] = await apiMock.getApplicationReleases();
+    const [stage] = await apiMock.getApplicationStages();
+    apiMock.getApplicationStages.mockResolvedValue([{ ...stage, role: 'PROD' }]);
+    apiMock.getApplicationReleases.mockResolvedValue([{ ...sample, version, status: 'DEPLOYED_PROD', deployed_prod_at: null }]);
+    apiMock.deployApplicationRelease.mockResolvedValue({ success: true, message: 'ok' });
+    render(<PrimeReactProvider><MemoryRouter><ApplicationsPage /></MemoryRouter></PrimeReactProvider>);
+    await screen.findByText('Login-Modul');
+    fireEvent.click(document.querySelectorAll('.p-row-toggler')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ausrollen' }));
+    if (asks) expect(await screen.findByRole('button', { name: 'Jetzt promoten' })).toBeVisible();
+    else await waitFor(() => expect(apiMock.deployApplicationRelease).toHaveBeenCalled());
+    expect(apiMock.deployApplicationRelease).toHaveBeenCalledTimes(asks ? 0 : 1);
   });
 
   it('öffnet den Releaseplan direkt für das ausgewählte Patch-Release', async () => {

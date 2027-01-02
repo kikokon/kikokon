@@ -67,7 +67,8 @@ fn find_or_clone(app: &App, body: &Value) -> Result<(PathBuf, bool), String> {
 
 pub fn repo_error(config: &Config, body: &Value, message: String) -> String {
     let raw = text(body, "repo_path");
-    if clone_target(config, raw).is_ok_and(|path| !path.exists()) {
+    let empty = |path: &Path| path.read_dir().is_ok_and(|mut entries| entries.next().is_none());
+    if clone_target(config, raw).is_ok_and(|path| !path.exists() || empty(&path)) {
         return format!("Repository unter {raw} noch nicht geklont.");
     }
     message

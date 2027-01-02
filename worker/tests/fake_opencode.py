@@ -34,6 +34,9 @@ for line in prompt.splitlines():
     elif word == "GESPERRT":
         event("tool_use", part={"type": "tool", "tool": "shell", "state": {
             "status": "error", "input": {"command": rest}, "error": "Blocked by configuration policy"}})
+    elif word == "WEBGESPERRT":
+        event("tool_use", part={"type": "tool", "tool": "webfetch", "state": {
+            "status": "error", "input": {"url": rest}, "error": "Blocked by configuration policy"}})
     elif word == "FEHLER":
         event("error", error={"name": "UnknownError", "data": {"message": rest}})
         sys.exit(1)

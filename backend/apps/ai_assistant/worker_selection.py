@@ -1,8 +1,10 @@
 """Worker-Auswahl für Sonderaufrufe und Zuteilungen unter der Warteschlangensperre."""
 from collections import Counter
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db.models import Q
+from django.utils import timezone
 
 from config.cli_adapters import get_adapter, installed_agents
 
@@ -231,13 +233,15 @@ def check_before_preparation(client, *, agent, required, wake, bound=False):
 
 def missing_agent(entry, workers):
     """Grund, wenn nach Bindung und Projektzuordnung kein Worker den Agenten samt nötiger Fähigkeit hat, sonst leer."""
-    if not entry.required_agent:
-        return ""
     assigned = assigned_workers(entry.project_id, workers)
     allowed = [
         worker for worker in workers
         if (worker.pk == entry.worker_id if entry.worker_id else not assigned or worker.pk in assigned)
     ]
+    if reason := cannot_read(allowed, required_capabilities(entry)):
+        return reason
+    if not entry.required_agent:
+        return ""
     having = [worker for worker in allowed if not lacks_agent(worker, entry.required_agent, workers)]
     if len(having) == len(allowed):
         return ""
@@ -252,12 +256,53 @@ def missing_agent(entry, workers):
     return agent_missing_message(entry.required_agent, allowed, bound=bool(entry.worker_id), assigned=bool(assigned))
 
 
-def required_for(capability, task):
-    return ({capability} if capability else set()) | ({"read_only"} if is_check_task(task) else set())
+def required_for(capability, task, *, read_only=False):
+    required = {capability} if capability else set()
+    if is_check_task(task):
+        # Ohne frischen Checkout läse die Prüfung den Stand vom letzten Holen (TW-888). Testläufe bringen ihren Worktree mit.
+        return required | ({"read_only"} if capability == "verify" else {"read_only", "check_checkout"})
+    return required | ({"read_only"} if read_only else set())
 
 
 def required_capabilities(entry):
-    return required_for(entry.required_capability, entry.run.task)
+    return required_for(entry.required_capability, entry.run.task, read_only=reads_only(entry.run))
+
+
+def reads_only(run):
+    """Wurde der Lauf zum Lesen angelegt (TW-887)? Prüfaufgaben lesen unabhängig davon immer nur."""
+    return bool((run.resume_context or {}).get("read_only"))
+
+
+READ_REMEDY = "Bitte den Worker aktualisieren."
+CANNOT_READ = {
+    "read_only": "kann nur lesen",
+    "check_checkout": "kann für Prüfaufgaben den neuesten Stand holen",
+}
+
+
+def cannot_read(workers, required=("read_only",)):
+    """Grund, wenn nach ihrem letzten Status keiner dieser Worker so lesen kann, wie der Lauf es braucht, sonst leer."""
+    for capability, text in CANNOT_READ.items():
+        if capability in required and workers and all(
+            worker.status_checked_at is not None and capability not in worker.capabilities for worker in workers
+        ):
+            names = ", ".join(worker.name for worker in workers)
+            return f"Kein passender Worker {text} ({names}: Fähigkeit {capability} fehlt). {READ_REMEDY}"
+    return ""
+
+
+def read_only_refusal(project_id, bound):
+    """Grund, wenn kein infrage kommender Worker Nur-Lese-Läufe kann, sonst leer.
+
+    Ist ein Status älter, kann der Worker inzwischen aktualisiert sein. Dann entscheidet die Warteschlange am neuen Status.
+    """
+    workers = [bound] if bound else list(Worker.objects.prefetch_related("projects"))
+    assigned = set() if bound else assigned_workers(project_id, workers)
+    allowed = [worker for worker in workers if not assigned or worker.pk in assigned]
+    recent = timezone.now() - timedelta(minutes=5)
+    if any(worker.status_checked_at and worker.status_checked_at < recent for worker in allowed):
+        return ""
+    return cannot_read(allowed)
 
 
 OCCUPIED = (

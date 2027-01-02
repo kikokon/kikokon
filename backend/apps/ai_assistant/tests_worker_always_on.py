@@ -26,9 +26,9 @@ ADDRESS_B = "https://b.example.org"
 MAC = "02:00:00:00:00:01"
 
 
-def status_reply(capabilities=("jobs", "sleep")):
+def status_reply(capabilities=("jobs", "sleep"), **fields):
     return Mock(status_code=200, json=Mock(return_value={
-        "is_awake": True, "host": "", "mac": "", "capabilities": list(capabilities),
+        "is_awake": True, "host": "", "mac": "", "capabilities": list(capabilities), **fields,
     }))
 
 
@@ -366,8 +366,32 @@ class AlwaysOnEndpointTests(AlwaysOnTestCase):
         self.assertEqual(self.get.call_args.kwargs["timeout"], 1.2)
         self.assertIs(data["is_awake"], True)
         self.assertIs(data["not_checked"], False)
-        self.assertIs(data["claude_installed"], True)
+        self.assertIsNone(data["claude_installed"])  # nicht gemeldet
         self.assertEqual(data["cpu_temp_c"], 0.0)
+
+    def test_unreported_programs_are_unknown(self):
+        programs = ("agy", "claude", "codex", "gemini", "opencode")
+        unknown = [f"{name}_installed" for name in programs] + ["claude_authenticated", "gemini_authenticated"]
+
+        def ask(query=""):
+            return self.client.get(f"/api/v1/ai/worker/status{query}", **self.headers).json()
+
+        with self.subTest("schlafender Worker"):
+            self.get.side_effect = requests.ConnectionError
+            data = ask(f"?worker_id={self.sleeper.pk}")
+            self.assertIs(data["is_awake"], False)
+            self.assertEqual({key: data[key] for key in unknown}, dict.fromkeys(unknown))
+        with self.subTest("erreichbarer Worker"):
+            self.get.side_effect = [status_reply(claude_installed=True, codex_installed=False, agy_installed=True)]
+            data = ask(f"?worker_id={self.sleeper.pk}")
+            self.assertEqual((data["claude_installed"], data["codex_installed"], data["agy_installed"]), (True, False, True))
+            self.assertIsNone(data["gemini_installed"])
+        with self.subTest("ohne Worker"), patch.dict("os.environ", {"WORKER_HOST": ""}):
+            Worker.objects.all().delete()
+            self.get.side_effect = requests.ConnectionError
+            data = ask()
+            self.assertIs(data["is_awake"], False)
+            self.assertEqual({key: data[key] for key in unknown}, dict.fromkeys(unknown))
 
     def test_sleep_answer_uses_the_polled_state_of_the_first_worker(self):
         self.get.side_effect = lambda url, **kwargs: status_reply()

@@ -245,7 +245,7 @@ Voraussetzung ist ein eingerichteter [Anmelde-Proxy](#anmelde-proxy). Ohne ihn k
    | :--- | :--- | :--- |
    | `ORGANISATION_WORKER_ENABLED` | ConfigMap | `"True"` |
    | `WORKER_ALLOWED_URLS` | ConfigMap | Adressen aller Worker, kommagetrennt: `http://kikokon-worker-1:8099`. An andere Adressen sendet KIKokon nichts |
-   | `WORKER_REPOS_BASE_DIR` | ConfigMap | `/work/repos`, derselbe Ordner wie `KIKOKON_WORKER_REPO_ROOTS`. Daraus entsteht der Repo-Pfad neuer Projekte |
+   | `WORKER_REPOS_BASE_DIR` | ConfigMap | `/work/repos`, derselbe Ordner wie `KIKOKON_WORKER_REPO_ROOTS`. Daraus entsteht der Repo-Pfad neuer Projekte ohne zugewiesenen Worker |
    | `WORKER_TOKEN` | Secret | Eigener Zufallswert mit mindestens 32 Zeichen. Das Backend verlangt ihn beim Start, `WORKER_HOST` bleibt leer |
 
 2. *Einstellungen → Worker und Vorschauen → Worker hinzufügen*: Adresse `http://kikokon-worker-1:8099`, das `KIKOKON_WORKER_TOKEN` dieses

@@ -185,8 +185,8 @@ class WorkerStatusOpenCodeTests(TestCase):
         self.assertEqual(data["opencode_version"], "1.2.3")
         self.assertIn("opencode", data["capabilities"])
 
-    def test_status_without_opencode_defaults_to_not_installed(self):
+    def test_status_without_opencode_is_unknown(self):
         with patch.object(WorkerService, "get_status", return_value=dict(self.BASE)):
             data = self.client.get("/api/v1/ai/worker/status").json()
-        self.assertIs(data["opencode_installed"], False)
+        self.assertIsNone(data["opencode_installed"])
         self.assertEqual(data["opencode_version"], "")

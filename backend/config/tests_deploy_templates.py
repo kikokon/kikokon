@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 from django.test import SimpleTestCase
 
+from apps.ai_assistant.litellm_service import LiteLLMService
+from apps.projects.container_fields import registry_token
 from config.private_markers import find_private
 from config.profiles import KNOWN_INSECURE_SECRET_KEYS, load_config
 
@@ -47,6 +52,39 @@ ALL_TEMPLATES: tuple[Path, ...] = (
     *COMPOSE_TEMPLATES,
     COMPOSE_ENV_TEMPLATE,
 )
+
+# Dienst mit dem Backend je Vorlage. Die übrigen Dateien ergänzen docker-compose.yml nur.
+# Der Entwicklungs-Stack fehlt hier mit Absicht: Dieselbe .env-Datei darf ihm weder die Datenbank noch Zugangsdaten der echten
+# Installation geben.
+BACKENDS = {COMPOSE_TEMPLATES[0]: "backend", COMPOSE_TEMPLATES[1]: "backend"}
+# Feste Werte einer Vorlage, die sich dort nicht ändern lassen sollen
+FIXED = {
+    "DJANGO_DEBUG", "DJANGO_SETTINGS_MODULE", "KIKOKON_IMAGE_NAME_PREFIX", "KIKOKON_INSTANCE_MODE", "OLLAMA_BASE_URL", "PORT",
+    "WATCHTOWER_API_URL",
+}
+# Liest das Backend, kommt aber bewusst nicht aus den Compose-Vorlagen.
+_PROFILE = "Schalter des Betriebsprofils, abweichend nur in der YAML-Datei"
+_PROXY = "setzen docker-compose.login-proxy.yml und docker-compose.portal-bridge.yml"
+_INTERNAL = "setzt das Image, die CI oder KIKokon selbst"
+_TOOL = "nur für Hilfsskripte am Entwicklungsrechner"
+NOT_FORWARDED = {
+    **dict.fromkeys((
+        "ALLOW_HEADER_ROLES", "AUTO_MERGE_ENABLED", "CLI_WORKER_ENABLED", "CORS_ALLOW_ALL_ORIGINS", "ORGANISATION_WORKER_ENABLED",
+        "REQUIRE_SECRET_KEY", "SECRETS_KEY_FILE_ONLY", "SELF_PROD_TRACKING", "STRICT_AUTH", "WEBHOOK_SECRET_OPTIONAL", "WOL_ENABLED",
+    ), _PROFILE),
+    **dict.fromkeys((
+        "KIKOKON_PROXY_CREATE_ACCOUNTS", "KIKOKON_PROXY_GROUP_FORMAT", "KIKOKON_PROXY_GROUP_ROLES", "KIKOKON_PROXY_IDENTITY_HEADERS",
+        "KIKOKON_PROXY_INPUT", "KIKOKON_PROXY_ORGANISATIONS", "KIKOKON_PROXY_SECRET_FILE", "KIKOKON_PROXY_LOGOUT_URL", "KIKOKON_PROXY_ROLE_SOURCE", "KIKOKON_TRUSTED_PROXIES",
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS", "SECURE_HSTS_PRELOAD", "SECURE_HSTS_SECONDS",
+    ), _PROXY),
+    "KIKOKON_SECRETS_KEY_FILE": "setzt docker-compose.organisation.yml zusammen mit der eingebundenen Datei",
+    **dict.fromkeys((
+        "APP_BUILD_LABEL", "CI_COMMIT_SHA", "GITHUB_SHA", "KIKOKON_DATA_DIR", "KIKOKON_DOCTOR_START_DEADLINE_NS", "PATH",
+        "PYTEST_CURRENT_TEST", "TW_GUARD_MODE", "TW_SSH_BIN",
+    ), _INTERNAL),
+    **dict.fromkeys(("KIKOKON_PDF_GUIDE_PATH", "KIKOKON_SCREENSHOT_DIR", "KIKOKON_SELF_GIT_URL"), _TOOL),
+}
+TEMPLATE_EXCEPTIONS = {"docker-compose.portainer.yml": {"DATABASE_URL": "Dieser Stack läuft immer mit SQLite."}}
 
 # Konten-, Registry- und Firmennamen, die in allgemeinen Vorlagen nichts verloren haben.
 # Private Konten- und Landesnamen prüft zusätzlich config.private_markers (TW-439).
@@ -223,6 +261,79 @@ class DeploymentTemplateNeutralityTests(SimpleTestCase):
             config = load_config(environ={"KIKOKON_CONFIG_FILE": str(file), "WORKER_ALLOWED_URLS": urls})
             self.assertEqual(config.get_list("WORKER_ALLOWED_URLS"), urls.split(", "))
 
+    def test_backend_gets_every_variable_it_reads(self):
+        """Was das Backend liest, reichen die Vorlagen durch, sonst steht es mit Grund in NOT_FORWARDED (TW-896)."""
+        read = _backend_variables()
+        self.assertGreater(len(read), 90)
+        # Die Hilfsskripte fehlen im öffentlichen Export.
+        self.assertLessEqual({key for key, reason in NOT_FORWARDED.items() if reason != _TOOL}, read, "Ausnahme ohne Verwendung")
+        documented = _env_template_values().keys()
+        for path, service in BACKENDS.items():
+            compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+            values = dict(item.split("=", 1) for item in compose["services"][service]["environment"])
+            missing = read - NOT_FORWARDED.keys() - TEMPLATE_EXCEPTIONS.get(path.name, {}).keys() - values.keys()
+            with self.subTest(path.name):
+                self.assertEqual(missing, set())
+                self.assertLessEqual({key for key, value in values.items() if "${" + key + ":-" not in value}, FIXED)
+                forwarded = {key for key, value in values.items() if re.fullmatch(r"\$\{" + key + r":-\}", value)}
+                self.assertEqual(forwarded & NOT_FORWARDED.keys(), set())
+                self.assertEqual({key for key in forwarded - documented if not key.startswith("IMAC_")}, set(), COMPOSE_ENV_TEMPLATE.name)
+
+    def test_empty_forwarded_variables_change_nothing(self):
+        """Ein leerer Wert ist wie keiner: YAML-Datei, Profil und Vorgaben gelten weiter."""
+        compose = yaml.safe_load(COMPOSE_TEMPLATES[1].read_text(encoding="utf-8"))
+        empty = {key: "" for key, value in (item.split("=", 1) for item in compose["services"]["backend"]["environment"]) if value.startswith("${")}
+        program = (
+            "import json; from config import settings; "
+            "print(json.dumps({k: repr(v) for k, v in vars(settings).items() if k.isupper() and k != 'SECRET_KEY'}))"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "config.yaml"
+            file.write_text(
+                "WORKER_MAC: '00:00:5e:00:53:01'\nWORKER_PORT: 8100\nREGISTRY_BASE_URL: https://registry.example.org\n"
+                "CORS_ALLOWED_ORIGINS: [https://kikokon.example.org]\nDEPLOY_ALLOWED_HOSTS: [stage.example.org]\n", encoding="utf-8",
+            )
+            base = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ} | {
+                "KIKOKON_DATA_DIR": folder, "DJANGO_SECRET_KEY": "nur-fuer-den-test-" * 4, "PYTHONIOENCODING": "utf-8", "PYTHONHASHSEED": "0",
+            }
+            fixed = {"KIKOKON_CONFIG_FILE": str(file), "KIKOKON_PROFILE": "heimserver"}
+            unset, blank = (
+                json.loads(subprocess.run(
+                    [sys.executable, "-c", program], env={**extra, **base, **fixed}, cwd=REPO_ROOT / "backend",
+                    capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+                ).stdout.splitlines()[-1]) for extra in ({}, empty)
+            )
+        self.assertEqual(blank, unset)
+        self.assertEqual((unset["WORKER_PORT"], unset["REGISTRY_BASE_URL"]), ("8100", "'https://registry.example.org'"))
+
+    def test_empty_model_names_keep_the_defaults(self):
+        names = ("LITELLM_DEFAULT_MODEL", "LITELLM_AUDIT_MODEL", "LITELLM_API_KEY")
+        unset = {key: value for key, value in os.environ.items() if key not in names}
+        models = []
+        for extra in ({}, dict.fromkeys(names, "")):
+            with patch.dict(os.environ, {**unset, **extra}, clear=True), \
+                    patch("apps.system_settings.models.SystemSettings.get_solo", side_effect=LookupError):
+                service = LiteLLMService()
+                models.append((service.default_model, service.audit_model))
+        self.assertEqual(models[1], models[0])
+        self.assertTrue(all(models[0]))
+
+    def test_forgejo_token_stays_with_its_own_server(self):
+        """Ohne REGISTRY_TOKEN gilt das Token von Forgejo nur für dessen eigene Registry."""
+        for registry, own, expected in (
+            ("https://git.example.org", "", "forgejo-token"), ("git.example.org:443", "", "forgejo-token"), ("", "", "forgejo-token"),
+            ("https://registry.example.org", "", ""), ("http://git.example.org", "", ""), ("https://git.example.org:5000", "", ""),
+            ("https://registry.example.org", "eigenes", "eigenes"),
+        ):
+            with self.subTest(registry):
+                self.assertEqual(registry_token(registry, own, "https://git.example.org", "forgejo-token"), expected)
+
+    def test_watchtower_can_sign_in_to_a_private_registry(self):
+        for path in COMPOSE_TEMPLATES[:2]:
+            environment = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]["watchtower"]["environment"]
+            for key in ("REPO_USER", "REPO_PASS"):
+                self.assertIn(f"{key}=${{{key}:-}}", environment, path.name)
+
     def test_guides_explain_allowed_worker_urls(self):
         for name in ("installation.md", "installation.en.md", "installation/worker.md"):
             source = (REPO_ROOT / "docs" / name).read_text(encoding="utf-8")
@@ -317,6 +428,26 @@ class InstallationGuideTests(SimpleTestCase):
 COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.yml"
 PORTAINER_FILE = REPO_ROOT / "docker-compose.portainer.yml"
 ENTRYPOINT = REPO_ROOT / "backend" / "entrypoint.sh"
+
+
+def _backend_variables() -> set[str]:
+    """Namen aller Umgebungsvariablen und Einstellungen, die der Code des Backends liest"""
+    name = r"""\(\s*["']([A-Z][A-Z0-9_]{2,})["']"""
+    reads = re.compile(
+        r"(?:\bgetenv|environ\.get|\benv\.get|\.get_(?:str|bool|int|float|list|json_str)|_config\.get|_setting_or_env|has_capability|worker_env)"
+        + name + r"""|environ\[["']([A-Z][A-Z0-9_]{2,})["']\]""")
+    found = set()
+    backend = REPO_ROOT / "backend"
+    for path in backend.rglob("*.py"):
+        parts = path.relative_to(backend).parts
+        if parts[0] not in {"venv", ".venv"} and "migrations" not in parts and not any(part.startswith("test") for part in parts):
+            source = path.read_text(encoding="utf-8")
+            found |= {first or second for first, second in reads.findall(source)}
+            # Namen, die der Code zusammensetzt oder in einer Variablen hält
+            found |= set(re.findall(r"""["'](KIKOKON_[A-Z0-9_]*[A-Z0-9])["']""", source))
+    # Keine Umgebungsvariablen: Meldung des Doctors und zwei abgeleitete Einstellungen
+    found -= {"KIKOKON_LOG_", "KIKOKON_DOCTOR_READY", "KIKOKON_PROXY_GROUP_ROLES_UNUSABLE", "KIKOKON_PROXY_SECRET"}
+    return found | {"KIKOKON_LOG_" + option for option in ("ENABLED", "FORMAT", "HOST", "PORT", "TRANSPORT", "LEVEL")}
 
 
 def _env_template_values() -> dict[str, str]:

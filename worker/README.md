@@ -214,8 +214,25 @@ Das Ergebnis liegt in `STATE_DIR`. KIKokon kann es nur abholen, wenn der Worker 
 `command_guard` und:
 
 - `cancel`: `POST /jobs/{job_id}/cancel` beendet einen laufenden Job.
+- `check_checkout`: Prüfaufgaben lesen den neuesten Stand des Zielbranches in einem eigenen Ordner, siehe „Prüfaufgaben“.
+- `keep_head`: Beim Vorbereiten bleibt ein vorhandener Worktree auf seinem Stand, wenn das Backend es verlangt.
 - `opencode`: OpenCode ist startbar. Einzelheiten stehen in `opencode_installed` und `opencode_version`.
 - `claude`: Claude Code ist installiert und angemeldet.
+
+## Prüfaufgaben
+
+Vor jeder Prüfaufgabe im Repo holt der Worker `origin` und legt neben dem Klon einen eigenen Ordner unter `.kikokon-checkouts` auf
+`origin/<Zielbranch>` an. Das Ergebnis nennt unter `check_commit`, welcher Commit geprüft wurde. Danach ist der Ordner wieder weg,
+auch nach Abbruch, Zeitlimit oder Neustart des Workers. Der Klon und die Worktrees anderer Tasks bleiben unberührt. Lässt sich
+der Stand nicht holen, startet kein Modell.
+
+- Verändert der Lauf Dateien in seinem Ordner, meldet der Worker das als Zwischenfall (`check_dirty`).
+- Der Lauf darf nur die freigegebenen Prüfbefehle aus den Einstellungen ausführen (`check_allowed_commands`), ohne Freigabe keine.
+  Hinter einem Befehl sind weitere Angaben erlaubt, bei `npm` nicht. `manage.py …` gilt für `python` und `python3`. In einen
+  Unterordner wechselt der Lauf mit `cd`, etwa `cd frontend && npm run verify`.
+- Ein Prüfbefehl mit anderen Zeichen als Buchstaben, Ziffern, Leerzeichen und `_ . / : = @ + -` ist hier nicht möglich. Der
+  Worker lehnt die Prüfaufgabe dann mit dem Grund ab.
+- Den Berichtsordner gibt es nur auf dem Python-Worker.
 
 ## Schutz
 
@@ -224,7 +241,9 @@ Das Ergebnis liegt in `STATE_DIR`. KIKokon kann es nur abholen, wenn der Worker 
   Auch Git erhält das Token nicht: Es spricht mit einem Vermittler im Worker. Dessen Zugang gilt für einen Aufruf und ein
   Repo, beim Push nur für den geprüften Commit auf dem Task-Zweig.
 - Die Anbieterdatei schreibgeschützt einbinden (`:ro`), sonst könnte ein Job eine fremde Adresse eintragen.
-- Lesende Läufe können weder Dateien ändern noch Befehle ausführen. Schreiben geht nur im Worktree eines Tasks.
+- Lesende Läufe können weder Dateien ändern noch Befehle ausführen, außer den freigegebenen Befehlen einer Prüfaufgabe. Web, Unteragenten und MCP-Server sind dort gesperrt, auch
+  wenn `command_guard` abgeschaltet ist. Ein Versuch erscheint als Zwischenfall. Gesperrte Namen je Programm:
+  [read_only_locks.json](../contracts/worker/tests/read_only_locks.json). Das Netz des Containers bleibt offen. Schreiben geht nur im Worktree eines Tasks.
 - `git push`, `sudo`, Container-Befehle und Dateizugriffe außerhalb des Worktrees sind für den Agenten gesperrt und erscheinen
   als Zwischenfall im Job. `command_guard` kann die Sperren lockern, `git push` bleibt immer gesperrt.
 - Meldet der Worker einen Job als beendet, läuft davon nichts mehr, auch wenn mehrere Jobs laufen. Prozesse in eigener Sitzung

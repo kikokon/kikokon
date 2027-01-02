@@ -187,6 +187,14 @@ def registry_origin(value: str) -> Optional[Tuple[str, str, int]]:
     return parts.scheme, parts.hostname, port if port is not None else (443 if parts.scheme == "https" else 80)
 
 
+def registry_token(registry_url: str, token: str, forgejo_url: str, forgejo_token: str) -> str:
+    """Ohne eigenes Token gilt das von Forgejo, aber nur für dessen eigene Registry. An fremde Server geht es nie."""
+    if token or not registry_url:
+        return token or forgejo_token
+    origin = registry_origin(registry_url)
+    return forgejo_token if origin and origin == registry_origin(forgejo_url) else ""
+
+
 def validate_registry_url(value: str) -> str:
     """TW-269: Registry-Basis je Stage – nur Schema, Host und Port (ohne Pfad, Benutzer, Query)."""
     value = normalize_registry_url(value).lower()

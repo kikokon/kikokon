@@ -505,14 +505,22 @@ startet KIKokon neu und ist kurz nicht erreichbar. Aktualisiert werden nur Conta
 | `GITHUB_API_BASE_URL`, `GITHUB_API_TOKEN` | Nur mit `GIT_SERVER=github`: https-Adresse der GitHub-API (bei GitHub Enterprise mit `/api/v3` am Ende) und ein Fine-grained Token mit Zugriff auf die Repos. Rechte: Metadata lesen, Contents, Pull requests und Issues schreiben, Actions und Commit statuses lesen |
 | `FORGEJO_BASE_URL` | Adresse der eigenen Forgejo-Instanz |
 | `REGISTRY_BASE_URL`, `REGISTRY_NAMESPACE` | Adresse und Namensraum der Container-Registry |
+| `REGISTRY_USERNAME`, `REGISTRY_TOKEN` | Anmeldung an dieser Registry. Leer: der Namensraum und bei der Registry von Forgejo `FORGEJO_API_TOKEN`. Eine andere Registry braucht ein eigenes Token |
+| `REGISTRY_ALLOWED_HOSTS` | weitere Rechner, von denen Images kommen dürfen |
 | `WORKER_HOST`, `WORKER_TOKEN` | Adresse und Token des KI-Workers |
 | `WORKER_ALLOWED_URLS` | Adressen weiterer Worker, die KIKokon ansprechen darf, durch Komma getrennt, z. B. `http://worker-1.example.org:8100`. Leer: die Liste aus der YAML-Datei (`KIKOKON_CONFIG_FILE`), ohne sie nur der Worker aus `WORKER_HOST` ([Einzelheiten](installation/worker.md#5-kikokon-den-worker-nennen)) |
 | `WORKER_MAC`, `WORKER_BROADCAST` | nur für einen Worker, der per Wake-on-LAN geweckt wird |
 | `WATCHTOWER_API_URL`, `WATCHTOWER_API_TOKEN` | Adresse und Token von Watchtower |
 | `WATCHTOWER_IMAGES` | Nur für Test-Stages mit eigenem Watchtower: Images, die KIKokon dort aktualisieren lässt, durch Komma getrennt. Auf die automatischen Updates von KIKokon wirkt der Wert nicht |
 | `DEPLOY_ALLOWED_HOSTS` | weitere Rechner, die eine Stage ausrollen dürfen |
+| `CORS_ALLOWED_ORIGINS` | fremde Web-Adressen, die die API im Browser aufrufen dürfen. Meist leer |
+| `KIKOKON_METRICS_TOKEN` | Lese-Token, mit dem eine Überwachung die Kennzahlen unter `/api/v1/health/operations` abfragt |
+| `PI_DIAGNOSE_URL`, `PI_DIAGNOSE_TOKEN` | Adresse und Token der lesenden Diagnose des Rechners (`deploy/pi-diagnose/README.md`) |
 | `WEBHOOK_SECRET` | gemeinsames Geheimnis für alle eingehenden Webhooks |
-| `WEBHOOK_SECRET_OPTIONAL` | `true` erlaubt Webhooks ohne Geheimnis, nur für die lokale Entwicklung |
+| `WEBHOOK_SECRET_OPTIONAL` | `true` erlaubt Webhooks ohne Geheimnis, nur für die lokale Entwicklung. Wirkt nicht über die Compose-Vorlagen |
+
+Alle Variablen der Compose-Vorlagen stehen mit Erklärung in `deploy/compose.env.example`. Leere Werte gelten als nicht gesetzt:
+Dann zählen die YAML-Datei, das Profil und die Vorgaben.
 
 ### 3.6 Nach der Installation (alle Wege)
 
@@ -789,7 +797,8 @@ WATCHTOWER_API_TOKEN=<zufallswert>
 Watchtower sucht dann alle 5 Minuten nach neuen Images. Danach `$KIKOKON_COMPOSE up -d` ausführen oder den Stack in Portainer aktualisieren. Lief Watchtower schon bisher, trage
 `COMPOSE_PROFILES=updates` **vor** dem nächsten Update ein. Ohne den Eintrag bleibt ein laufendes Watchtower zwar zunächst stehen, startet nach
 `docker compose down` aber nicht mehr. Ist ein Token gesetzt und Watchtower nicht erreichbar, steht das eine Minute nach dem Start im
-Log des Backends. Ausschalten: den Eintrag entfernen und `docker rm -f kikokon-watchtower` ausführen (Portainer: `watchtower`).
+Log des Backends. Liegen die Images in einer privaten Registry, trage den Benutzernamen in `REPO_USER` und ein Lese-Token in `REPO_PASS` ein.
+Für die öffentlichen Images bleiben beide leer. Ausschalten: den Eintrag entfernen und `docker rm -f kikokon-watchtower` ausführen (Portainer: `watchtower`).
 
 **Rechte:** Backend und Frontend arbeiten ohne root, das Backend als Benutzer `10001`, das Frontend als `101`. Beim ersten Start gehen
 die Dateien im Daten-Volume an den Benutzer `10001` über. Ein Rücksprung auf eine ältere Version ist weiter möglich. Jeder weitere

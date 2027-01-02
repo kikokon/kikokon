@@ -9,7 +9,9 @@ from config.write_security import CsrfFailed, enforce_write_security, get_operat
 from apps.tasks.release_gate import ReleaseRequiredError
 from apps.ai_assistant.models_workers import WorkerConfigurationError
 from apps.ai_assistant.parallel_runs import ParallelAutomationRunError
+from apps.ai_assistant.worker_service import WorkerRepoError
 from apps.projects import secret_box
+from apps.projects.repo_paths import RepoPathInvalid
 from apps.tasks.router import router as tasks_router
 from apps.tasks.grooming_router import router as grooming_router
 from apps.ai_assistant.router import router as ai_router
@@ -133,6 +135,17 @@ def handle_worker_configuration(request, exc):
     """Der Text nennt Worker und Abhilfe, nie Adresse, Token oder Schlüssel (TW-806)."""
     logger.warning("Konfiguration unvollständig: %s", type(exc).__name__)
     return api.create_response(request, {"detail": str(exc)}, status=503)
+
+
+@api.exception_handler(WorkerRepoError)
+def handle_worker_repo(request, exc):
+    """Fehler der Repo-Zuordnung, die ein Endpunkt nicht selbst meldet (TW-889)."""
+    return api.create_response(request, {"detail": str(exc)}, status=409)
+
+
+@api.exception_handler(RepoPathInvalid)
+def handle_repo_path(request, exc):
+    return api.create_response(request, {"code": exc.code, "detail": str(exc)}, status=422)
 
 
 @api.exception_handler(secret_box.SecretsKeyMissing)

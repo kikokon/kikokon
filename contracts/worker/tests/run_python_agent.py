@@ -38,6 +38,19 @@ def make_repo(root):
     return origin, repo
 
 
+def fake_claude(root):
+    """Attrappe des Rust-Workers; der Python-Agent übergibt den Auftrag als letzte Angabe statt als Eingabe."""
+    fake = Path(__file__).resolve().parents[3] / "worker" / "tests" / "fake_claude.py"
+    program = root / "claude"
+    program.write_text(
+        f"#!{sys.executable}\nimport subprocess, sys\n"
+        f"stdin = None if sys.argv[1:] == ['--version'] else sys.argv[-1]\n"
+        f"sys.exit(subprocess.run([sys.executable, {str(fake)!r}, *sys.argv[1:]], input=stdin, text=True).returncode)\n",
+        encoding="utf-8")
+    program.chmod(0o755)
+    return program
+
+
 def main():
     agent_path = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="kikokon-contract-", ignore_cleanup_errors=True) as tmp:
@@ -60,6 +73,7 @@ def main():
         agent = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(agent)
         agent.STATE_FILE = str(root / "idle")
+        agent.CLI_BINARIES["claude"] = str(fake_claude(root))
         # Der Agent vergleicht mit „/“; unter Windows greift deshalb nur der exakte Pfad.
         agent.ALLOWED_REPO_ROOTS = (roots,) if LINUX else (str(repo),)
         server = agent.create_http_server("127.0.0.1", 0)

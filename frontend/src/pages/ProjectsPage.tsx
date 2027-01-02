@@ -49,6 +49,7 @@ import {
   stageDummyModeBadge,
 } from '../utils/stageDummyMode';
 import { AiStudioPage } from './AiStudioPage';
+import RepoPathField, { repoPathError } from '../components/RepoPathField';
 import { appLocalStorage } from '../utils/appStorage';
 
 function HandbookAction({ projectId }: { projectId: string }) {
@@ -318,6 +319,7 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
     verify_commands: '',
     test_scopes: {},
   });
+  const [pathError, setPathError] = useState('');
   const [availableApps, setAvailableApps] = useState<Application[]>([]);
   const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
   const [primaryAppId, setPrimaryAppId] = useState<string | null>(null);
@@ -334,6 +336,7 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
     let cancelled = false;
     setCreatedProjectId(null);
     setNewAppVisible(false);
+    setPathError('');
 
     api
       .getApplications()
@@ -445,7 +448,9 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
       onSaved();
       onClose();
     } catch (err: any) {
-      notify.error(err.message);
+      const invalid = repoPathError(err);
+      setPathError(invalid);
+      if (!invalid) notify.error(err.message);
     } finally {
       setSaving(false);
     }
@@ -572,17 +577,19 @@ const ProjectDialog: React.FC<ProjectDialogProps> = ({ visible, project, onClose
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Lokaler Repo-Pfad (Worker)</label>
-              <InputText
-                className="w-full p-inputtext-sm font-mono"
+              <label htmlFor="project-repo-path" className="block font-semibold mb-1">Lokaler Repo-Pfad (Worker)</label>
+              <RepoPathField
+                id="project-repo-path"
                 placeholder="z. B. /srv/repos/beispiel-projekt"
                 value={form.repo_path || ''}
-                onChange={(e) => setForm({ ...form, repo_path: e.target.value })}
-              />
-              <small className="text-500 block mt-1">
-                Pfad am Worker für KI-Code-Kontext &amp; Vier-Augen-Audit. Hat die Hauptanwendung einen eigenen Pfad,
-                gilt für Tasks dieser.
-              </small>
+                error={pathError}
+                onChange={(repo_path) => {
+                  setPathError('');
+                  setForm({ ...form, repo_path });
+                }}
+              >
+                Hat die Hauptanwendung einen eigenen Pfad, gilt für Tasks dieser.
+              </RepoPathField>
             </div>
 
             <div className="border-top-1 surface-border pt-3 flex flex-column gap-2">

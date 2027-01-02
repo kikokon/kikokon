@@ -87,6 +87,54 @@ services:
       # gelten weiter, solange WORKER_* leer ist.
       - IMAC_WORKER_TOKEN=${IMAC_WORKER_TOKEN:-}
       - IMAC_WORKER_HOST=${IMAC_WORKER_HOST:-}
+      # Weitere Einstellungen (Erklärung: deploy/compose.env.example). Leer = YAML-Datei, Profil und Vorgaben gelten.
+      # Betriebsprofil, Stufe und Sprache
+      - KIKOKON_STAGE=${KIKOKON_STAGE:-}
+      - KIKOKON_IMAGE_TAG=${KIKOKON_IMAGE_TAG:-}
+      - LANGUAGE_CODE=${LANGUAGE_CODE:-}
+      - TIME_ZONE=${TIME_ZONE:-}
+      # Protokolle und Kennzahlen
+      - KIKOKON_CLIENT_LOG_PER_MINUTE=${KIKOKON_CLIENT_LOG_PER_MINUTE:-}
+      - KIKOKON_METRICS_TOKEN=${KIKOKON_METRICS_TOKEN:-}
+      # Zugriff
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
+      - KIKOKON_API_TOKEN=${KIKOKON_API_TOKEN:-}
+      - KIKOKON_API_TOKEN_ROLE=${KIKOKON_API_TOKEN_ROLE:-}
+      - KIKOKON_API_TOKEN_USER=${KIKOKON_API_TOKEN_USER:-}
+      # Git-Server und Konzept-Inventar
+      - CONCEPT_INVENTORY_GIT_URL=${CONCEPT_INVENTORY_GIT_URL:-}
+      # Container-Registry, Stages und Host-Diagnose
+      - REGISTRY_BASE_URL=${REGISTRY_BASE_URL:-}
+      - REGISTRY_NAMESPACE=${REGISTRY_NAMESPACE:-}
+      - REGISTRY_USERNAME=${REGISTRY_USERNAME:-}
+      - REGISTRY_TOKEN=${REGISTRY_TOKEN:-}
+      - REGISTRY_ALLOWED_HOSTS=${REGISTRY_ALLOWED_HOSTS:-}
+      - DEPLOY_ALLOWED_HOSTS=${DEPLOY_ALLOWED_HOSTS:-}
+      - DEPLOY_TRIGGER_WAIT_SECONDS=${DEPLOY_TRIGGER_WAIT_SECONDS:-}
+      - TEST_DEPLOY_TRIGGER_URLS=${TEST_DEPLOY_TRIGGER_URLS:-}
+      - RELEASE_DEPLOY_TARGETS=${RELEASE_DEPLOY_TARGETS:-}
+      - RELEASE_DEPLOY_TOKEN=${RELEASE_DEPLOY_TOKEN:-}
+      - WATCHTOWER_IMAGES=${WATCHTOWER_IMAGES:-}
+      - PI_DIAGNOSE_URL=${PI_DIAGNOSE_URL:-}
+      - PI_DIAGNOSE_TOKEN=${PI_DIAGNOSE_TOKEN:-}
+      # Worker
+      - WORKER_PORT=${WORKER_PORT:-}
+      - WORKER_MAC=${WORKER_MAC:-}
+      - WORKER_BROADCAST=${WORKER_BROADCAST:-}
+      - WORKER_REPOS_BASE_DIR=${WORKER_REPOS_BASE_DIR:-}
+      # KI-Zugänge ohne Worker
+      - AI_PROVIDER=${AI_PROVIDER:-}
+      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-}
+      - LITELLM_ALLOWED_URLS=${LITELLM_ALLOWED_URLS:-}
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-}
+      - LITELLM_DEFAULT_MODEL=${LITELLM_DEFAULT_MODEL:-}
+      - LITELLM_AUDIT_MODEL=${LITELLM_AUDIT_MODEL:-}
+      - LITELLM_BEDROCK_MODEL=${LITELLM_BEDROCK_MODEL:-}
+      - LITELLM_AZURE_MODEL=${LITELLM_AZURE_MODEL:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - CLAUDE_AUDIT_MODEL=${CLAUDE_AUDIT_MODEL:-}
+      - OLLAMA_DEFAULT_MODEL=${OLLAMA_DEFAULT_MODEL:-}
     volumes:
       - kikokon_data:/app/data
       - kikokon_docs:/app/docs
@@ -130,6 +178,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - WATCHTOWER_HTTP_API_TOKEN=${WATCHTOWER_API_TOKEN:-}
+      # Anmeldung an einer privaten Registry. Leer = ohne Anmeldung, öffentliche Images brauchen keine.
+      - REPO_USER=${REPO_USER:-}
+      - REPO_PASS=${REPO_PASS:-}
       - WATCHTOWER_CLEANUP=true
       - WATCHTOWER_POLL_INTERVAL=300 # Prüft alle 5 Minuten auf neue Images
       - WATCHTOWER_INCLUDE_STOPPED=false

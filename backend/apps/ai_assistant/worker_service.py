@@ -1078,13 +1078,13 @@ class WorkerService:
                 "cpu_temp_c": 0.0,
                 "idle_minutes": 0,
                 "idle_threshold_minutes": 15,
-                "claude_installed": False,
+                "claude_installed": None,
                 "claude_version": "",
-                "claude_authenticated": False,
+                "claude_authenticated": None,
                 "claude_auth_info": detail,
-                "gemini_installed": False,
+                "gemini_installed": None,
                 "gemini_version": "",
-                "gemini_authenticated": False,
+                "gemini_authenticated": None,
                 "gemini_auth_info": detail,
             }
 
@@ -1157,13 +1157,13 @@ class WorkerService:
             "cpu_temp_c": 0.0,
             "idle_minutes": 0,
             "idle_threshold_minutes": 15,
-            "claude_installed": True,
+            "claude_installed": None,
             "claude_version": "",
-            "claude_authenticated": False,
+            "claude_authenticated": None,
             "claude_auth_info": detail,
-            "gemini_installed": True,
+            "gemini_installed": None,
             "gemini_version": "",
-            "gemini_authenticated": False,
+            "gemini_authenticated": None,
             "gemini_auth_info": detail,
         }
 
@@ -1548,6 +1548,7 @@ class WorkerService:
         context_files: Optional[list[str]] = None,
         about_task=None,
         on_worker: Optional[Callable[[Any], None]] = None,
+        read_only: bool = False,
     ) -> Dict[str, Any]:
         """
         Weckt bei Bedarf den Worker auf und führt `claude -p` (Claude Pro Abo)
@@ -1566,12 +1567,14 @@ class WorkerService:
 
         `context_files` verlangt Dateien aus dem Repo im Kontext. Was wirklich dabei war, steht im Ergebnis unter `context`.
         `about_task`: Der Lauf dreht sich um diesen Task, arbeitet aber nicht an ihm und bindet ihn an keinen Worker.
+        `read_only`: Der Lauf darf nichts ändern. Prüfaufgaben lesen immer nur und bekommen dazu einen frischen Checkout.
         """
         options: Dict[str, Any] = dict(
             cli=cli, prompt=prompt, timeout_sec=timeout_sec, auto_wake=auto_wake, task=task, purpose=purpose, cwd=cwd,
             thread=thread, ticket=ticket, extra_attachments=extra_attachments, job_id=job_id,
             on_job_started=on_job_started, on_busy=on_busy, on_progress=on_progress, project=project,
             execution_run=execution_run, context_files=context_files, about_task=about_task,
+            read_only=read_only,
         )
         from . import maintenance
 
@@ -1656,7 +1659,7 @@ class WorkerService:
         thread, ticket, extra_attachments: Optional[list], job_id: Optional[str],
         on_job_started: Optional[Callable[[str, Any], None]], on_busy: Callable[[bool], bool] | None,
         on_progress: Optional[Callable[[Dict[str, Any]], None]], project, execution_run: AgentExecutionRun | None,
-        context_files: Optional[list[str]] = None, about_task=None,
+        context_files: Optional[list[str]] = None, about_task=None, read_only: bool = False,
     ) -> Dict[str, Any]:
         guard = check_ai_execution_guard(task)
         if not self.cli_enabled or not is_cli_worker_enabled():
@@ -1779,15 +1782,18 @@ class WorkerService:
                 # Ohne die verlangten Dateien wäre die Antwort wertlos. Ein anderer Worker kann passen.
                 return {**refused("Der Worker kann dem Modell keine Dateien mitgeben. Bitte den Worker aktualisieren."),
                         "agent_missing": True}
-            read_only = is_check_task(task)
+            check_task = is_check_task(task)
+            read_only = read_only or check_task
+            needed = ["read_only"] * read_only + ["check_checkout"] * bool(check_task and cwd)
+            lacking = next((name for name in needed if name not in capabilities), "")
             # TW-571: Adapter wie OpenCode laufen nur, wenn der Worker sie als Fähigkeit meldet.
             error = missing_capability_error(cli, capabilities)
-            if (error or (read_only and "read_only" not in capabilities)) and on_busy and execution_run:
+            if (error or lacking) and on_busy and execution_run:
                 # Der aktuelle Status kann von der Auswahl vor der Startvorbereitung abweichen.
                 if hasattr(execution_run, "queue_entry"):
                     from .worker_queue import defer_busy
 
-                    defer_busy(execution_run.pk, reason=error or "Dem Worker fehlt die Fähigkeit read_only.")
+                    defer_busy(execution_run.pk, reason=error or f"Dem Worker fehlt die Fähigkeit {lacking}.")
                     return {"busy": True}
             if error:
                 return {
@@ -1829,7 +1835,11 @@ class WorkerService:
             if thread is not None and execution_run is not None:
                 log_context.update(thread=thread, prompt_purpose="CONCEPT", triggered_by=execution_run.triggered_by)
             if read_only and "read_only" not in capabilities:
-                execution_error = "Der Worker-Agent unterstützt noch keinen Nur-Lese-Modus für Prüfaufgaben. Bitte den Agenten aktualisieren."
+                execution_error = "Der Worker-Agent unterstützt noch keinen Nur-Lese-Modus. Bitte den Agenten aktualisieren."
+                raise ValueError
+            if lacking:
+                execution_error = (f"Der Worker kann für Prüfaufgaben nicht den neuesten Stand holen (Fähigkeit {lacking} fehlt). "
+                                   "Bitte den Worker aktualisieren.")
                 raise ValueError
             if self.worker and self.worker.auto_ensure_repo and task and body.get("repo_path") and cwd == allowed_repo:
                 from apps.ai_assistant.sandbox_service import TaskWorktreeService
@@ -1841,7 +1851,7 @@ class WorkerService:
                         self.setup_project_repo(task.project, task=task, status=status, auto=True)
                     except WorkerRepoError as exc:
                         return {"success": False, "repo_missing": True, "error": str(exc), "incidents": []}
-            if read_only and body.get("repo_path") and "check_checkout" in capabilities:
+            if check_task and body.get("repo_path"):
                 from apps.ai_assistant.sandbox_service import TaskWorktreeService
 
                 allowed_cmds = check_allowed_commands_config()
@@ -2236,6 +2246,7 @@ class WorkerService:
         ok = bool(data.get("success"))
         error = None if ok else (data.get("error") or data.get("output") or "Unbekannter CLI-Fehler")
         output_text = data.get("output", "") or (data.get("error", "") if not ok else "")
+        commit = str(data.get("check_commit") or "")
         outcome = OUTCOME_LABELS.get(str(data.get("outcome") or ""), "") or outcome_from_error("" if ok else error)
         reported_model = clean_reported_model(data.get("model"))
         reported_duration_ms = clean_optional_nonneg_int(data.get("duration_ms"))
@@ -2265,6 +2276,7 @@ class WorkerService:
             "context": data.get("context"),
             "check_dirty": bool(data.get("check_dirty")),
             "check_reports": list(data.get("check_reports") or []),
+            "check_commit": commit if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) else "",
             "job_id": data.get("job_id"),
             "incidents": clean_incidents(data.get("incidents")),
             "sandbox_limited": clean_names(data.get("sandbox_limited")),

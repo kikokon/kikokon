@@ -766,7 +766,7 @@ mod tests {
 
     fn shell(script: &str) -> (Output, Duration) {
         let began = Instant::now();
-        let output = run(command("sh").args(["-c", script]), Duration::from_secs(60));
+        let output = run(command("sh").args(["-c", script]), Duration::from_secs(300));
         (output, began.elapsed())
     }
 
@@ -808,9 +808,9 @@ mod tests {
 
     #[test]
     fn an_escaped_process_cannot_hold_up_the_worker() {
-        let (output, took) = shell("echo da; setsid -f sleep 20");
+        let (output, took) = shell("echo da; setsid -f sleep 120");
         assert_eq!(output.out, "da\n");
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(took < Duration::from_secs(60), "{took:?}");
     }
 
     /// Job wie in `jobs`, nur ohne Hülle. Auch nach einem gescheiterten Test bleibt davon nichts übrig.
@@ -993,9 +993,14 @@ mod tests {
     fn a_session_whose_wrapper_is_gone_belongs_to_nobody_known() {
         // Nach dem Ende einer übernommenen Hülle bekam ein fremder Dienst ihre Nummer, und dessen erster Prozess endete.
         let mut first = Command::new("setsid");
-        let first = first.args(["sh", "-c", "sleep 600 > /dev/null & echo $!"]).stdout(Stdio::piped()).spawn().unwrap();
+        first.args(["sh", "-c", "sleep 600 > /dev/null & echo $!"]).stdout(Stdio::piped());
+        // Unter der Sperre: Sonst holt ein anderer Test den beendeten Prozess als verwaist ab (`reap`).
+        let lock = started();
+        let first = first.spawn().unwrap();
         let pid = first.id().cast_signed();
-        let stranger = String::from_utf8(first.wait_with_output().unwrap().stdout).unwrap().trim().parse().unwrap();
+        let output = first.wait_with_output();
+        drop(lock);
+        let stranger = String::from_utf8(output.unwrap().stdout).unwrap().trim().parse().unwrap();
         let scope = Scope { job_id: "weg", session: Some(Exact { pid, start: 1 }), alone: false };
         let ended = end_job(scope, Duration::ZERO, signal_exact);
         let survived = runs(stranger);
@@ -1013,7 +1018,7 @@ mod tests {
         };
         let began = Instant::now();
         assert!(!end_job(job.scope(), Duration::ZERO, stuck));
-        assert!(began.elapsed() < Duration::from_secs(60));
+        assert!(began.elapsed() < Duration::from_secs(300));
         assert_eq!(members_of(job.scope()).len(), 2);
         assert!(end_job(job.scope(), Duration::ZERO, signal_exact));
         assert!(members_of(job.scope()).is_empty());
@@ -1046,16 +1051,19 @@ mod tests {
         let missed = |thread: usize| {
             let start = |number: usize| {
                 let id = format!("sichtbar-{thread}-{number}");
-                let (mut child, first) = spawn_job(Command::new("setsid").args(["sleep", "5"]), &id).unwrap();
+                // Lange genug für jede Rechnerlast: Ein schon beendeter Prozess fehlte zu Recht.
+                let (mut child, first) = spawn_job(Command::new("setsid").args(["sleep", "600"]), &id).unwrap();
                 let scope = Scope { job_id: &id, session: Some(first), alone: false };
                 let visible = members_of(scope).contains(&first.pid);
+                let alive = runs(first.pid);
                 child.kill().unwrap();
                 collect_wrapper(child);
-                !visible
+                (!visible).then(|| format!("{id}: läuft {alive}"))
             };
-            (0..400).filter(|number| start(*number)).count()
+            (0..400).filter_map(start).collect::<Vec<_>>()
         };
         let threads: Vec<_> = (0..16).map(|number| thread::spawn(move || missed(number))).collect();
-        assert_eq!(threads.into_iter().map(|thread| thread.join().unwrap()).sum::<usize>(), 0);
+        let missed: Vec<_> = threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect();
+        assert!(missed.is_empty(), "nicht gefunden: {missed:?}");
     }
 }

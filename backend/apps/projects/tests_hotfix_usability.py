@@ -89,7 +89,7 @@ class ManualPrTests(TestCase):
 class RecordedRolloutDateTests(TestCase):
     def test_recording_a_release_as_deployed_by_hand_sets_the_date(self):
         project = Project.objects.create(name="TW")
-        rel = ProjectRelease.objects.create(project=project, version="DRAFT-2", title="Winter")
+        rel = ProjectRelease.objects.create(project=project, version="v1.2.0", title="Winter")
         res = self.client.put(
             f"/api/v1/projects/{project.id}/releases/{rel.id}",
             data=json.dumps({"status": "DEPLOYED_PROD", "prod_commit_sha": "c" * 40}), content_type="application/json",

@@ -203,7 +203,8 @@ class TaskWorktreeService:
 
     def _run_git(self, cwd: Path, args: List[str], timeout: int = 30) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["git", *args],
+            # Eine Abfrage trägt sonst nebenbei Dateizeiten in den Index ein.
+            ["git", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", *args],
             cwd=str(cwd),
             capture_output=True,
             text=True,
@@ -358,6 +359,7 @@ class TaskWorktreeService:
                 slug, previous.worker.name, exc,
             )
 
+    # `unclear` in der Antwort heißt: Der Worker hat die Frage nicht beantwortet, `exists` sagt dann nichts aus.
     def _call_remote_worktree(
         self, action: str, payload: Dict[str, Any], timeout: int = 30, *, task: "Task | None" = None,
     ) -> Optional[Dict[str, Any]]:
@@ -417,6 +419,7 @@ class TaskWorktreeService:
                         "supported": False,
                         "exists": False,
                         "success": False,
+                        "unclear": True,
                         "message": wake_res.get("message") or "Worker konnte nicht geweckt werden.",
                         "wake_attempted": bool(wake_res.get("wake_attempted")),
                     }
@@ -426,6 +429,12 @@ class TaskWorktreeService:
                     return {"legacy": True}
             elif not preview and worker.worker is not None and worker.worker.repo_root:
                 worker_status = worker.get_status()
+            if payload.get("keep_head"):
+                # Gespeicherte Fähigkeiten reichen nicht: Der Worker kann inzwischen zurückgesetzt worden sein.
+                if "keep_head" not in ((worker_status or worker.get_status()).get("capabilities") or []):
+                    return {"supported": False, "exists": False, "message": (
+                        "Der Worker kann für eine Analyse noch keinen Worktree anlegen (Fähigkeit keep_head fehlt). "
+                        "Bitte den Worker aktualisieren.")}
             if not preview:
                 validate_worker_paths(worker.worker, payload["repo_path"], status=worker_status)
             if action in ("preview/start", "preview/pr-start"):
@@ -453,6 +462,7 @@ class TaskWorktreeService:
                     "supported": False,
                     "exists": False,
                     "success": False,
+                    "unclear": True,
                     "message": f"Worker stellt /worktree/{action} noch nicht bereit (HTTP 404).",
                 }
             if status >= 400:
@@ -492,18 +502,19 @@ class TaskWorktreeService:
                     "retryable": True,
                     "message": str(exc),
                 }
-            return {"supported": False, "exists": False, "success": False, "message": str(exc)}
+            return {"supported": False, "exists": False, "success": False, "unclear": True, "message": str(exc)}
         except WorkerRepoError as exc:
-            return {"supported": False, "exists": False, "success": False, "message": str(exc)}
+            return {"supported": False, "exists": False, "success": False, "unclear": True, "message": str(exc)}
         except requests.Timeout as exc:
             if self.quick_status:
                 return {"deferred": True}
-            return {"supported": False, "exists": False, "success": False, "timed_out": True, "message": str(exc)}
+            return {"supported": False, "exists": False, "success": False, "timed_out": True, "unclear": True, "message": str(exc)}
         except Exception as exc:
             return {
                 "supported": False,
                 "exists": False,
                 "success": False,
+                "unclear": True,
                 "message": f"Remote-Worktree über Worker nicht erreichbar: {exc}",
             }
 
@@ -558,7 +569,8 @@ class TaskWorktreeService:
         if worker is not None and getattr(task, "pk", None):
             TaskWorkerBinding.objects.filter(task_id=task.pk, worker=worker).exclude(repo_path=repo).update(repo_path=repo)
 
-    def prepare_worktree(self, task, repo_path_override: Optional[str] = None) -> Dict[str, Any]:
+    def prepare_worktree(self, task, repo_path_override: Optional[str] = None, *, keep_head: bool = False) -> Dict[str, Any]:
+        """`keep_head`: Der Worker zieht einen vorhandenen Worktree nicht auf den neuen Stand des Zweigs."""
         raw_repo = self._raw_repo_path(task, repo_path_override)
         repo_path = self._resolve_repo_path(task, repo_path_override)
         if not repo_path:
@@ -568,6 +580,7 @@ class TaskWorktreeService:
                     "branch": self._branch_name(task),
                     "slug": self._task_slug(task),
                     "base_branch": self.release_base_branch(task),
+                    **({"keep_head": True} if keep_head else {}),
                 }
                 remote = self._call_remote_worktree(
                     "prepare",

@@ -181,7 +181,7 @@ Ohne weitere Angaben sind Worker in diesem Profil aus. Für KI-Läufe über Work
 | `WORKER_ALLOWED_URLS` | ConfigMap oder YAML-Konfiguration | Vollständige Adressen aller Worker, kommagetrennt, ohne Zugangsdaten |
 | `WORKER_TOKEN` | nur Secret | Mindestens 32 zufällige Zeichen, kein Platzhalter. Wirkt nur zusammen mit `WORKER_HOST` |
 | `WORKER_HOST`, `WORKER_PORT` | ConfigMap oder YAML-Konfiguration | Optional: Name ohne `http://` und Port des Workers, der `WORKER_TOKEN` bekommt |
-| `WORKER_REPOS_BASE_DIR` | nur ConfigMap | Ordner für Klone auf dem Worker, beim Container-Worker `/work/repos`. Daraus entsteht der Repo-Pfad neuer Projekte |
+| `WORKER_REPOS_BASE_DIR` | nur ConfigMap | Ordner für Klone auf dem Worker, beim Container-Worker `/work/repos`. Daraus entsteht der Repo-Pfad neuer Projekte, solange ihnen kein Worker zugewiesen ist. Ist einer zugewiesen, gilt dessen Repo-Wurzel. Ohne diese Variable zählt die Repo-Wurzel des ersten Workers |
 
 Beispiel für einen Worker ohne Eintrag in den Einstellungen, dazu `WORKER_TOKEN` im Secret mit demselben Wert wie
 `KIKOKON_WORKER_TOKEN` im Worker:
